@@ -189,6 +189,15 @@ impl RegistryClient {
         archive_bytes: &[u8],
         attestation_json: Option<&str>,
     ) -> Result<IndexEntry, StorageError> {
+        self.publish_archive_with_multisig(archive_bytes, attestation_json, None)
+    }
+
+    pub fn publish_archive_with_multisig(
+        &self,
+        archive_bytes: &[u8],
+        attestation_json: Option<&str>,
+        multisig_json: Option<&str>,
+    ) -> Result<IndexEntry, StorageError> {
         let url = format!("{}/api/v1/packages/new", self.registry_url);
         let mut req = ureq::put(&url).set("Content-Type", "application/octet-stream");
         if let Some(tok) = &self.token {
@@ -196,6 +205,9 @@ impl RegistryClient {
         }
         if let Some(att) = attestation_json {
             req = req.set("X-Loom-Attestation", att);
+        }
+        if let Some(ms) = multisig_json {
+            req = req.set("X-Loom-MultiSig", ms);
         }
         let resp = req.send_bytes(archive_bytes).map_err(|e| match e {
             ureq::Error::Status(409, r) => {

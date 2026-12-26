@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-26
+
+### Added
+- **Multi-Sig HTTP Publish Wiring (`loom-server`, `loom-storage`)**: Added `X-Loom-MultiSig` header parsing on `PUT /api/v1/packages/new` (routing to `ServerStorage::publish_with_multisig`) and `RegistryClient::publish_archive_with_multisig`.
+
 ## [0.6.1] - 2026-12-26
 
 ### Added

@@ -1034,6 +1034,22 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             None => None,
         };
 
+        let multisig_hdr = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("X-Loom-MultiSig"))
+            .map(|h| h.value.as_str().to_string());
+        let multisig: Option<loom_core::MultiSigAttestation> = match multisig_hdr {
+            Some(raw) => match serde_json::from_str(&raw) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    respond(req, json_error(400, &format!("invalid multisig: {}", e)));
+                    return;
+                }
+            },
+            None => None,
+        };
+
         let bytes = match read_bounded_bytes(req.as_reader(), ctx.max_archive_bytes) {
             Ok(b) => b,
             Err((code, msg)) => {
@@ -1060,7 +1076,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             }
         };
 
-        match storage.publish(&bytes, attestation) {
+        match storage.publish_with_multisig(&bytes, attestation, multisig) {
             Ok(entry) => {
                 let _ = storage.append_audit_log(
                     &actor,
