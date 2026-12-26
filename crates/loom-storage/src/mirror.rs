@@ -29,6 +29,15 @@ pub struct MirrorSyncReport {
     pub downloaded_blobs: usize,
 }
 
+impl MirrorSyncReport {
+    pub fn summary_line(&self) -> String {
+        format!(
+            "● Synced {} package(s) ({} unchanged 304, {} new blobs) to {}",
+            self.synced_packages, self.skipped_not_modified, self.downloaded_blobs, self.out_dir
+        )
+    }
+}
+
 /// Incrementally sync an upstream Loom registry into a local `ServerStorage` mirror directory,
 /// using `ETag` / `If-None-Match` (`304 Not Modified`) for delta index synchronization.
 pub fn sync_mirror(

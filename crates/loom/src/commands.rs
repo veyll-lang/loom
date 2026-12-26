@@ -347,7 +347,11 @@ fn cmd_install(
     cache: LocalCache,
     args: InstallArgs,
 ) -> anyhow::Result<()> {
-    let client = make_client(reg_url, home, cache.clone(), args.offline);
+    let mut client = make_client(reg_url, home, cache.clone(), args.offline);
+    let vendor_dir = dir.join("vendor");
+    if vendor_dir.is_dir() {
+        client = client.with_vendor_dir(vendor_dir);
+    }
     let lock = if args.locked || args.frozen {
         let existing = load_lockfile(dir)?;
         if args.frozen {
@@ -1455,13 +1459,7 @@ fn cmd_mirror(reg_url: &str, cache: LocalCache, args: MirrorArgs) -> anyhow::Res
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
-                println!(
-                    "● Synced {} package(s) ({} unchanged 304, {} new blobs) to {}",
-                    rep.synced_packages,
-                    rep.skipped_not_modified,
-                    rep.downloaded_blobs,
-                    rep.out_dir
-                );
+                println!("{}", rep.summary_line());
             }
         }
         MirrorCmd::Serve { bind, data_dir } => {

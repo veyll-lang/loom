@@ -48,6 +48,7 @@ pub struct RegistryClient {
     cache: LocalCache,
     offline: bool,
     token: Option<String>,
+    vendor_dir: Option<std::path::PathBuf>,
 }
 
 impl RegistryClient {
@@ -62,7 +63,13 @@ impl RegistryClient {
             cache,
             offline,
             token,
+            vendor_dir: None,
         }
+    }
+
+    pub fn with_vendor_dir(mut self, vendor_dir: impl Into<std::path::PathBuf>) -> Self {
+        self.vendor_dir = Some(vendor_dir.into());
+        self
     }
 
     pub fn registry_url(&self) -> &str {
@@ -143,6 +150,14 @@ impl RegistryClient {
     ) -> Result<Vec<u8>, StorageError> {
         if let Some(cached) = self.cache.get_archive(expected_checksum)? {
             return Ok(cached);
+        }
+        if let Some(vdir) = &self.vendor_dir {
+            let candidate = vdir.join(format!("{}-{}.vylpkg", name, version));
+            if candidate.is_file() {
+                let bytes = std::fs::read(&candidate)?;
+                self.cache.put_archive(&bytes, Some(expected_checksum))?;
+                return Ok(bytes);
+            }
         }
         if self.offline {
             return Err(StorageError::OfflineMiss(format!("{}@{}", name, version)));

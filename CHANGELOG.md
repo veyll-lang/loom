@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-26
+
+### Added
+- **Automatic `vendor/` Fallback (`loom-storage`, `loom`)**: Added `RegistryClient::with_vendor_dir` so `loom install` automatically falls back to local `vendor/<name>-<version>.vylpkg` archives when the local cache is cold or in `--offline` mode, verifying BLAKE3 checksums and populating the cache.
+- **Mirror Sync Summary (`loom-storage`, `loom`)**: Added `MirrorSyncReport::summary_line` and wired it into `loom mirror sync`.
+
 ## [0.4.1] - 2026-12-26
 
 ### Fixed
