@@ -59,7 +59,7 @@ impl LocalCache {
         };
         let path = self.blob_path(&actual);
         if !path.exists() {
-            std::fs::write(&path, bytes)?;
+            atomic_write_file(&path, bytes)?;
         }
         Ok(actual)
     }
@@ -101,7 +101,7 @@ impl LocalCache {
         let prefix = sparse_index_prefix(name);
         let dir = self.home.index_dir().join(prefix);
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(name), ndjson)?;
+        atomic_write_file(&dir.join(name), ndjson.as_bytes())?;
         Ok(())
     }
 
@@ -201,4 +201,17 @@ impl LocalCache {
             corrupted,
         })
     }
+}
+
+fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }

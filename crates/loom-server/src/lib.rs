@@ -127,7 +127,10 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
                         .map(|a| a.ip().to_string())
                         .unwrap_or_else(|| "unknown".to_string());
                     if !limiter.allow(&remote_ip) {
-                        let _ = req.respond(json_error(429, "rate limit exceeded"));
+                        let retry_hdr =
+                            Header::from_bytes(&b"Retry-After"[..], &b"60"[..]).unwrap();
+                        let _ = req
+                            .respond(json_error(429, "rate limit exceeded").with_header(retry_hdr));
                         continue;
                     }
                     handle_request(req, &storage, require_auth);
@@ -213,10 +216,24 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
         };
         match storage.get_index_ndjson(name) {
             Ok(Some(ndjson)) => {
-                let _ = req.respond(asset_response(
-                    &ndjson,
-                    "application/x-ndjson; charset=utf-8",
-                ));
+                let digest = hex::encode(blake3::hash(ndjson.as_bytes()).as_bytes());
+                let etag = format!("\"blake3:{}\"", &digest[..16]);
+                let if_none_match = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("If-None-Match"))
+                    .map(|h| h.value.as_str().trim().to_string());
+                let etag_hdr = Header::from_bytes(&b"ETag"[..], etag.as_bytes()).unwrap();
+                if if_none_match.as_deref() == Some(etag.as_str())
+                    || if_none_match.as_deref() == Some("*")
+                {
+                    let _ = req.respond(Response::empty(StatusCode(304)).with_header(etag_hdr));
+                } else {
+                    let _ = req.respond(
+                        asset_response(&ndjson, "application/x-ndjson; charset=utf-8")
+                            .with_header(etag_hdr),
+                    );
+                }
             }
             Ok(None) => {
                 let _ = req.respond(json_error(404, "package not in index"));
