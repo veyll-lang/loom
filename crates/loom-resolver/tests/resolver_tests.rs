@@ -364,3 +364,52 @@ ledger = { version = "^1.0", required_constraints = ["NonNeg"], required_constra
     let res = resolve_project(dir.path(), &idx, &ResolveOptions::default()).unwrap();
     assert_eq!(res.lockfile.packages["ledger"].version, "1.0.0");
 }
+
+#[test]
+fn test_path_dependency_semantic_contract_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dep_dir = tmp.path().join("local-ledger");
+    let app_dir = tmp.path().join("app");
+    std::fs::create_dir_all(dep_dir.join("src")).unwrap();
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+
+    std::fs::write(
+        dep_dir.join("veyl.toml"),
+        "[package]\nname = \"local-ledger\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) <= 0 }\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+local-ledger = { version = "^1.0", path = "../local-ledger", required_constraints = ["NonNeg"], required_constraint_sigs = { NonNeg = "forall t: Bal(t) >= 0" } }
+"#,
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state A(t) : Int = 0\n").unwrap();
+
+    let err = resolve_project(
+        &app_dir,
+        &InMemoryIndex::default(),
+        &ResolveOptions::default(),
+    )
+    .unwrap_err();
+    match err {
+        ResolveError::Conflict(rep) => {
+            assert!(matches!(
+                rep.cause,
+                ConflictCause::IncompatibleContract { .. }
+            ));
+        }
+        other => panic!("expected IncompatibleContract, got {:?}", other),
+    }
+}

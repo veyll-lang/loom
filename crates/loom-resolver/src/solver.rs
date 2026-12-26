@@ -6,8 +6,8 @@ use crate::error::{
 use crate::index::PackageIndex;
 use loom_core::{
     collect_exported_constraints, compute_package_checksum, load_manifest, normalize_rel_path,
-    parse_constraint_signature, signatures_compatible, DependencySpec, IndexEntry, LockedPackage,
-    VeylLockfile, Workspace,
+    parse_constraint_signature, signatures_compatible, validate_vyl_constraint_syntax,
+    DependencySpec, IndexEntry, LockedPackage, VeylLockfile, Workspace,
 };
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -352,6 +352,16 @@ pub fn resolve_workspace(
                         remediation: hint,
                     }
                     .into());
+                }
+                if let Some(req_sigs) = dep_spec.required_constraint_sigs() {
+                    check_dir_semantic_sigs(
+                        &m_label,
+                        dep_name,
+                        &target_member.version,
+                        dep_spec.version_req(),
+                        req_sigs,
+                        &target_member.abs_path,
+                    )?;
                 }
                 constraint_checks.push(ConstraintCheckResult {
                     parent: m_label.clone(),
@@ -808,6 +818,17 @@ fn resolve_path_dep(
             }],
             remediation: hint,
         }));
+    }
+
+    if let Some(req_sigs) = spec.required_constraint_sigs() {
+        check_dir_semantic_sigs(
+            parent_label,
+            dep_name,
+            &dep_manifest.package.version,
+            spec.version_req(),
+            req_sigs,
+            &canon_dep,
+        )?;
     }
 
     constraint_checks.push(ConstraintCheckResult {
@@ -1405,6 +1426,68 @@ fn dfs_cycle<'a>(
 
     stack.pop();
     state.insert(node, 2);
+    Ok(())
+}
+
+fn check_dir_semantic_sigs(
+    required_by: &str,
+    dep_name: &str,
+    dep_ver: &str,
+    req_str: &str,
+    req_sigs: &BTreeMap<String, String>,
+    dep_dir: &Path,
+) -> Result<(), ResolveError> {
+    let exported_sigs = validate_vyl_constraint_syntax(dep_dir)?;
+    for (c_name, req_expr) in req_sigs {
+        let Ok(req_sig) = parse_constraint_signature(c_name, req_expr) else {
+            continue;
+        };
+        let Some(exp_sig) = exported_sigs.get(c_name) else {
+            return Err(ConflictReport {
+                cause: ConflictCause::IncompatibleContract {
+                    required_by: required_by.to_string(),
+                    version: dep_ver.to_string(),
+                    constraint: c_name.clone(),
+                    reason: "constraint not exported by local path dependency".to_string(),
+                },
+                package: dep_name.to_string(),
+                message: format!(
+                    "Semantic contract error: '{}@{}' does not export '{}'",
+                    dep_name, dep_ver, c_name
+                ),
+                derivation_chain: Vec::new(),
+                remediation: None,
+            }
+            .into());
+        };
+        if let Err(reason) = signatures_compatible(&req_sig, exp_sig) {
+            return Err(ConflictReport {
+                cause: ConflictCause::IncompatibleContract {
+                    required_by: required_by.to_string(),
+                    version: dep_ver.to_string(),
+                    constraint: c_name.clone(),
+                    reason: reason.clone(),
+                },
+                package: dep_name.to_string(),
+                message: format!(
+                    "Semantic contract conflict for '{}@{}': {}",
+                    dep_name, dep_ver, reason
+                ),
+                derivation_chain: vec![DerivationStep {
+                    parent: required_by.to_string(),
+                    dependency: dep_name.to_string(),
+                    version_req: req_str.to_string(),
+                    required_constraints: vec![format!("{}: {}", c_name, req_expr)],
+                    note: format!("local path exports {}: {}", c_name, exp_sig.canonical_expr),
+                }],
+                remediation: Some(format!(
+                    "Update '{}' in '{}' to satisfy '{}'",
+                    c_name, dep_name, req_expr
+                )),
+            }
+            .into());
+        }
+    }
     Ok(())
 }
 
