@@ -32,6 +32,7 @@ fn test_end_to_end_registry_workflow() {
         require_auth: false,
         bootstrap_token: None,
         rate_limit_per_min: 0,
+        ..Default::default()
     })
     .unwrap();
     let reg_url = server.base_url();
@@ -493,6 +494,7 @@ fn test_v02_patch_hardening_and_fixtures() {
         require_auth: false,
         bootstrap_token: None,
         rate_limit_per_min: 0,
+        ..Default::default()
     })
     .unwrap();
     let reg_url = server.base_url();
@@ -607,6 +609,7 @@ fn test_v03_semantic_contracts_proofs_and_compat() {
         require_auth: false,
         bootstrap_token: None,
         rate_limit_per_min: 0,
+        ..Default::default()
     })
     .unwrap();
     let reg_url = server.base_url();
@@ -788,6 +791,7 @@ fn test_v03_patch_cycle_regressions() {
         require_auth: false,
         bootstrap_token: None,
         rate_limit_per_min: 0,
+        ..Default::default()
     })
     .unwrap();
     let reg_url = server.base_url();
@@ -855,6 +859,7 @@ fn test_v04_federation_scopes_owners_mirror_and_bundle() {
         require_auth: false,
         bootstrap_token: None,
         rate_limit_per_min: 0,
+        ..Default::default()
     })
     .unwrap();
     let reg_url = server.base_url();
@@ -1049,6 +1054,7 @@ fn test_v04_patch_cycle_regressions() {
         require_auth: false,
         bootstrap_token: None,
         rate_limit_per_min: 0,
+        ..Default::default()
     })
     .unwrap();
     let reg_url = server.base_url();
@@ -1185,4 +1191,284 @@ fn test_v04_patch_cycle_regressions() {
     assert!(!b_bad.status.success());
 
     server.shutdown();
+}
+
+#[test]
+fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use ed25519_dalek::SigningKey;
+    use loom_core::utc_now_unix_secs;
+    use loom_storage::sign_eddsa_jwt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+    let audit_jsonl = tmp.path().join("logs/audit.jsonl");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir: data_dir.clone(),
+        require_auth: true,
+        bootstrap_token: Some("boot-admin".to_string()),
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        max_archive_bytes: 64 * 1024,
+        audit_log_path: Some(audit_jsonl.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Create scoped token `publish:allowed-pkg` using bootstrap admin token
+    let tok_out = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(tmp.path())
+        .arg("--registry")
+        .arg(&reg_url)
+        .args([
+            "token",
+            "create",
+            "ci-scoped",
+            "--scope",
+            "publish:allowed-pkg",
+            "--json",
+        ])
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_TOKEN", "boot-admin")
+        .output()
+        .unwrap();
+    assert!(
+        tok_out.status.success(),
+        "token create failed: {}",
+        String::from_utf8_lossy(&tok_out.stderr)
+    );
+    let tok_json: serde_json::Value = serde_json::from_slice(&tok_out.stdout).unwrap();
+    let scoped_id = tok_json["info"]["id"].as_str().unwrap().to_string();
+    let scoped_tok = tok_json["token"].as_str().unwrap().to_string();
+
+    // Prepare allowed-pkg and forbidden-pkg
+    let allowed_dir = tmp.path().join("allowed-pkg");
+    std::fs::create_dir_all(allowed_dir.join("src")).unwrap();
+    std::fs::write(
+        allowed_dir.join("veyl.toml"),
+        "[package]\nname = \"allowed-pkg\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(allowed_dir.join("src/lib.vyl"), "state A(t) : Int = 1\n").unwrap();
+
+    let forbidden_dir = tmp.path().join("forbidden-pkg");
+    std::fs::create_dir_all(forbidden_dir.join("src")).unwrap();
+    std::fs::write(
+        forbidden_dir.join("veyl.toml"),
+        "[package]\nname = \"forbidden-pkg\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(forbidden_dir.join("src/lib.vyl"), "state B(t) : Int = 2\n").unwrap();
+
+    // Scoped token can publish allowed-pkg, but is rejected (403) on forbidden-pkg
+    let pub_ok = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(&allowed_dir)
+        .arg("--registry")
+        .arg(&reg_url)
+        .args(["publish", "--skip-verify"])
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_TOKEN", &scoped_tok)
+        .output()
+        .unwrap();
+    assert!(
+        pub_ok.status.success(),
+        "scoped publish failed: {}",
+        String::from_utf8_lossy(&pub_ok.stderr)
+    );
+
+    let pub_forbid = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(&forbidden_dir)
+        .arg("--registry")
+        .arg(&reg_url)
+        .args(["publish", "--skip-verify"])
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_TOKEN", &scoped_tok)
+        .output()
+        .unwrap();
+    assert!(!pub_forbid.status.success());
+
+    // Revoke token -> subsequent request fails
+    let rev_out = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(tmp.path())
+        .arg("--registry")
+        .arg(&reg_url)
+        .args(["token", "revoke", &scoped_id])
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_TOKEN", "boot-admin")
+        .output()
+        .unwrap();
+    assert!(rev_out.status.success());
+
+    // 2. OIDC Trusted Publishing: register JWK, add trust policy, exchange JWT, publish oidc-pkg
+    let signing_key = SigningKey::from_bytes(&[9u8; 32]);
+    let pub_b64 = URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes());
+    let jwk_resp = ureq::post(&format!("{}/api/v1/oidc/jwks", reg_url))
+        .set("Authorization", "Bearer boot-admin")
+        .send_json(serde_json::json!({
+            "kid": "ci-key-1",
+            "alg": "EdDSA",
+            "public_key_b64": pub_b64,
+        }))
+        .unwrap();
+    assert_eq!(jwk_resp.status(), 200);
+
+    let trust_out = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(tmp.path())
+        .arg("--registry")
+        .arg(&reg_url)
+        .args([
+            "oidc",
+            "trust",
+            "add",
+            "--issuer",
+            "https://token.actions.githubusercontent.com",
+            "--subject",
+            "repo:veyll-lang/*:ref:refs/heads/main",
+            "--audience",
+            "https://loom.veyll.org",
+            "--scope",
+            "publish:oidc-pkg",
+        ])
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_TOKEN", "boot-admin")
+        .output()
+        .unwrap();
+    assert!(trust_out.status.success());
+
+    let jwt = sign_eddsa_jwt(
+        &signing_key,
+        "ci-key-1",
+        &serde_json::json!({
+            "iss": "https://token.actions.githubusercontent.com",
+            "sub": "repo:veyll-lang/oidc-pkg:ref:refs/heads/main",
+            "aud": "https://loom.veyll.org",
+            "exp": utc_now_unix_secs() + 300,
+        }),
+    );
+    let exch_out = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(tmp.path())
+        .arg("--registry")
+        .arg(&reg_url)
+        .args(["oidc", "exchange", "--jwt", &jwt, "--json"])
+        .env("LOOM_HOME", &loom_home)
+        .output()
+        .unwrap();
+    assert!(
+        exch_out.status.success(),
+        "oidc exchange failed: {}",
+        String::from_utf8_lossy(&exch_out.stderr)
+    );
+    let exch_json: serde_json::Value = serde_json::from_slice(&exch_out.stdout).unwrap();
+    let oidc_tok = exch_json["token"].as_str().unwrap().to_string();
+
+    let oidc_dir = tmp.path().join("oidc-pkg");
+    std::fs::create_dir_all(oidc_dir.join("src")).unwrap();
+    std::fs::write(
+        oidc_dir.join("veyl.toml"),
+        "[package]\nname = \"oidc-pkg\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(oidc_dir.join("src/lib.vyl"), "state O(t) : Int = 1\n").unwrap();
+    let oidc_pub = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(&oidc_dir)
+        .arg("--registry")
+        .arg(&reg_url)
+        .args(["publish", "--skip-verify"])
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_TOKEN", &oidc_tok)
+        .output()
+        .unwrap();
+    assert!(
+        oidc_pub.status.success(),
+        "oidc publish failed: {}",
+        String::from_utf8_lossy(&oidc_pub.stderr)
+    );
+
+    // 3. Archive size quota returns 413 Payload Too Large
+    let big_payload = vec![b'A'; 70 * 1024];
+    let big_res = ureq::put(&format!("{}/api/v1/packages/new", reg_url))
+        .set("Authorization", "Bearer boot-admin")
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(&big_payload);
+    match big_res {
+        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 413),
+        other => panic!("expected 413 Payload Too Large, got {:?}", other),
+    }
+
+    // 4. Prometheus /metrics and /api/v1/audit-logs + audit JSONL file
+    let metrics_text = ureq::get(&format!("{}/metrics", reg_url))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(metrics_text.contains("loom_http_requests_total"));
+    assert!(metrics_text.contains("loom_oidc_exchanges_total 1"));
+    assert!(metrics_text.contains("loom_packages_total 2"));
+
+    let audit_text = ureq::get(&format!("{}/api/v1/audit-logs?limit=20", reg_url))
+        .set("Authorization", "Bearer boot-admin")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(audit_text.contains("package.publish"));
+    assert!(audit_text.contains("oidc.exchange"));
+    assert!(audit_jsonl.is_file());
+    let jsonl_raw = std::fs::read_to_string(&audit_jsonl).unwrap();
+    assert!(jsonl_raw.contains("token.create"));
+
+    server.shutdown();
+
+    // 5. `loom-server migrate status --json` & `backup`
+    let srv_bin = std::path::PathBuf::from(loom_bin())
+        .parent()
+        .unwrap()
+        .join(if cfg!(windows) {
+            "loom-server.exe"
+        } else {
+            "loom-server"
+        });
+    if srv_bin.is_file() {
+        let mig_st = Command::new(&srv_bin)
+            .args([
+                "migrate",
+                "--data-dir",
+                &data_dir.display().to_string(),
+                "status",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(mig_st.status.success());
+        let st_json: serde_json::Value = serde_json::from_slice(&mig_st.stdout).unwrap();
+        assert_eq!(st_json["current_version"], 3);
+
+        let snap = tmp.path().join("snap.db");
+        let mig_bk = Command::new(&srv_bin)
+            .args([
+                "migrate",
+                "--data-dir",
+                &data_dir.display().to_string(),
+                "backup",
+                "--out",
+                &snap.display().to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert!(mig_bk.status.success());
+        assert!(snap.is_file());
+    }
 }

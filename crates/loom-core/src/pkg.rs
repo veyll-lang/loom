@@ -19,19 +19,23 @@ pub const MAX_UNPACKED_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum number of file entries permitted inside a `.vylpkg` archive.
 pub const MAX_ARCHIVE_FILES: usize = 10_000;
 
-fn decode_zstd_bounded(bytes: &[u8]) -> Result<Vec<u8>, LoomError> {
+fn decode_zstd_with_limit(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>, LoomError> {
     let decoder = zstd::stream::read::Decoder::new(Cursor::new(bytes))?;
     let mut out = Vec::new();
     decoder
-        .take(MAX_UNPACKED_ARCHIVE_BYTES + 1)
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)?;
-    if out.len() as u64 > MAX_UNPACKED_ARCHIVE_BYTES {
+    if out.len() as u64 > max_bytes {
         return Err(LoomError::InvalidArchive(format!(
             "archive exceeds maximum unpacked size budget ({} bytes)",
-            MAX_UNPACKED_ARCHIVE_BYTES
+            max_bytes
         )));
     }
     Ok(out)
+}
+
+fn decode_zstd_bounded(bytes: &[u8]) -> Result<Vec<u8>, LoomError> {
+    decode_zstd_with_limit(bytes, MAX_UNPACKED_ARCHIVE_BYTES)
 }
 
 /// Result of packing a directory into a canonical `.vylpkg` archive.
@@ -274,8 +278,16 @@ pub fn unpack_package(
 
 /// Inspect a `.vylpkg` archive in memory without writing to disk.
 pub fn inspect_archive(bytes: &[u8]) -> Result<ArchiveInspection, LoomError> {
+    inspect_archive_with_limit(bytes, MAX_UNPACKED_ARCHIVE_BYTES)
+}
+
+/// Inspect a `.vylpkg` archive in memory with a configurable maximum unpacked byte budget.
+pub fn inspect_archive_with_limit(
+    bytes: &[u8],
+    max_unpacked_bytes: u64,
+) -> Result<ArchiveInspection, LoomError> {
     let checksum = format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()));
-    let decompressed = decode_zstd_bounded(bytes)?;
+    let decompressed = decode_zstd_with_limit(bytes, max_unpacked_bytes)?;
     let mut archive = tar::Archive::new(Cursor::new(&decompressed));
 
     let mut files = BTreeSet::new();

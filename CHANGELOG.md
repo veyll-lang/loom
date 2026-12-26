@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+### Added
+- **SQLite WAL & Pluggable Object Storage (`loom-storage`, `loom-server`)**: Upgraded `ServerStorage` to a transactional SQLite WAL metadata store (`loom.db`) with automatic one-time import of legacy `0.4.x` JSON/index stores, paired with a pluggable `BlobStore` supporting local filesystem blobs and S3/GCS-compatible HTTP object storage (`--s3-endpoint`, `--s3-bucket`, `--s3-prefix`).
+- **Database Migration CLI (`loom-server migrate`)**: Added `status`, `up`, `down`, `backup`, `restore`, and `sql --dialect sqlite|postgres` subcommands for idempotent, reversible schema migrations and SQLite WAL backups/restores.
+- **Scoped RBAC & Token Lifecycle (`loom-storage`, `loom-server`, `loom`)**: Added fine-grained tokens (`admin`, `publish:<pkg>`, `publish:@org/*`, `yank:<pkg>`, `advisory:write`, `owner:<target>`), TTL expiration, revocation, per-namespace/package owner ACL enforcement, and `loom token create|list|revoke` CLI commands.
+- **OIDC Trusted Publishing (`loom-storage`, `loom-server`, `loom`)**: Added EdDSA (Ed25519) JWT verification, JWK registration (`POST /api/v1/oidc/jwks`), trust policy management (`loom oidc trust add|list|remove`), and short-lived token exchange (`loom oidc exchange --jwt ...`).
+- **Observability, Quotas & Rate Limiting (`loom-server`)**: Replaced fixed-window limiting with tiered `TokenBucketLimiter` (Read / Write / Auth) and `X-RateLimit-*` headers, added Prometheus `/metrics`, structured JSON audit logs (SQLite `audit_logs` + `--audit-log` JSONL file + `GET /api/v1/audit-logs`), bounded upload (`413`) and decompression (`--max-archive-bytes`, `--max-unpacked-bytes`) quotas, and graceful shutdown draining with WAL checkpointing.
+
 ## [0.4.4] - 2026-12-26
 
 ### Fixed

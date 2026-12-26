@@ -7,10 +7,14 @@ repository.workspace = true
 description = "Content-addressed local cache, vendoring, credentials, sparse index client, and server storage for Loom."
 
 [dependencies]
+base64.workspace = true
 blake3.workspace = true
+ed25519-dalek.workspace = true
 hex.workspace = true
 loom-core.workspace = true
 loom-resolver.workspace = true
+rand_core.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
@@ -22,3 +26,4 @@ zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tiny_http.workspace = true

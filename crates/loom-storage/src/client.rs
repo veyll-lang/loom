@@ -412,6 +412,188 @@ impl RegistryClient {
         })?;
         Ok(serde_json::from_str(&text)?)
     }
+
+    pub fn create_token(
+        &self,
+        name: &str,
+        scopes: &[String],
+        subject: Option<&str>,
+        ttl_secs: Option<u64>,
+    ) -> Result<crate::auth::CreatedToken, StorageError> {
+        let url = format!("{}/api/v1/tokens", self.registry_url);
+        let mut req = ureq::post(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({
+                "name": name,
+                "scopes": scopes,
+                "subject": subject,
+                "ttl_secs": ttl_secs,
+            }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn list_tokens(&self) -> Result<Vec<crate::auth::TokenInfo>, StorageError> {
+        let url = format!("{}/api/v1/tokens", self.registry_url);
+        let mut req = ureq::get(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn revoke_token(&self, id: &str) -> Result<crate::auth::TokenInfo, StorageError> {
+        let url = format!("{}/api/v1/tokens/{}", self.registry_url, id);
+        let mut req = ureq::delete(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn add_oidc_policy(
+        &self,
+        issuer: &str,
+        subject_pattern: &str,
+        audience: &str,
+        scopes: &[String],
+    ) -> Result<crate::auth::OidcTrustPolicy, StorageError> {
+        let url = format!("{}/api/v1/oidc/policies", self.registry_url);
+        let mut req = ureq::post(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({
+                "issuer": issuer,
+                "subject_pattern": subject_pattern,
+                "audience": audience,
+                "scopes": scopes,
+            }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn list_oidc_policies(&self) -> Result<Vec<crate::auth::OidcTrustPolicy>, StorageError> {
+        let url = format!("{}/api/v1/oidc/policies", self.registry_url);
+        let mut req = ureq::get(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn remove_oidc_policy(&self, id: &str) -> Result<(), StorageError> {
+        let url = format!("{}/api/v1/oidc/policies/{}", self.registry_url, id);
+        let mut req = ureq::delete(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        req.call().map_err(|e| map_ureq_err(&url, e))?;
+        Ok(())
+    }
+
+    pub fn register_oidc_jwk(
+        &self,
+        kid: &str,
+        alg: &str,
+        public_key_b64: &str,
+    ) -> Result<crate::auth::OidcJwk, StorageError> {
+        let url = format!("{}/api/v1/oidc/jwks", self.registry_url);
+        let mut req = ureq::post(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({
+                "kid": kid,
+                "alg": alg,
+                "public_key_b64": public_key_b64,
+            }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn exchange_oidc_jwt(
+        &self,
+        jwt: &str,
+        audience: Option<&str>,
+        ttl_secs: Option<u64>,
+    ) -> Result<crate::auth::OidcExchangeResponse, StorageError> {
+        let url = format!("{}/api/v1/oidc/exchange", self.registry_url);
+        let resp = ureq::post(&url)
+            .send_json(serde_json::json!({
+                "jwt": jwt,
+                "audience": audience,
+                "ttl_secs": ttl_secs,
+            }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn list_audit_logs(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<crate::auth::AuditLogEntry>, StorageError> {
+        let url = format!("{}/api/v1/audit-logs?limit={}", self.registry_url, limit);
+        let mut req = ureq::get(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+}
+
+fn map_ureq_err(url: &str, e: ureq::Error) -> StorageError {
+    match e {
+        ureq::Error::Status(code, r) => StorageError::Registry {
+            status: code,
+            message: r.into_string().unwrap_or_default(),
+        },
+        other => StorageError::Http {
+            url: url.to_string(),
+            message: other.to_string(),
+        },
+    }
 }
 
 /// Federated `PackageIndex` routing `[registries]` aliases and `source_replace` rules.

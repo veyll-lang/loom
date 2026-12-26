@@ -1,12 +1,13 @@
-//! Self-hostable sparse index & HTTP registry server (`loom-server`) for **Loom**.
+//! Self-hostable sparse index, HTTP registry server, RBAC/OIDC auth, metrics, and web portal (`loom-server`).
 
-use loom_core::{Advisory, PackageAttestation};
-use loom_storage::{ServerStorage, StorageError};
+use loom_core::{inspect_archive_with_limit, Advisory, PackageAttestation};
+use loom_storage::{BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -20,6 +21,13 @@ pub struct ServerConfig {
     pub require_auth: bool,
     pub bootstrap_token: Option<String>,
     pub rate_limit_per_min: u32,
+    pub write_rate_limit_per_min: u32,
+    pub auth_rate_limit_per_min: u32,
+    pub max_archive_bytes: usize,
+    pub max_unpacked_bytes: u64,
+    pub audit_log_path: Option<PathBuf>,
+    pub blob_store: Option<BlobStoreConfig>,
+    pub drain_timeout_ms: u64,
 }
 
 impl Default for ServerConfig {
@@ -30,6 +38,13 @@ impl Default for ServerConfig {
             require_auth: false,
             bootstrap_token: None,
             rate_limit_per_min: 600,
+            write_rate_limit_per_min: 120,
+            auth_rate_limit_per_min: 60,
+            max_archive_bytes: 50 * 1024 * 1024,
+            max_unpacked_bytes: loom_core::MAX_UNPACKED_ARCHIVE_BYTES,
+            audit_log_path: None,
+            blob_store: None,
+            drain_timeout_ms: 5_000,
         }
     }
 }
@@ -67,41 +82,161 @@ impl Drop for ServerHandle {
     }
 }
 
-struct RateLimiter {
-    limit: u32,
-    windows: Mutex<BTreeMap<String, (Instant, u32)>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RateTier {
+    Read,
+    Write,
+    Auth,
 }
 
-impl RateLimiter {
-    fn new(limit: u32) -> Self {
+struct Bucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+struct TokenBucketLimiter {
+    read_limit: u32,
+    write_limit: u32,
+    auth_limit: u32,
+    buckets: Mutex<BTreeMap<(String, RateTier), Bucket>>,
+}
+
+impl TokenBucketLimiter {
+    fn new(read_limit: u32, write_limit: u32, auth_limit: u32) -> Self {
         Self {
-            limit,
-            windows: Mutex::new(BTreeMap::new()),
+            read_limit,
+            write_limit,
+            auth_limit,
+            buckets: Mutex::new(BTreeMap::new()),
         }
     }
 
-    fn allow(&self, key: &str) -> bool {
-        if self.limit == 0 {
-            return true;
+    fn limit_for(&self, tier: RateTier) -> u32 {
+        match tier {
+            RateTier::Read => self.read_limit,
+            RateTier::Write => self.write_limit,
+            RateTier::Auth => self.auth_limit,
         }
-        let mut map = self.windows.lock().unwrap();
+    }
+
+    fn allow(&self, ip: &str, tier: RateTier) -> (bool, u32, u32) {
+        let limit = self.limit_for(tier);
+        if limit == 0 {
+            return (true, 0, 0);
+        }
+        let mut map = self.buckets.lock().unwrap();
         let now = Instant::now();
-        let entry = map.entry(key.to_string()).or_insert_with(|| (now, 0));
-        if now.duration_since(entry.0) >= Duration::from_secs(60) {
-            *entry = (now, 1);
-            true
-        } else if entry.1 < self.limit {
-            entry.1 += 1;
-            true
+        let cap = limit as f64;
+        let refill_per_sec = cap / 60.0;
+        let bucket = map.entry((ip.to_string(), tier)).or_insert_with(|| Bucket {
+            tokens: cap,
+            last_refill: now,
+        });
+        let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * refill_per_sec).min(cap);
+        bucket.last_refill = now;
+
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            (true, limit, bucket.tokens.floor() as u32)
         } else {
-            false
+            (false, limit, 0)
         }
+    }
+}
+
+struct ServerMetrics {
+    requests_total: AtomicU64,
+    rate_limit_rejections_total: AtomicU64,
+    auth_failures_total: AtomicU64,
+    oidc_exchanges_total: AtomicU64,
+}
+
+impl ServerMetrics {
+    fn new() -> Self {
+        Self {
+            requests_total: AtomicU64::new(0),
+            rate_limit_rejections_total: AtomicU64::new(0),
+            auth_failures_total: AtomicU64::new(0),
+            oidc_exchanges_total: AtomicU64::new(0),
+        }
+    }
+
+    fn render_prometheus(&self, storage: &ServerStorage, inflight: usize) -> String {
+        let stats = storage.health_stats().ok();
+        let pkg_count = stats.as_ref().map_or(0, |s| s.package_count);
+        let ver_count = stats.as_ref().map_or(0, |s| s.version_count);
+        let adv_count = stats.as_ref().map_or(0, |s| s.advisory_count);
+        let tok_count = storage.active_token_count().unwrap_or(0);
+
+        format!(
+            "# HELP loom_http_requests_total Total HTTP requests handled.\n\
+             # TYPE loom_http_requests_total counter\n\
+             loom_http_requests_total {}\n\
+             # HELP loom_rate_limit_rejections_total Total HTTP 429 rate-limit rejections.\n\
+             # TYPE loom_rate_limit_rejections_total counter\n\
+             loom_rate_limit_rejections_total {}\n\
+             # HELP loom_auth_failures_total Total HTTP 401/403 authentication or RBAC failures.\n\
+             # TYPE loom_auth_failures_total counter\n\
+             loom_auth_failures_total {}\n\
+             # HELP loom_oidc_exchanges_total Total successful OIDC JWT token exchanges.\n\
+             # TYPE loom_oidc_exchanges_total counter\n\
+             loom_oidc_exchanges_total {}\n\
+             # HELP loom_packages_total Number of packages in registry.\n\
+             # TYPE loom_packages_total gauge\n\
+             loom_packages_total {}\n\
+             # HELP loom_versions_total Number of published package versions.\n\
+             # TYPE loom_versions_total gauge\n\
+             loom_versions_total {}\n\
+             # HELP loom_advisories_total Number of security/soundness advisories.\n\
+             # TYPE loom_advisories_total gauge\n\
+             loom_advisories_total {}\n\
+             # HELP loom_active_tokens_total Number of active non-revoked tokens.\n\
+             # TYPE loom_active_tokens_total gauge\n\
+             loom_active_tokens_total {}\n\
+             # HELP loom_inflight_requests Current in-flight HTTP requests.\n\
+             # TYPE loom_inflight_requests gauge\n\
+             loom_inflight_requests {}\n",
+            self.requests_total.load(Ordering::Relaxed),
+            self.rate_limit_rejections_total.load(Ordering::Relaxed),
+            self.auth_failures_total.load(Ordering::Relaxed),
+            self.oidc_exchanges_total.load(Ordering::Relaxed),
+            pkg_count,
+            ver_count,
+            adv_count,
+            tok_count,
+            inflight
+        )
+    }
+}
+
+struct RequestContext<'a> {
+    storage: &'a ServerStorage,
+    require_auth: bool,
+    max_archive_bytes: usize,
+    max_unpacked_bytes: u64,
+    metrics: &'a ServerMetrics,
+    inflight: &'a AtomicUsize,
+}
+
+fn classify_tier(method: &Method, path: &str) -> RateTier {
+    if path.starts_with("/api/v1/tokens") || path.starts_with("/api/v1/oidc") {
+        return RateTier::Auth;
+    }
+    match method {
+        Method::Get | Method::Head | Method::Options => RateTier::Read,
+        _ => RateTier::Write,
     }
 }
 
 /// Start `loom-server` on a background thread and return a `ServerHandle`.
 pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
-    let storage = Arc::new(ServerStorage::open(&config.data_dir)?);
+    let storage = Arc::new(ServerStorage::open_with_config(ServerStorageConfig {
+        data_dir: config.data_dir.clone(),
+        blob_store: config.blob_store.clone(),
+        max_unpacked_bytes: config.max_unpacked_bytes,
+        audit_log_path: config.audit_log_path.clone(),
+    })?);
     if let Some(tok) = &config.bootstrap_token {
         storage.register_token("bootstrap", tok)?;
     }
@@ -115,30 +250,71 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     };
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_clone = Arc::clone(&shutdown);
-    let limiter = Arc::new(RateLimiter::new(config.rate_limit_per_min));
+    let limiter = Arc::new(TokenBucketLimiter::new(
+        config.rate_limit_per_min,
+        config.write_rate_limit_per_min,
+        config.auth_rate_limit_per_min,
+    ));
+    let metrics = Arc::new(ServerMetrics::new());
+    let inflight = Arc::new(AtomicUsize::new(0));
     let require_auth = config.require_auth;
+    let max_archive_bytes = config.max_archive_bytes;
+    let max_unpacked_bytes = config.max_unpacked_bytes;
+    let drain_timeout_ms = config.drain_timeout_ms;
 
     let thread = std::thread::spawn(move || {
         while !shutdown_clone.load(Ordering::SeqCst) {
             match server.recv_timeout(Duration::from_millis(100)) {
                 Ok(Some(req)) => {
+                    metrics.requests_total.fetch_add(1, Ordering::Relaxed);
                     let remote_ip = req
                         .remote_addr()
                         .map(|a| a.ip().to_string())
                         .unwrap_or_else(|| "unknown".to_string());
-                    if !limiter.allow(&remote_ip) {
+                    let path_only = req.url().split('?').next().unwrap_or(req.url());
+                    let tier = classify_tier(req.method(), path_only);
+                    let (allowed, limit, remaining) = limiter.allow(&remote_ip, tier);
+                    if !allowed {
+                        metrics
+                            .rate_limit_rejections_total
+                            .fetch_add(1, Ordering::Relaxed);
                         let retry_hdr =
                             Header::from_bytes(&b"Retry-After"[..], &b"60"[..]).unwrap();
-                        let _ = req
-                            .respond(json_error(429, "rate limit exceeded").with_header(retry_hdr));
+                        let lim_hdr = Header::from_bytes(
+                            &b"X-RateLimit-Limit"[..],
+                            limit.to_string().as_bytes(),
+                        )
+                        .unwrap();
+                        let _ = req.respond(
+                            json_error(429, "rate limit exceeded")
+                                .with_header(retry_hdr)
+                                .with_header(lim_hdr),
+                        );
                         continue;
                     }
-                    handle_request(req, &storage, require_auth);
+
+                    inflight.fetch_add(1, Ordering::SeqCst);
+                    let ctx = RequestContext {
+                        storage: &storage,
+                        require_auth,
+                        max_archive_bytes,
+                        max_unpacked_bytes,
+                        metrics: &metrics,
+                        inflight: &inflight,
+                    };
+                    handle_request(req, &ctx, limit, remaining);
+                    inflight.fetch_sub(1, Ordering::SeqCst);
                 }
                 Ok(None) => {}
                 Err(_) => break,
             }
         }
+
+        let deadline = Instant::now() + Duration::from_millis(drain_timeout_ms);
+        while inflight.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = storage.checkpoint_wal();
     });
 
     Ok(ServerHandle {
@@ -153,57 +329,373 @@ struct YankBody {
     reason: Option<String>,
 }
 
-fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool) {
+#[derive(Deserialize)]
+struct CreateTokenBody {
+    name: String,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct AddOidcPolicyBody {
+    issuer: String,
+    subject_pattern: String,
+    audience: String,
+    #[serde(default)]
+    scopes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RegisterJwkBody {
+    kid: String,
+    alg: String,
+    public_key_b64: String,
+}
+
+#[derive(Deserialize)]
+struct ExchangeOidcBody {
+    jwt: String,
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+}
+
+fn with_rate_headers<R: Read>(mut resp: Response<R>, limit: u32, remaining: u32) -> Response<R> {
+    if limit > 0 {
+        let lim_hdr =
+            Header::from_bytes(&b"X-RateLimit-Limit"[..], limit.to_string().as_bytes()).unwrap();
+        let rem_hdr = Header::from_bytes(
+            &b"X-RateLimit-Remaining"[..],
+            remaining.to_string().as_bytes(),
+        )
+        .unwrap();
+        resp = resp.with_header(lim_hdr).with_header(rem_hdr);
+    }
+    resp
+}
+
+fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remaining: u32) {
     let full_url = req.url().to_string();
     let (path, query) = match full_url.split_once('?') {
         Some((p, q)) => (p, q),
         None => (full_url.as_str(), ""),
     };
     let method = req.method().clone();
+    let storage = ctx.storage;
+
+    let respond = |req: Request, resp: Response<std::io::Cursor<Vec<u8>>>| {
+        let _ = req.respond(with_rate_headers(resp, limit, remaining));
+    };
 
     // Web UI & static assets
     if method == Method::Get && path == "/" {
-        let _ = req.respond(html_response(loom_web::INDEX_HTML));
+        respond(req, html_response(loom_web::INDEX_HTML));
         return;
     }
     if method == Method::Get && path == "/assets/loom.css" {
-        let _ = req.respond(asset_response(
-            loom_web::STYLE_CSS,
-            "text/css; charset=utf-8",
-        ));
+        respond(
+            req,
+            asset_response(loom_web::STYLE_CSS, "text/css; charset=utf-8"),
+        );
         return;
     }
     if method == Method::Get && path == "/assets/loom.js" {
-        let _ = req.respond(asset_response(
-            loom_web::APP_JS,
-            "application/javascript; charset=utf-8",
-        ));
+        respond(
+            req,
+            asset_response(loom_web::APP_JS, "application/javascript; charset=utf-8"),
+        );
         return;
     }
     if method == Method::Get && path == "/assets/loom-icon.svg" {
-        let _ = req.respond(asset_response(
-            loom_web::LOOM_ICON_SVG,
-            "image/svg+xml; charset=utf-8",
-        ));
+        respond(
+            req,
+            asset_response(loom_web::LOOM_ICON_SVG, "image/svg+xml; charset=utf-8"),
+        );
         return;
     }
     if method == Method::Get && path == "/assets/vylpkg-icon.svg" {
-        let _ = req.respond(asset_response(
-            loom_web::VYLPKG_ICON_SVG,
-            "image/svg+xml; charset=utf-8",
-        ));
+        respond(
+            req,
+            asset_response(loom_web::VYLPKG_ICON_SVG, "image/svg+xml; charset=utf-8"),
+        );
+        return;
+    }
+
+    // Prometheus metrics
+    if method == Method::Get && path == "/metrics" {
+        let body = ctx
+            .metrics
+            .render_prometheus(storage, ctx.inflight.load(Ordering::Relaxed));
+        respond(
+            req,
+            asset_response(&body, "text/plain; version=0.0.4; charset=utf-8"),
+        );
         return;
     }
 
     // Health
     if method == Method::Get && path == "/health" {
         match storage.health_stats() {
-            Ok(stats) => {
-                let _ = req.respond(json_ok(&stats));
+            Ok(stats) => respond(req, json_ok(&stats)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
+        return;
+    }
+
+    // Tokens: POST/GET /api/v1/tokens, DELETE /api/v1/tokens/{id}
+    if path == "/api/v1/tokens" {
+        let actor = match authorize(&req, ctx, "admin", None) {
+            Ok(a) => a,
+            Err(resp) => {
+                respond(req, resp);
+                return;
+            }
+        };
+        if method == Method::Get {
+            match storage.list_tokens() {
+                Ok(tokens) => respond(req, json_ok(&tokens)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
+            }
+            return;
+        }
+        if method == Method::Post {
+            let mut body = String::new();
+            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+            let parsed: CreateTokenBody = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            match storage.create_token(
+                &parsed.name,
+                parsed.scopes,
+                parsed.subject.as_deref(),
+                parsed.ttl_secs,
+            ) {
+                Ok(created) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "token.create",
+                        &created.info.id,
+                        "ok",
+                        serde_json::json!({ "name": created.info.name, "scopes": created.info.scopes }),
+                    );
+                    respond(req, json_ok(&created));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+
+    if let Some(id) = path.strip_prefix("/api/v1/tokens/") {
+        if method == Method::Delete && !id.is_empty() {
+            let actor = match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
+            match storage.revoke_token(id) {
+                Ok(info) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "token.revoke",
+                        &info.id,
+                        "ok",
+                        serde_json::json!({ "name": info.name }),
+                    );
+                    respond(req, json_ok(&info));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+
+    // OIDC Trust Policies, JWKs, and JWT Exchange
+    if path == "/api/v1/oidc/policies" {
+        let actor = match authorize(&req, ctx, "admin", None) {
+            Ok(a) => a,
+            Err(resp) => {
+                respond(req, resp);
+                return;
+            }
+        };
+        if method == Method::Get {
+            match storage.list_oidc_policies() {
+                Ok(list) => respond(req, json_ok(&list)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
+            }
+            return;
+        }
+        if method == Method::Post {
+            let mut body = String::new();
+            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+            let parsed: AddOidcPolicyBody = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            match storage.add_oidc_policy(
+                &parsed.issuer,
+                &parsed.subject_pattern,
+                &parsed.audience,
+                parsed.scopes,
+            ) {
+                Ok(pol) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "oidc.policy.add",
+                        &pol.id,
+                        "ok",
+                        serde_json::json!({ "issuer": pol.issuer, "subject_pattern": pol.subject_pattern }),
+                    );
+                    respond(req, json_ok(&pol));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+
+    if let Some(id) = path.strip_prefix("/api/v1/oidc/policies/") {
+        if method == Method::Delete && !id.is_empty() {
+            let actor = match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
+            match storage.remove_oidc_policy(id) {
+                Ok(()) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "oidc.policy.remove",
+                        id,
+                        "ok",
+                        serde_json::json!({}),
+                    );
+                    respond(req, json_ok(&serde_json::json!({ "deleted": id })));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+
+    if method == Method::Post && path == "/api/v1/oidc/jwks" {
+        let actor = match authorize(&req, ctx, "admin", None) {
+            Ok(a) => a,
+            Err(resp) => {
+                respond(req, resp);
+                return;
+            }
+        };
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: RegisterJwkBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.register_oidc_jwk(&parsed.kid, &parsed.alg, &parsed.public_key_b64) {
+            Ok(jwk) => {
+                let _ = storage.append_audit_log(
+                    &actor,
+                    "oidc.jwk.register",
+                    &jwk.kid,
+                    "ok",
+                    serde_json::json!({ "alg": jwk.alg }),
+                );
+                respond(req, json_ok(&jwk));
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/oidc/exchange" {
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: ExchangeOidcBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.exchange_oidc_jwt(&parsed.jwt, parsed.audience.as_deref(), parsed.ttl_secs) {
+            Ok(res) => {
+                ctx.metrics
+                    .oidc_exchanges_total
+                    .fetch_add(1, Ordering::Relaxed);
+                let _ = storage.append_audit_log(
+                    &res.subject,
+                    "oidc.exchange",
+                    &res.policy_id,
+                    "ok",
+                    serde_json::json!({ "token_id": res.token_id, "scopes": res.scopes }),
+                );
+                respond(req, json_ok(&res));
             }
             Err(e) => {
-                let _ = req.respond(json_error(500, &e.to_string()));
+                ctx.metrics
+                    .auth_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
+                let _ = storage.append_audit_log(
+                    "oidc",
+                    "oidc.exchange",
+                    "jwt",
+                    "denied",
+                    serde_json::json!({ "error": e.to_string() }),
+                );
+                respond(req, storage_err_response(e));
             }
+        }
+        return;
+    }
+
+    // Audit Logs: GET /api/v1/audit-logs
+    if method == Method::Get && path == "/api/v1/audit-logs" {
+        if let Err(resp) = authorize(&req, ctx, "admin", None) {
+            respond(req, resp);
+            return;
+        }
+        let params = parse_query(query);
+        let lim = params
+            .get("limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50)
+            .min(500);
+        match storage.list_audit_logs(lim) {
+            Ok(logs) => respond(req, json_ok(&logs)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
         }
         return;
     }
@@ -217,7 +709,7 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
         } else if let Some(last) = segs.last() {
             (*last).to_string()
         } else {
-            let _ = req.respond(json_error(404, "missing package name"));
+            respond(req, json_error(404, "missing package name"));
             return;
         };
         let name = name_owned.as_str();
@@ -234,20 +726,21 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
                 if if_none_match.as_deref() == Some(etag.as_str())
                     || if_none_match.as_deref() == Some("*")
                 {
-                    let _ = req.respond(Response::empty(StatusCode(304)).with_header(etag_hdr));
+                    let _ = req.respond(with_rate_headers(
+                        Response::empty(StatusCode(304)).with_header(etag_hdr),
+                        limit,
+                        remaining,
+                    ));
                 } else {
-                    let _ = req.respond(
+                    respond(
+                        req,
                         asset_response(&ndjson, "application/x-ndjson; charset=utf-8")
                             .with_header(etag_hdr),
                     );
                 }
             }
-            Ok(None) => {
-                let _ = req.respond(json_error(404, "package not in index"));
-            }
-            Err(e) => {
-                let _ = req.respond(json_error(500, &e.to_string()));
-            }
+            Ok(None) => respond(req, json_error(404, "package not in index")),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
         }
         return;
     }
@@ -260,28 +753,38 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
             .get("constraint")
             .map(String::as_str)
             .filter(|s| !s.is_empty());
-        let limit = params
+        let lim = params
             .get("limit")
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(50)
             .min(200);
-        match storage.search(q, constraint, limit) {
-            Ok(res) => {
-                let _ = req.respond(json_ok(&res));
-            }
-            Err(e) => {
-                let _ = req.respond(json_error(500, &e.to_string()));
-            }
+        match storage.search(q, constraint, lim) {
+            Ok(res) => respond(req, json_ok(&res)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
         }
         return;
     }
 
     // Publish: PUT /api/v1/packages/new
     if method == Method::Put && path == "/api/v1/packages/new" {
-        if require_auth && !is_authorized(&req, storage) {
-            let _ = req.respond(json_error(401, "valid bearer token required"));
+        let raw_tok = extract_bearer(&req);
+        if ctx.require_auth && raw_tok.is_none() {
+            ctx.metrics
+                .auth_failures_total
+                .fetch_add(1, Ordering::Relaxed);
+            respond(req, json_error(401, "valid bearer token required"));
             return;
         }
+        if let Some(tok) = raw_tok {
+            if let Err(e) = storage.authenticate_token(tok) {
+                ctx.metrics
+                    .auth_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
+                respond(req, storage_err_response(e));
+                return;
+            }
+        }
+
         let attestation_hdr = req
             .headers()
             .iter()
@@ -291,31 +794,60 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
             Some(raw) => match serde_json::from_str(&raw) {
                 Ok(a) => Some(a),
                 Err(e) => {
-                    let _ = req.respond(json_error(400, &format!("invalid attestation: {}", e)));
+                    respond(req, json_error(400, &format!("invalid attestation: {}", e)));
                     return;
                 }
             },
             None => None,
         };
 
-        let mut bytes = Vec::new();
-        if let Err(e) = req.as_reader().read_to_end(&mut bytes) {
-            let _ = req.respond(json_error(400, &e.to_string()));
-            return;
-        }
+        let bytes = match read_bounded_bytes(req.as_reader(), ctx.max_archive_bytes) {
+            Ok(b) => b,
+            Err((code, msg)) => {
+                respond(req, json_error(code, &msg));
+                return;
+            }
+        };
+
+        let inspected = match inspect_archive_with_limit(&bytes, ctx.max_unpacked_bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        let pkg_name = inspected.manifest.package.name.clone();
+        let pkg_vers = inspected.manifest.package.version.clone();
+
+        let actor = match authorize(&req, ctx, "publish", Some(&pkg_name)) {
+            Ok(a) => a,
+            Err(resp) => {
+                respond(req, resp);
+                return;
+            }
+        };
+
         match storage.publish(&bytes, attestation) {
             Ok(entry) => {
-                let _ = req.respond(json_ok(&entry));
+                let _ = storage.append_audit_log(
+                    &actor,
+                    "package.publish",
+                    &format!("{}@{}", pkg_name, pkg_vers),
+                    "ok",
+                    serde_json::json!({ "checksum": entry.cksum }),
+                );
+                respond(req, json_ok(&entry));
             }
             Err(StorageError::AlreadyPublished { name, version }) => {
-                let _ = req.respond(json_error(
-                    409,
-                    &format!("{}@{} already exists (immutable)", name, version),
-                ));
+                respond(
+                    req,
+                    json_error(
+                        409,
+                        &format!("{}@{} already exists (immutable)", name, version),
+                    ),
+                );
             }
-            Err(e) => {
-                let _ = req.respond(json_error(400, &e.to_string()));
-            }
+            Err(e) => respond(req, storage_err_response(e)),
         }
         return;
     }
@@ -324,39 +856,43 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
     if path == "/api/v1/advisories" {
         if method == Method::Get {
             match storage.list_advisories() {
-                Ok(advs) => {
-                    let _ = req.respond(json_ok(&advs));
-                }
-                Err(e) => {
-                    let _ = req.respond(json_error(500, &e.to_string()));
-                }
+                Ok(advs) => respond(req, json_ok(&advs)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
             }
             return;
         }
         if method == Method::Post {
-            if require_auth && !is_authorized(&req, storage) {
-                let _ = req.respond(json_error(401, "valid bearer token required"));
-                return;
-            }
+            let actor = match authorize(&req, ctx, "advisory:write", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
             let mut body = String::new();
             if let Err(e) = req.as_reader().read_to_string(&mut body) {
-                let _ = req.respond(json_error(400, &e.to_string()));
+                respond(req, json_error(400, &e.to_string()));
                 return;
             }
             let adv: Advisory = match serde_json::from_str(&body) {
                 Ok(a) => a,
                 Err(e) => {
-                    let _ = req.respond(json_error(400, &e.to_string()));
+                    respond(req, json_error(400, &e.to_string()));
                     return;
                 }
             };
             match storage.add_advisory(adv) {
                 Ok(saved) => {
-                    let _ = req.respond(json_ok(&saved));
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "advisory.add",
+                        &saved.id,
+                        "ok",
+                        serde_json::json!({ "package": saved.package }),
+                    );
+                    respond(req, json_ok(&saved));
                 }
-                Err(e) => {
-                    let _ = req.respond(json_error(500, &e.to_string()));
-                }
+                Err(e) => respond(req, json_error(500, &e.to_string())),
             }
             return;
         }
@@ -366,67 +902,74 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
     if let Some(rest) = path.strip_prefix("/api/v1/owners/") {
         let trimmed = rest.trim_matches('/');
         if trimmed.is_empty() {
-            let _ = req.respond(json_error(400, "missing owner target"));
+            respond(req, json_error(400, "missing owner target"));
             return;
         }
         if method == Method::Post && trimmed.ends_with("/transfer") {
-            if require_auth && !is_authorized(&req, storage) {
-                let _ = req.respond(json_error(401, "valid bearer token required"));
-                return;
-            }
             let target = trimmed.trim_end_matches("/transfer");
+            let actor = match authorize(&req, ctx, "owner", Some(target)) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
             let mut body = String::new();
             let _ = req.as_reader().read_to_string(&mut body);
             let parsed: serde_json::Value = match serde_json::from_str(&body) {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = req.respond(json_error(400, &e.to_string()));
+                    respond(req, json_error(400, &e.to_string()));
                     return;
                 }
             };
             let (Some(from), Some(to)) = (parsed["from"].as_str(), parsed["to"].as_str()) else {
-                let _ = req.respond(json_error(400, "expected { from, to }"));
+                respond(req, json_error(400, "expected { from, to }"));
                 return;
             };
             match storage.transfer_owner(target, from, to) {
                 Ok(list) => {
-                    let _ = req.respond(json_ok(&list));
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "owner.transfer",
+                        target,
+                        "ok",
+                        serde_json::json!({ "from": from, "to": to }),
+                    );
+                    respond(req, json_ok(&list));
                 }
-                Err(e) => {
-                    let _ = req.respond(json_error(500, &e.to_string()));
-                }
+                Err(e) => respond(req, json_error(500, &e.to_string())),
             }
             return;
         }
 
         if method == Method::Get {
             match storage.list_owners(trimmed) {
-                Ok(list) => {
-                    let _ = req.respond(json_ok(&list));
-                }
-                Err(e) => {
-                    let _ = req.respond(json_error(500, &e.to_string()));
-                }
+                Ok(list) => respond(req, json_ok(&list)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
             }
             return;
         }
 
         if method == Method::Put || method == Method::Delete {
-            if require_auth && !is_authorized(&req, storage) {
-                let _ = req.respond(json_error(401, "valid bearer token required"));
-                return;
-            }
+            let actor = match authorize(&req, ctx, "owner", Some(trimmed)) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
             let mut body = String::new();
             let _ = req.as_reader().read_to_string(&mut body);
             let parsed: serde_json::Value = match serde_json::from_str(&body) {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = req.respond(json_error(400, &e.to_string()));
+                    respond(req, json_error(400, &e.to_string()));
                     return;
                 }
             };
             let Some(owner) = parsed["owner"].as_str() else {
-                let _ = req.respond(json_error(400, "expected { owner }"));
+                respond(req, json_error(400, "expected { owner }"));
                 return;
             };
             let res = if method == Method::Put {
@@ -436,11 +979,20 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
             };
             match res {
                 Ok(list) => {
-                    let _ = req.respond(json_ok(&list));
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        if method == Method::Put {
+                            "owner.add"
+                        } else {
+                            "owner.remove"
+                        },
+                        trimmed,
+                        "ok",
+                        serde_json::json!({ "owner": owner }),
+                    );
+                    respond(req, json_ok(&list));
                 }
-                Err(e) => {
-                    let _ = req.respond(json_error(500, &e.to_string()));
-                }
+                Err(e) => respond(req, json_error(500, &e.to_string())),
             }
             return;
         }
@@ -455,21 +1007,15 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
             } else if !parts.is_empty() {
                 (parts[0].to_string(), &parts[1..])
             } else {
-                let _ = req.respond(json_error(404, "unknown endpoint"));
+                respond(req, json_error(404, "unknown endpoint"));
                 return;
             };
         let name = pkg_name.as_str();
         match action_parts {
             [] if method == Method::Get => match storage.get_package_detail(name) {
-                Ok(detail) => {
-                    let _ = req.respond(json_ok(&detail));
-                }
-                Err(StorageError::NotFound(m)) => {
-                    let _ = req.respond(json_error(404, &m));
-                }
-                Err(e) => {
-                    let _ = req.respond(json_error(500, &e.to_string()));
-                }
+                Ok(detail) => respond(req, json_ok(&detail)),
+                Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
             },
             [version, "download"] if method == Method::Get => {
                 match storage.get_archive_bytes(name, version) {
@@ -479,21 +1025,24 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
                             &b"application/octet-stream"[..],
                         )
                         .unwrap();
-                        let _ = req.respond(Response::from_data(bytes).with_header(header));
+                        let _ = req.respond(with_rate_headers(
+                            Response::from_data(bytes).with_header(header),
+                            limit,
+                            remaining,
+                        ));
                     }
-                    Err(StorageError::NotFound(m)) => {
-                        let _ = req.respond(json_error(404, &m));
-                    }
-                    Err(e) => {
-                        let _ = req.respond(json_error(500, &e.to_string()));
-                    }
+                    Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
+                    Err(e) => respond(req, json_error(500, &e.to_string())),
                 }
             }
             [version, "yank"] if method == Method::Delete => {
-                if require_auth && !is_authorized(&req, storage) {
-                    let _ = req.respond(json_error(401, "valid bearer token required"));
-                    return;
-                }
+                let actor = match authorize(&req, ctx, "yank", Some(name)) {
+                    Ok(a) => a,
+                    Err(resp) => {
+                        respond(req, resp);
+                        return;
+                    }
+                };
                 let params = parse_query(query);
                 let undo = params.get("undo").is_some_and(|v| v == "true" || v == "1");
                 let mut body = String::new();
@@ -503,39 +1052,94 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
                     .and_then(|b| b.reason);
                 match storage.yank(name, version, !undo, reason) {
                     Ok(entry) => {
-                        let _ = req.respond(json_ok(&entry));
+                        let _ = storage.append_audit_log(
+                            &actor,
+                            if undo {
+                                "package.unyank"
+                            } else {
+                                "package.yank"
+                            },
+                            &format!("{}@{}", name, version),
+                            "ok",
+                            serde_json::json!({ "yanked": entry.yanked }),
+                        );
+                        respond(req, json_ok(&entry));
                     }
-                    Err(StorageError::NotFound(m)) => {
-                        let _ = req.respond(json_error(404, &m));
-                    }
-                    Err(e) => {
-                        let _ = req.respond(json_error(500, &e.to_string()));
-                    }
+                    Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
+                    Err(e) => respond(req, json_error(500, &e.to_string())),
                 }
             }
-            _ => {
-                let _ = req.respond(json_error(404, "unknown endpoint"));
-            }
+            _ => respond(req, json_error(404, "unknown endpoint")),
         }
         return;
     }
 
-    let _ = req.respond(json_error(404, "not found"));
+    respond(req, json_error(404, "not found"));
 }
 
-fn is_authorized(req: &Request, storage: &ServerStorage) -> bool {
-    let Some(hdr) = req
+fn extract_bearer(req: &Request) -> Option<&str> {
+    let hdr = req
         .headers()
         .iter()
-        .find(|h| h.field.equiv("Authorization"))
-    else {
-        return false;
-    };
-    let val = hdr.value.as_str().trim();
-    let Some(tok) = val.strip_prefix("Bearer ") else {
-        return false;
-    };
-    storage.verify_token(tok.trim()).unwrap_or(false)
+        .find(|h| h.field.equiv("Authorization"))?;
+    hdr.value
+        .as_str()
+        .trim()
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+}
+
+fn authorize(
+    req: &Request,
+    ctx: &RequestContext<'_>,
+    action: &str,
+    target: Option<&str>,
+) -> Result<String, Response<std::io::Cursor<Vec<u8>>>> {
+    match extract_bearer(req) {
+        Some(tok) => match ctx.storage.authorize_token(tok, action, target) {
+            Ok(info) => Ok(info.subject),
+            Err(e) => {
+                ctx.metrics
+                    .auth_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
+                Err(storage_err_response(e))
+            }
+        },
+        None if ctx.require_auth => {
+            ctx.metrics
+                .auth_failures_total
+                .fetch_add(1, Ordering::Relaxed);
+            Err(json_error(401, "valid bearer token required"))
+        }
+        None => Ok("anonymous".to_string()),
+    }
+}
+
+fn read_bounded_bytes(reader: &mut dyn Read, max_bytes: usize) -> Result<Vec<u8>, (u16, String)> {
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| (400u16, e.to_string()))?;
+    if buf.len() > max_bytes {
+        return Err((
+            413u16,
+            format!("archive exceeds max_archive_bytes ({} bytes)", max_bytes),
+        ));
+    }
+    Ok(buf)
+}
+
+fn storage_err_response(err: StorageError) -> Response<std::io::Cursor<Vec<u8>>> {
+    match err {
+        StorageError::Unauthorized(m) => json_error(401, &m),
+        StorageError::Forbidden(m) => json_error(403, &m),
+        StorageError::NotFound(m) => json_error(404, &m),
+        StorageError::PayloadTooLarge(m) => json_error(413, &m),
+        StorageError::InvalidInput(m) => json_error(400, &m),
+        other => json_error(400, &other.to_string()),
+    }
 }
 
 fn parse_query(q: &str) -> BTreeMap<String, String> {

@@ -22,8 +22,9 @@ pub use contracts::{
 };
 pub use error::LoomError;
 pub use index::{
-    sparse_index_prefix, sparse_index_rel_path, utc_now_rfc3339, Advisory, AdvisorySeverity,
-    IndexDep, IndexEntry, DEFAULT_REGISTRY_URL,
+    format_unix_rfc3339, sparse_index_prefix, sparse_index_rel_path, utc_now_plus_secs_rfc3339,
+    utc_now_rfc3339, utc_now_unix_secs, Advisory, AdvisorySeverity, IndexDep, IndexEntry,
+    DEFAULT_REGISTRY_URL,
 };
 pub use manifest::{
     collect_exported_constraints, compute_package_checksum, detect_lockfile_conflicts,
@@ -33,9 +34,9 @@ pub use manifest::{
     VeylLockfile, VeylManifest,
 };
 pub use pkg::{
-    inspect_archive, pack_package, pack_package_with_proofs, unpack_package,
-    verify_archive_checksum, ArchiveInspection, PackedArchive, UnpackReport, MAX_ARCHIVE_FILES,
-    MAX_UNPACKED_ARCHIVE_BYTES,
+    inspect_archive, inspect_archive_with_limit, pack_package, pack_package_with_proofs,
+    unpack_package, verify_archive_checksum, ArchiveInspection, PackedArchive, UnpackReport,
+    MAX_ARCHIVE_FILES, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 pub use proof::{ConstraintProofRecord, ProofBundle, ProofStatus, TraceProofSummary};
 pub use workspace::{load_workspace, Workspace, WorkspaceConfig, WorkspaceMember};

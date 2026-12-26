@@ -1,0 +1,449 @@
+#![forbid(unsafe_code)]
+
+use crate::error::StorageError;
+use loom_core::utc_now_rfc3339;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Target SQL dialect for schema generation and migrations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SqlDialect {
+    Sqlite,
+    Postgres,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MigrationRecord {
+    pub version: i64,
+    pub name: String,
+    pub applied: bool,
+    pub applied_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub current_version: i64,
+    pub latest_version: i64,
+    pub applied_now: Vec<i64>,
+    pub rolled_back: Vec<i64>,
+    pub migrations: Vec<MigrationRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupReport {
+    pub source: String,
+    pub dest: String,
+    pub checksum: String,
+    pub bytes: u64,
+}
+
+struct MigrationDef {
+    version: i64,
+    name: &'static str,
+    sqlite_up: &'static str,
+    sqlite_down: &'static str,
+    postgres_up: &'static str,
+}
+
+const MIGRATIONS: &[MigrationDef] = &[
+    MigrationDef {
+        version: 1,
+        name: "core_registry_schema",
+        sqlite_up: r#"
+CREATE TABLE IF NOT EXISTS packages (
+    name TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    license TEXT,
+    repository TEXT,
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    downloads INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS versions (
+    package_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    index_json TEXT NOT NULL,
+    cksum TEXT NOT NULL,
+    yanked INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT NOT NULL,
+    PRIMARY KEY (package_name, version),
+    FOREIGN KEY (package_name) REFERENCES packages(name) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_versions_pkg_seq ON versions(package_name, seq);
+CREATE TABLE IF NOT EXISTS advisories (
+    id TEXT PRIMARY KEY NOT NULL,
+    package TEXT NOT NULL,
+    advisory_json TEXT NOT NULL,
+    published_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS owners (
+    target TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'maintainer',
+    PRIMARY KEY (target, owner)
+);
+"#,
+        sqlite_down: r#"
+DROP TABLE IF EXISTS owners;
+DROP TABLE IF EXISTS advisories;
+DROP TABLE IF EXISTS versions;
+DROP TABLE IF EXISTS packages;
+"#,
+        postgres_up: r#"
+CREATE TABLE IF NOT EXISTS packages (
+    name TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    license TEXT,
+    repository TEXT,
+    keywords_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    downloads BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS versions (
+    package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE,
+    version TEXT NOT NULL,
+    seq BIGINT NOT NULL,
+    index_json JSONB NOT NULL,
+    cksum TEXT NOT NULL,
+    yanked BOOLEAN NOT NULL DEFAULT FALSE,
+    published_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (package_name, version)
+);
+CREATE INDEX IF NOT EXISTS idx_versions_pkg_seq ON versions(package_name, seq);
+CREATE TABLE IF NOT EXISTS advisories (
+    id TEXT PRIMARY KEY,
+    package TEXT NOT NULL,
+    advisory_json JSONB NOT NULL,
+    published_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS owners (
+    target TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'maintainer',
+    PRIMARY KEY (target, owner)
+);
+"#,
+    },
+    MigrationDef {
+        version: 2,
+        name: "rbac_tokens_and_roles",
+        sqlite_up: r#"
+CREATE TABLE IF NOT EXISTS tokens (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scopes_json TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT 'token',
+    expires_at TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash);
+"#,
+        sqlite_down: r#"
+DROP INDEX IF EXISTS idx_tokens_hash;
+DROP TABLE IF EXISTS tokens;
+"#,
+        postgres_up: r#"
+CREATE TABLE IF NOT EXISTS tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scopes_json JSONB NOT NULL,
+    subject TEXT NOT NULL DEFAULT 'token',
+    expires_at TIMESTAMPTZ,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash);
+"#,
+    },
+    MigrationDef {
+        version: 3,
+        name: "oidc_policies_and_audit_logs",
+        sqlite_up: r#"
+CREATE TABLE IF NOT EXISTS oidc_policies (
+    id TEXT PRIMARY KEY NOT NULL,
+    issuer TEXT NOT NULL,
+    subject_pattern TEXT NOT NULL,
+    audience TEXT NOT NULL,
+    scopes_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oidc_jwks (
+    kid TEXT PRIMARY KEY NOT NULL,
+    alg TEXT NOT NULL,
+    public_key_b64 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(id DESC);
+"#,
+        sqlite_down: r#"
+DROP INDEX IF EXISTS idx_audit_logs_ts;
+DROP TABLE IF EXISTS audit_logs;
+DROP TABLE IF EXISTS oidc_jwks;
+DROP TABLE IF EXISTS oidc_policies;
+"#,
+        postgres_up: r#"
+CREATE TABLE IF NOT EXISTS oidc_policies (
+    id TEXT PRIMARY KEY,
+    issuer TEXT NOT NULL,
+    subject_pattern TEXT NOT NULL,
+    audience TEXT NOT NULL,
+    scopes_json JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oidc_jwks (
+    kid TEXT PRIMARY KEY,
+    alg TEXT NOT NULL,
+    public_key_b64 TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id BIGSERIAL PRIMARY KEY,
+    timestamp TIMESTAMPTZ NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail_json JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(id DESC);
+"#,
+    },
+];
+
+pub fn latest_migration_version() -> i64 {
+    MIGRATIONS.last().map(|m| m.version).unwrap_or(0)
+}
+
+/// Open a SQLite database configured with WAL mode, normal sync, and foreign keys enabled.
+pub fn open_sqlite_wal(db_path: &Path) -> Result<Connection, StorageError> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         PRAGMA foreign_keys=ON;
+         CREATE TABLE IF NOT EXISTS _loom_migrations (
+             version INTEGER PRIMARY KEY NOT NULL,
+             name TEXT NOT NULL,
+             applied_at TEXT NOT NULL
+         );",
+    )?;
+    Ok(conn)
+}
+
+fn applied_versions(conn: &Connection) -> Result<Vec<(i64, String)>, StorageError> {
+    let mut stmt =
+        conn.prepare("SELECT version, applied_at FROM _loom_migrations ORDER BY version ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// Query current migration status without modifying the database.
+pub fn migration_status(conn: &Connection) -> Result<MigrationReport, StorageError> {
+    let applied = applied_versions(conn)?;
+    let mut current = 0i64;
+    let mut records = Vec::new();
+    for def in MIGRATIONS {
+        let found = applied.iter().find(|(v, _)| *v == def.version);
+        if found.is_some() && def.version > current {
+            current = def.version;
+        }
+        records.push(MigrationRecord {
+            version: def.version,
+            name: def.name.to_string(),
+            applied: found.is_some(),
+            applied_at: found.map(|(_, ts)| ts.clone()),
+        });
+    }
+    Ok(MigrationReport {
+        current_version: current,
+        latest_version: latest_migration_version(),
+        applied_now: Vec::new(),
+        rolled_back: Vec::new(),
+        migrations: records,
+    })
+}
+
+/// Apply all pending migrations up to `target` (or latest when `None`). Idempotent.
+pub fn migrate_up(conn: &Connection, target: Option<i64>) -> Result<MigrationReport, StorageError> {
+    let max_ver = target.unwrap_or_else(latest_migration_version);
+    let already: BTreeSet<i64> = applied_versions(conn)?
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+
+    let mut applied_now = Vec::new();
+    for def in MIGRATIONS {
+        if def.version > max_ver || already.contains(&def.version) {
+            continue;
+        }
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<(), StorageError> {
+            conn.execute_batch(def.sqlite_up)?;
+            conn.execute(
+                "INSERT INTO _loom_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![def.version, def.name, utc_now_rfc3339()],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("COMMIT;")?;
+                applied_now.push(def.version);
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+        }
+    }
+
+    let mut report = migration_status(conn)?;
+    report.applied_now = applied_now;
+    Ok(report)
+}
+
+/// Roll back the most recent `steps` applied migrations.
+pub fn migrate_down(conn: &Connection, steps: usize) -> Result<MigrationReport, StorageError> {
+    if steps == 0 {
+        return migration_status(conn);
+    }
+    let mut applied: Vec<i64> = applied_versions(conn)?
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+    applied.sort_unstable();
+    applied.reverse();
+
+    let mut rolled_back = Vec::new();
+    for ver in applied.into_iter().take(steps) {
+        let Some(def) = MIGRATIONS.iter().find(|m| m.version == ver) else {
+            continue;
+        };
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<(), StorageError> {
+            conn.execute_batch(def.sqlite_down)?;
+            conn.execute(
+                "DELETE FROM _loom_migrations WHERE version = ?1",
+                rusqlite::params![def.version],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("COMMIT;")?;
+                rolled_back.push(def.version);
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+        }
+    }
+
+    let mut report = migration_status(conn)?;
+    report.rolled_back = rolled_back;
+    Ok(report)
+}
+
+/// Create a consistent SQLite backup file using `VACUUM INTO`.
+pub fn backup_sqlite(data_dir: &Path, out_file: &Path) -> Result<BackupReport, StorageError> {
+    let db_path = data_dir.join("loom.db");
+    if !db_path.exists() {
+        return Err(StorageError::NotFound(db_path.display().to_string()));
+    }
+    if let Some(parent) = out_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if out_file.exists() {
+        std::fs::remove_file(out_file)?;
+    }
+    let conn = open_sqlite_wal(&db_path)?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let escaped = out_file.display().to_string().replace('\'', "''");
+    conn.execute_batch(&format!("VACUUM INTO '{}';", escaped))?;
+    drop(conn);
+
+    let bytes = std::fs::read(out_file)?;
+    let checksum = format!("blake3:{}", hex::encode(blake3::hash(&bytes).as_bytes()));
+    Ok(BackupReport {
+        source: db_path.display().to_string(),
+        dest: out_file.display().to_string(),
+        checksum,
+        bytes: bytes.len() as u64,
+    })
+}
+
+/// Restore `loom.db` from a backup SQLite file after verifying `PRAGMA integrity_check`.
+pub fn restore_sqlite(data_dir: &Path, from_file: &Path) -> Result<BackupReport, StorageError> {
+    if !from_file.exists() {
+        return Err(StorageError::NotFound(from_file.display().to_string()));
+    }
+    let check_conn = Connection::open(from_file)?;
+    let integrity: String = check_conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+    if integrity != "ok" {
+        return Err(StorageError::InvalidInput(format!(
+            "backup failed SQLite integrity_check: {}",
+            integrity
+        )));
+    }
+    drop(check_conn);
+
+    std::fs::create_dir_all(data_dir)?;
+    let db_path = data_dir.join("loom.db");
+    for suffix in ["loom.db-wal", "loom.db-shm"] {
+        let aux = data_dir.join(suffix);
+        if aux.exists() {
+            let _ = std::fs::remove_file(aux);
+        }
+    }
+    let bytes = std::fs::read(from_file)?;
+    std::fs::write(&db_path, &bytes)?;
+    let checksum = format!("blake3:{}", hex::encode(blake3::hash(&bytes).as_bytes()));
+    Ok(BackupReport {
+        source: from_file.display().to_string(),
+        dest: db_path.display().to_string(),
+        checksum,
+        bytes: bytes.len() as u64,
+    })
+}
+
+/// Render the full schema DDL for the requested SQL dialect (`sqlite` or `postgres`).
+pub fn render_schema_sql(dialect: SqlDialect) -> String {
+    let mut out = String::new();
+    for def in MIGRATIONS {
+        out.push_str(&format!("-- Migration v{}: {}\n", def.version, def.name));
+        let sql = match dialect {
+            SqlDialect::Sqlite => def.sqlite_up,
+            SqlDialect::Postgres => def.postgres_up,
+        };
+        out.push_str(sql.trim());
+        out.push_str("\n\n");
+    }
+    out
+}

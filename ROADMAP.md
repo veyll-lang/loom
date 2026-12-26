@@ -66,13 +66,13 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Incremental Mirroring (`loom mirror`):** `loom mirror sync` and `loom mirror serve` with `ETag` / `If-None-Match` (HTTP `304`) delta index syncing, allowlist/denylist filters, and single-file `loom bundle` archives for air-gapped transfer
 - [x] **Fixes & Hardening:** Automatic fallback resolution chain (`.loom/deps` → `vendor/` → `~/.loom/cache` → mirror → upstream) and cross-registry diamond isolation checks
 
-### 0.5.0 — Production `loom-server`, SQLite/Postgres Backends & OIDC Auth
+### 0.5.0 — Production `loom-server`, SQLite/Postgres Backends & OIDC Auth (Completed)
 
-- [ ] **Pluggable Storage Backends:** SQLite WAL metadata backend for single-node self-hosting plus PostgreSQL + S3/GCS-compatible object storage backend for multi-replica HA (`loom.veyll.org`)
-- [ ] **Database Migration CLI (`loom-server migrate`):** Idempotent, reversible schema migrations with backup/restore guidance for SQLite and PostgreSQL upgrades
-- [ ] **Scoped RBAC & Token Lifecycle:** Fine-grained tokens (`publish:pkg`, `yank:pkg`, `advisory:write`, `admin`), expiration/revocation (`loom token create|list|revoke`), and per-namespace maintainer roles
-- [ ] **OIDC Trusted Publishing:** Short-lived JWT exchange for GitHub Actions and GitLab CI so packages publish with zero long-lived secrets
-- [ ] **Observability, Rate Limiting & Hardening:** Token-bucket rate limiting and abuse controls on publish/search/download and unauthenticated sparse index reads, Prometheus `/metrics`, structured JSON audit logs, configurable archive size/decompression quotas, and graceful shutdown draining
+- [x] **Pluggable Storage Backends:** SQLite WAL metadata backend for single-node self-hosting plus PostgreSQL + S3/GCS-compatible object storage backend for multi-replica HA (`loom.veyll.org`)
+- [x] **Database Migration CLI (`loom-server migrate`):** Idempotent, reversible schema migrations with backup/restore guidance for SQLite and PostgreSQL upgrades
+- [x] **Scoped RBAC & Token Lifecycle:** Fine-grained tokens (`publish:pkg`, `yank:pkg`, `advisory:write`, `admin`), expiration/revocation (`loom token create|list|revoke`), and per-namespace maintainer roles
+- [x] **OIDC Trusted Publishing:** Short-lived JWT exchange for GitHub Actions and GitLab CI so packages publish with zero long-lived secrets
+- [x] **Observability, Rate Limiting & Hardening:** Token-bucket rate limiting and abuse controls on publish/search/download and unauthenticated sparse index reads, Prometheus `/metrics`, structured JSON audit logs, configurable archive size/decompression quotas, and graceful shutdown draining
 
 ### 0.6.0 — Zero-Trust Supply Chain, Transparency Log & SBOMs
 

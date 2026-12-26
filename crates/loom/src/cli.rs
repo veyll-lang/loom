@@ -71,6 +71,10 @@ pub enum Command {
     Mirror(MirrorArgs),
     /// Create or import single-file air-gapped .vylbundle archives
     Bundle(BundleArgs),
+    /// Create, list, or revoke scoped registry API tokens
+    Token(TokenArgs),
+    /// Manage OIDC trusted-publisher policies and exchange CI JWTs
+    Oidc(OidcArgs),
     /// Launch a self-hosted Loom registry + offline web portal
     Serve(ServeArgs),
 }
@@ -425,6 +429,90 @@ pub struct BundleArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct TokenArgs {
+    #[command(subcommand)]
+    pub action: TokenCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenCmd {
+    /// Create a new scoped API token
+    Create {
+        name: String,
+        #[arg(long = "scope")]
+        scopes: Vec<String>,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        ttl_secs: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List active and revoked API tokens
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke an API token by ID
+    Revoke {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct OidcArgs {
+    #[command(subcommand)]
+    pub action: OidcCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OidcCmd {
+    /// Manage OIDC trust policies
+    Trust {
+        #[command(subcommand)]
+        action: OidcTrustCmd,
+    },
+    /// Exchange a short-lived OIDC JWT for a scoped Loom bearer token
+    Exchange {
+        #[arg(long)]
+        jwt: String,
+        #[arg(long)]
+        audience: Option<String>,
+        #[arg(long)]
+        ttl_secs: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OidcTrustCmd {
+    Add {
+        #[arg(long)]
+        issuer: String,
+        #[arg(long = "subject")]
+        subject_pattern: String,
+        #[arg(long, default_value = "https://loom.veyll.org")]
+        audience: String,
+        #[arg(long = "scope")]
+        scopes: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Remove {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
 pub struct ServeArgs {
     #[arg(long, default_value = "127.0.0.1:7420")]
     pub bind: String,
@@ -434,6 +522,12 @@ pub struct ServeArgs {
     pub require_auth: bool,
     #[arg(long, env = "LOOM_BOOTSTRAP_TOKEN")]
     pub bootstrap_token: Option<String>,
+    #[arg(long)]
+    pub audit_log: Option<PathBuf>,
+    #[arg(long, default_value_t = 50 * 1024 * 1024)]
+    pub max_archive_bytes: usize,
+    #[arg(long, default_value_t = 120)]
+    pub write_rate_limit: u32,
     #[arg(long)]
     pub open: bool,
 }

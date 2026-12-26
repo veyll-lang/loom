@@ -103,12 +103,16 @@ pub struct Advisory {
     pub published_at: String,
 }
 
-/// Pure-std RFC 3339 UTC timestamp formatter (e.g. `2026-12-26T12:30:00Z`).
-pub fn utc_now_rfc3339() -> String {
-    let secs = SystemTime::now()
+/// Current Unix epoch seconds.
+pub fn utc_now_unix_secs() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+/// Format a Unix epoch timestamp in seconds as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_unix_rfc3339(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;
@@ -131,4 +135,14 @@ pub fn utc_now_rfc3339() -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         year, m, d, hour, min, sec
     )
+}
+
+/// Pure-std RFC 3339 UTC timestamp formatter (e.g. `2026-12-26T12:30:00Z`).
+pub fn utc_now_rfc3339() -> String {
+    format_unix_rfc3339(utc_now_unix_secs())
+}
+
+/// RFC 3339 UTC timestamp `secs` seconds in the future.
+pub fn utc_now_plus_secs_rfc3339(secs: u64) -> String {
+    format_unix_rfc3339(utc_now_unix_secs().saturating_add(secs))
 }

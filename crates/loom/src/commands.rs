@@ -2,8 +2,9 @@ use crate::audit::{format_audit, run_audit};
 use crate::cli::{
     AddArgs, AuditArgs, BundleArgs, BundleCmd, CacheArgs, CacheCmd, CheckArgs, Cli, Command,
     CompatArgs, InfoArgs, InitArgs, InstallArgs, LockArgs, LoginArgs, MirrorArgs, MirrorCmd,
-    OwnerArgs, OwnerCmd, PackArgs, PublishArgs, RemoveArgs, SearchArgs, ServeArgs, TreeArgs,
-    UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
+    OidcArgs, OidcCmd, OidcTrustCmd, OwnerArgs, OwnerCmd, PackArgs, PublishArgs, RemoveArgs,
+    SearchArgs, ServeArgs, TokenArgs, TokenCmd, TreeArgs, UpdateArgs, VendorArgs, VerifyArgs,
+    WhyArgs, YankArgs,
 };
 use crate::tree::render_tree;
 use loom_core::{
@@ -61,6 +62,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Owner(args) => cmd_owner(&reg_url, &home, cache, args),
         Command::Mirror(args) => cmd_mirror(&reg_url, cache, args),
         Command::Bundle(args) => cmd_bundle(&reg_url, dir, &home, cache, args),
+        Command::Token(args) => cmd_token(&reg_url, &home, cache, args),
+        Command::Oidc(args) => cmd_oidc(&reg_url, &home, cache, args),
         Command::Serve(args) => cmd_serve(args),
     }
 }
@@ -1469,6 +1472,7 @@ fn cmd_mirror(reg_url: &str, cache: LocalCache, args: MirrorArgs) -> anyhow::Res
                 require_auth: false,
                 bootstrap_token: None,
                 rate_limit_per_min: 600,
+                ..Default::default()
             })?;
             println!("● Loom mirror server listening at {}", handle.base_url());
             loop {
@@ -1537,6 +1541,142 @@ fn cmd_bundle(
     Ok(())
 }
 
+fn cmd_token(
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: TokenArgs,
+) -> anyhow::Result<()> {
+    let client = make_client(reg_url, home, cache, false);
+    match args.action {
+        TokenCmd::Create {
+            name,
+            scopes,
+            subject,
+            ttl_secs,
+            json,
+        } => {
+            let created = client.create_token(&name, &scopes, subject.as_deref(), ttl_secs)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&created)?);
+            } else {
+                println!(
+                    "● Created token {} (name: '{}', scopes: [{}])",
+                    created.info.id,
+                    created.info.name,
+                    created.info.scopes.join(", ")
+                );
+                println!("  token: {}", created.token);
+            }
+        }
+        TokenCmd::List { json } => {
+            let tokens = client.list_tokens()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&tokens)?);
+            } else {
+                for t in &tokens {
+                    let marker = if t.revoked_at.is_some() { "✕" } else { "●" };
+                    println!(
+                        "{} {} ({}) scopes=[{}] subject={}",
+                        marker,
+                        t.id,
+                        t.name,
+                        t.scopes.join(","),
+                        t.subject
+                    );
+                }
+            }
+        }
+        TokenCmd::Revoke { id, json } => {
+            let info = client.revoke_token(&id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!("▲ Revoked token {} ('{}')", info.id, info.name);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_oidc(
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: OidcArgs,
+) -> anyhow::Result<()> {
+    let client = make_client(reg_url, home, cache, false);
+    match args.action {
+        OidcCmd::Trust { action } => match action {
+            OidcTrustCmd::Add {
+                issuer,
+                subject_pattern,
+                audience,
+                scopes,
+                json,
+            } => {
+                let pol = client.add_oidc_policy(&issuer, &subject_pattern, &audience, &scopes)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&pol)?);
+                } else {
+                    println!(
+                        "● Added OIDC policy {} (issuer={}, subject={})",
+                        pol.id, pol.issuer, pol.subject_pattern
+                    );
+                }
+            }
+            OidcTrustCmd::List { json } => {
+                let list = client.list_oidc_policies()?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else {
+                    for p in &list {
+                        println!(
+                            "● {} issuer={} subject={} aud={} scopes=[{}]",
+                            p.id,
+                            p.issuer,
+                            p.subject_pattern,
+                            p.audience,
+                            p.scopes.join(",")
+                        );
+                    }
+                }
+            }
+            OidcTrustCmd::Remove { id, json } => {
+                client.remove_oidc_policy(&id)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({ "deleted": id }))?
+                    );
+                } else {
+                    println!("▲ Removed OIDC policy {}", id);
+                }
+            }
+        },
+        OidcCmd::Exchange {
+            jwt,
+            audience,
+            ttl_secs,
+            json,
+        } => {
+            let res = client.exchange_oidc_jwt(&jwt, audience.as_deref(), ttl_secs)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!(
+                    "● Exchanged OIDC JWT for token {} (expires: {}, scopes: [{}])",
+                    res.token_id,
+                    res.expires_at,
+                    res.scopes.join(", ")
+                );
+                println!("  token: {}", res.token);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn cmd_serve(args: ServeArgs) -> anyhow::Result<()> {
     let handle = start_server(ServerConfig {
         bind: args.bind,
@@ -1544,6 +1684,10 @@ fn cmd_serve(args: ServeArgs) -> anyhow::Result<()> {
         require_auth: args.require_auth,
         bootstrap_token: args.bootstrap_token,
         rate_limit_per_min: 600,
+        write_rate_limit_per_min: args.write_rate_limit,
+        max_archive_bytes: args.max_archive_bytes,
+        audit_log_path: args.audit_log,
+        ..Default::default()
     })?;
     println!(
         "● Loom registry & web portal running at {}",

@@ -1,0 +1,211 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use ed25519_dalek::SigningKey;
+use loom_core::utc_now_unix_secs;
+use loom_storage::{
+    backup_sqlite, glob_match, migrate_down, migrate_up, migration_status, open_sqlite_wal,
+    render_schema_sql, restore_sqlite, scope_allows, sign_eddsa_jwt, verify_eddsa_jwt, BlobStore,
+    BlobStoreConfig, OidcJwk, ServerStorage, SqlDialect,
+};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tiny_http::{Response, Server, StatusCode};
+
+#[test]
+fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let db_path = data_dir.join("loom.db");
+
+    let conn = open_sqlite_wal(&db_path).unwrap();
+    let st0 = migration_status(&conn).unwrap();
+    assert_eq!(st0.current_version, 0);
+    assert_eq!(st0.latest_version, 3);
+
+    let up1 = migrate_up(&conn, None).unwrap();
+    assert_eq!(up1.current_version, 3);
+    assert_eq!(up1.applied_now, vec![1, 2, 3]);
+
+    // Idempotent second run
+    let up2 = migrate_up(&conn, None).unwrap();
+    assert_eq!(up2.current_version, 3);
+    assert!(up2.applied_now.is_empty());
+
+    // Rollback 1 step (v3), then re-apply
+    let down1 = migrate_down(&conn, 1).unwrap();
+    assert_eq!(down1.current_version, 2);
+    assert_eq!(down1.rolled_back, vec![3]);
+
+    let up3 = migrate_up(&conn, None).unwrap();
+    assert_eq!(up3.current_version, 3);
+    assert_eq!(up3.applied_now, vec![3]);
+    drop(conn);
+
+    // Backup & Restore roundtrip
+    let backup_file = tmp.path().join("backup/loom-snap.db");
+    let brep = backup_sqlite(&data_dir, &backup_file).unwrap();
+    assert!(brep.bytes > 0);
+    assert!(brep.checksum.starts_with("blake3:"));
+
+    std::fs::remove_file(&db_path).unwrap();
+    let rrep = restore_sqlite(&data_dir, &backup_file).unwrap();
+    assert_eq!(rrep.checksum, brep.checksum);
+    assert!(db_path.is_file());
+
+    // PostgreSQL DDL output contains expected tables
+    let pg = render_schema_sql(SqlDialect::Postgres);
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS packages"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS tokens"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS oidc_policies"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS audit_logs"));
+}
+
+#[test]
+fn test_rbac_scopes_expiry_revocation_and_oidc_jwt_exchange() {
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = ServerStorage::open(tmp.path()).unwrap();
+
+    // Scoped token: only publish:@acme/*
+    let scoped = storage
+        .create_token(
+            "ci-acme",
+            vec!["publish:@acme/*".to_string()],
+            Some("repo:acme/vault"),
+            Some(600),
+        )
+        .unwrap();
+    assert!(scope_allows(
+        &scoped.info.scopes,
+        "publish",
+        Some("@acme/vault-core")
+    ));
+    assert!(!scope_allows(
+        &scoped.info.scopes,
+        "publish",
+        Some("other-pkg")
+    ));
+    assert!(storage
+        .authorize_token(&scoped.token, "publish", Some("@acme/vault-core"))
+        .is_ok());
+    assert!(storage
+        .authorize_token(&scoped.token, "publish", Some("other-pkg"))
+        .is_err());
+
+    // Revoke token -> authenticate fails
+    storage.revoke_token(&scoped.info.id).unwrap();
+    assert!(storage.authenticate_token(&scoped.token).is_err());
+
+    // Glob matching
+    assert!(glob_match(
+        "repo:acme/*:ref:refs/heads/main",
+        "repo:acme/vault:ref:refs/heads/main"
+    ));
+    assert!(!glob_match(
+        "repo:acme/*:ref:refs/heads/main",
+        "repo:evil/vault:ref:refs/heads/main"
+    ));
+
+    // EdDSA OIDC JWT sign, verify, and exchange
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let pub_b64 = URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes());
+    storage
+        .register_oidc_jwk("gh-2026", "EdDSA", &pub_b64)
+        .unwrap();
+    storage
+        .add_oidc_policy(
+            "https://token.actions.githubusercontent.com",
+            "repo:acme/*:ref:refs/heads/main",
+            "https://loom.veyll.org",
+            vec!["publish:@acme/*".to_string()],
+        )
+        .unwrap();
+
+    let claims = serde_json::json!({
+        "iss": "https://token.actions.githubusercontent.com",
+        "sub": "repo:acme/vault:ref:refs/heads/main",
+        "aud": "https://loom.veyll.org",
+        "exp": utc_now_unix_secs() + 300,
+    });
+    let jwt = sign_eddsa_jwt(&signing_key, "gh-2026", &claims);
+    let parsed = verify_eddsa_jwt(
+        &jwt,
+        &[OidcJwk {
+            kid: "gh-2026".to_string(),
+            alg: "EdDSA".to_string(),
+            public_key_b64: pub_b64,
+            created_at: String::new(),
+        }],
+        utc_now_unix_secs(),
+    )
+    .unwrap();
+    assert_eq!(parsed.sub, "repo:acme/vault:ref:refs/heads/main");
+
+    let exch = storage
+        .exchange_oidc_jwt(&jwt, Some("https://loom.veyll.org"), Some(300))
+        .unwrap();
+    assert!(storage
+        .authorize_token(&exch.token, "publish", Some("@acme/vault-core"))
+        .is_ok());
+}
+
+#[test]
+fn test_s3_blob_store_put_get_exists() {
+    let objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let objects_srv = Arc::clone(&objects);
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let addr = match server.server_addr() {
+        tiny_http::ListenAddr::IP(sa) => sa,
+        #[allow(unreachable_patterns)]
+        _ => unreachable!(),
+    };
+    let handle = std::thread::spawn(move || {
+        for _ in 0..3 {
+            if let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                let url = req.url().to_string();
+                match req.method().as_str() {
+                    "PUT" => {
+                        let mut buf = Vec::new();
+                        req.as_reader().read_to_end(&mut buf).unwrap();
+                        objects_srv.lock().unwrap().insert(url, buf);
+                        let _ = req.respond(Response::empty(StatusCode(200)));
+                    }
+                    "GET" => {
+                        let data = objects_srv.lock().unwrap().get(&url).cloned();
+                        match data {
+                            Some(b) => {
+                                let _ = req.respond(Response::from_data(b));
+                            }
+                            None => {
+                                let _ = req.respond(Response::empty(StatusCode(404)));
+                            }
+                        }
+                    }
+                    "HEAD" => {
+                        let exists = objects_srv.lock().unwrap().contains_key(&url);
+                        let code = if exists { 200 } else { 404 };
+                        let _ = req.respond(Response::empty(StatusCode(code)));
+                    }
+                    _ => {
+                        let _ = req.respond(Response::empty(StatusCode(405)));
+                    }
+                }
+            }
+        }
+    });
+
+    let store = BlobStore::from_config(BlobStoreConfig::S3 {
+        endpoint: format!("http://{}", addr),
+        bucket: "loom-blobs".to_string(),
+        prefix: "prod".to_string(),
+        bearer_token: Some("s3-secret".to_string()),
+    })
+    .unwrap();
+
+    let payload = b"vylpkg-s3-object-bytes";
+    let cksum = "blake3:deadbeef";
+    store.put(cksum, payload).unwrap();
+    assert!(store.exists(cksum));
+    assert_eq!(store.get(cksum).unwrap(), payload);
+
+    let _ = handle.join();
+}
