@@ -17,8 +17,8 @@ pub use credentials::{load_credentials, remove_token, resolve_token, save_token,
 pub use error::StorageError;
 pub use home::LoomHome;
 pub use mirror::{
-    create_airgap_bundle, import_airgap_bundle, sync_mirror, BundleReport, MirrorOptions,
-    MirrorSyncReport,
+    create_airgap_bundle, import_airgap_bundle, sync_mirror, verify_airgap_bundle, BundleReport,
+    MirrorOptions, MirrorSyncReport,
 };
 pub use server_store::{HealthStats, ServerStorage};
 pub use vendor::{vendor_packages, verify_vendored, VendorManifest, VendorReport};

@@ -206,3 +206,75 @@ pub fn import_airgap_bundle(
         checksum,
     })
 }
+
+/// Verify an air-gapped `.vylbundle` archive: checks `bundle-manifest.json` presence,
+/// archive count, and BLAKE3 checksum of every contained `.vylpkg`.
+pub fn verify_airgap_bundle(bundle_file: &Path) -> Result<BundleReport, StorageError> {
+    let bytes = std::fs::read(bundle_file)?;
+    let checksum = format!("blake3:{}", hex::encode(blake3::hash(&bytes).as_bytes()));
+    let decompressed = zstd::stream::decode_all(Cursor::new(&bytes))?;
+    let mut archive = tar::Archive::new(Cursor::new(&decompressed));
+
+    let mut manifest: Option<AirgapBundleManifest> = None;
+    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    for entry_res in archive.entries()? {
+        let mut entry = entry_res?;
+        let rel = entry.path()?.to_string_lossy().replace('\\', "/");
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data)?;
+        if rel == "bundle-manifest.json" {
+            manifest = Some(serde_json::from_slice(&data)?);
+        } else if rel.starts_with("archives/") && rel.ends_with(".vylpkg") {
+            blobs.insert(rel, data);
+        }
+    }
+
+    let manifest = manifest.ok_or_else(|| {
+        StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "missing bundle-manifest.json in air-gap bundle",
+        ))
+    })?;
+
+    if blobs.len() != manifest.archives.len() {
+        return Err(StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "bundle archive count mismatch: manifest lists {}, found {}",
+                manifest.archives.len(),
+                blobs.len()
+            ),
+        )));
+    }
+
+    let mut verified_names = std::collections::BTreeSet::new();
+    for data in blobs.values() {
+        let inspected = loom_core::inspect_archive(data)?;
+        let pkg_name = &inspected.manifest.package.name;
+        let expected = manifest.archives.get(pkg_name).ok_or_else(|| {
+            StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "unexpected package '{}' not listed in bundle-manifest.json",
+                    pkg_name
+                ),
+            ))
+        })?;
+        verify_archive_checksum(data, expected)?;
+        verified_names.insert(pkg_name.clone());
+    }
+
+    if verified_names.len() != manifest.archives.len() {
+        return Err(StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bundle-manifest.json references missing package archive(s)",
+        )));
+    }
+
+    Ok(BundleReport {
+        file: bundle_file.display().to_string(),
+        package_count: blobs.len(),
+        checksum,
+    })
+}

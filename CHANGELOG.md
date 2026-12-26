@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-26
+
+### Added
+- **Air-Gapped Bundle Verification (`loom-storage`, `loom`)**: Added `verify_airgap_bundle` and `loom bundle verify <file.vylbundle> [--json]` to verify `bundle-manifest.json` presence, archive count, and BLAKE3 checksums of every contained `.vylpkg` without importing into a registry directory.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

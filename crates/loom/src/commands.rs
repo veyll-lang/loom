@@ -1522,6 +1522,17 @@ fn cmd_bundle(
                 );
             }
         }
+        BundleCmd::Verify { bundle, json } => {
+            let rep = loom_storage::verify_airgap_bundle(&bundle)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "● Verified air-gap bundle {} ({} package(s), {})",
+                    rep.file, rep.package_count, rep.checksum
+                );
+            }
+        }
     }
     Ok(())
 }

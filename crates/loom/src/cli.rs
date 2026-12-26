@@ -411,6 +411,11 @@ pub enum BundleCmd {
         #[arg(long)]
         json: bool,
     },
+    Verify {
+        bundle: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
