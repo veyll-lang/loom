@@ -3,8 +3,8 @@
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
 use crate::error::StorageError;
 use loom_core::{
-    inspect_archive, sparse_index_prefix, utc_now_rfc3339, verify_attestation, Advisory, IndexDep,
-    IndexEntry, PackageAttestation,
+    inspect_archive, sparse_index_rel_path, utc_now_rfc3339, verify_attestation, Advisory,
+    IndexDep, IndexEntry, PackageAttestation,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,6 +34,12 @@ struct AdvisoriesDb {
 struct TokensDb {
     /// Map of token_id -> blake3 hex hash of bearer token
     pub token_hashes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct OwnersDb {
+    /// Map of package or `@org` namespace -> sorted list of owner identifiers
+    pub owners: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,8 +86,7 @@ impl ServerStorage {
     fn index_path(&self, name: &str) -> PathBuf {
         self.data_dir
             .join("index")
-            .join(sparse_index_prefix(name))
-            .join(name)
+            .join(sparse_index_rel_path(name))
     }
 
     fn read_meta_db(&self) -> Result<MetadataDb, StorageError> {
@@ -142,6 +147,69 @@ impl ServerStorage {
         let db = self.read_tokens_db()?;
         let hash = hex::encode(blake3::hash(raw_token.as_bytes()).as_bytes());
         Ok(db.token_hashes.values().any(|h| h == &hash))
+    }
+
+    fn read_owners_db(&self) -> Result<OwnersDb, StorageError> {
+        let path = self.meta_path("owners.json");
+        if !path.exists() {
+            return Ok(OwnersDb::default());
+        }
+        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+
+    fn write_owners_db(&self, db: &OwnersDb) -> Result<(), StorageError> {
+        atomic_write(
+            &self.meta_path("owners.json"),
+            serde_json::to_string_pretty(db)?.as_bytes(),
+        )
+    }
+
+    pub fn list_owners(&self, target: &str) -> Result<Vec<String>, StorageError> {
+        let _guard = self.lock.read().unwrap();
+        let db = self.read_owners_db()?;
+        Ok(db.owners.get(target).cloned().unwrap_or_default())
+    }
+
+    pub fn add_owner(&self, target: &str, owner: &str) -> Result<Vec<String>, StorageError> {
+        let _guard = self.lock.write().unwrap();
+        let mut db = self.read_owners_db()?;
+        let list = db.owners.entry(target.to_string()).or_default();
+        if !list.iter().any(|o| o == owner) {
+            list.push(owner.to_string());
+            list.sort();
+        }
+        let res = list.clone();
+        self.write_owners_db(&db)?;
+        Ok(res)
+    }
+
+    pub fn remove_owner(&self, target: &str, owner: &str) -> Result<Vec<String>, StorageError> {
+        let _guard = self.lock.write().unwrap();
+        let mut db = self.read_owners_db()?;
+        let list = db.owners.entry(target.to_string()).or_default();
+        list.retain(|o| o != owner);
+        let res = list.clone();
+        self.write_owners_db(&db)?;
+        Ok(res)
+    }
+
+    pub fn transfer_owner(
+        &self,
+        target: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let _guard = self.lock.write().unwrap();
+        let mut db = self.read_owners_db()?;
+        let list = db.owners.entry(target.to_string()).or_default();
+        list.retain(|o| o != from);
+        if !list.iter().any(|o| o == to) {
+            list.push(to.to_string());
+            list.sort();
+        }
+        let res = list.clone();
+        self.write_owners_db(&db)?;
+        Ok(res)
     }
 
     fn read_index_entries_unlocked(&self, name: &str) -> Result<Vec<IndexEntry>, StorageError> {

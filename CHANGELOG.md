@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Added
+- `loom-core`: Added scoped `@org/pkg` package names (`split_package_scope`, `sparse_index_rel_path`) and `[registries]` configuration in `VeylManifest` and `WorkspaceConfig`.
+- `loom-resolver`: Added federated `PackageIndex` routing (`get_versions_from`, `resolve_source_url`) and cross-registry diamond isolation (`ConflictCause::CrossRegistryDiamond`).
+- `loom-storage` & `loom-server`: Added `LoomConfig` (`~/.loom/config.toml` + `loom.toml` with `source_replace` and `fallback_registries`), `FederatedClient`, `fetch_index_delta` (`If-None-Match` `304`), `/api/v1/owners/*` ownership & transfer persistence, `sync_mirror`, and `.vylbundle` air-gapped transfer bundles (`create_airgap_bundle`, `import_airgap_bundle`).
+- `loom`: Added `loom owner <list|add|remove|transfer>`, `loom mirror <sync|serve>`, `loom bundle <create|import>`, and transparent `loom.toml` / `~/.loom/config.toml` source replacement.
+
 ## [0.3.4] - 2026-12-26
 
 ### Added
@@ -80,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/veyll-lang/loom/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/veyll-lang/loom/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/veyll-lang/loom/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/veyll-lang/loom/compare/v0.3.1...v0.3.2

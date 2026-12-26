@@ -305,6 +305,7 @@ pub invariant PublicMonotonic { forall t: X(t + 1) >= X(t) }
         dependencies: deps,
         constraints: BTreeMap::new(),
         patch: BTreeMap::new(),
+        registries: BTreeMap::new(),
     };
     normalize_manifest(&mut m);
     assert_eq!(m.package.authors, vec!["A", "B"]);
@@ -402,4 +403,25 @@ fn test_semantic_contracts_compat_and_proof_carrying_archive() {
     let rep_dom = compare_contracts(&old, &bounded_map);
     assert_eq!(rep_dom.overall, CompatLevel::Breaking);
     assert!(rep_dom.summary_line().contains("1 breaking"));
+}
+
+#[test]
+fn test_scoped_package_names_and_sparse_index_paths() {
+    use loom_core::{
+        sparse_index_prefix, sparse_index_rel_path, split_package_scope, validate_package_name,
+    };
+
+    assert!(validate_package_name("@acme/vault-core").is_ok());
+    assert!(validate_package_name("@acme").is_err());
+    assert!(validate_package_name("@/pkg").is_err());
+    assert_eq!(
+        split_package_scope("@acme/vault-core"),
+        (Some("@acme"), "vault-core")
+    );
+    assert_eq!(sparse_index_prefix("@acme/vault-core"), "@acme/va/ul");
+    assert_eq!(
+        sparse_index_rel_path("@acme/vault-core"),
+        "@acme/va/ul/vault-core"
+    );
+    assert_eq!(sparse_index_rel_path("ledger-core"), "le/dg/ledger-core");
 }

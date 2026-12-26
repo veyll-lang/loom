@@ -111,6 +111,9 @@ loom serve --bind 127.0.0.1:7420 --data-dir ./loom-data
 | `loom vendor [--out=vendor/]` | Vendor `.vylpkg` archives for air-gapped builds. |
 | `loom cache <stats\|clean\|verify>` | Inspect, clean, or verify `~/.loom/cache`. |
 | `loom login` / `loom logout` | Manage registry bearer tokens in `~/.loom/credentials.toml`. |
+| `loom owner <list\|add\|remove\|transfer>` | Manage package or `@org` namespace ownership and transfers. |
+| `loom mirror <sync\|serve>` | Incrementally mirror an upstream registry (`ETag`/`304`) or serve a local mirror. |
+| `loom bundle <create\|import>` | Create or import single-file air-gapped `.vylbundle` archives. |
 | `loom serve [--bind=127.0.0.1:7420] [--data-dir=./loom-data]` | Launch self-hosted sparse index, REST API, and offline web UI. |
 
 ---

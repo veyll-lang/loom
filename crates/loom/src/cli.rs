@@ -65,6 +65,12 @@ pub enum Command {
     Login(LoginArgs),
     /// Remove stored credentials for a registry
     Logout(LogoutArgs),
+    /// Manage package or @org namespace ownership and transfers
+    Owner(OwnerArgs),
+    /// Sync or serve an incremental local registry mirror
+    Mirror(MirrorArgs),
+    /// Create or import single-file air-gapped .vylbundle archives
+    Bundle(BundleArgs),
     /// Launch a self-hosted Loom registry + offline web portal
     Serve(ServeArgs),
 }
@@ -327,6 +333,91 @@ pub struct LoginArgs {
 
 #[derive(Debug, Args)]
 pub struct LogoutArgs {}
+
+#[derive(Debug, Subcommand)]
+pub enum OwnerCmd {
+    List {
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Add {
+        target: String,
+        owner: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Remove {
+        target: String,
+        owner: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Transfer {
+        target: String,
+        from: String,
+        to: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct OwnerArgs {
+    #[command(subcommand)]
+    pub action: OwnerCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MirrorCmd {
+    Sync {
+        #[arg(long)]
+        upstream: Option<String>,
+        #[arg(long, default_value = "./loom-mirror")]
+        out: PathBuf,
+        #[arg(long = "allow")]
+        allowlist: Vec<String>,
+        #[arg(long = "deny")]
+        denylist: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:7420")]
+        bind: String,
+        #[arg(long, default_value = "./loom-mirror")]
+        data_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct MirrorArgs {
+    #[command(subcommand)]
+    pub action: MirrorCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BundleCmd {
+    Create {
+        #[arg(long, default_value = "loom-airgap.vylbundle")]
+        out: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    Import {
+        bundle: PathBuf,
+        #[arg(long, default_value = "./loom-mirror")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct BundleArgs {
+    #[command(subcommand)]
+    pub action: BundleCmd,
+}
 
 #[derive(Debug, Args)]
 pub struct ServeArgs {

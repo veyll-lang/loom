@@ -1,8 +1,9 @@
 use crate::audit::{format_audit, run_audit};
 use crate::cli::{
-    AddArgs, AuditArgs, CacheArgs, CacheCmd, CheckArgs, Cli, Command, CompatArgs, InfoArgs,
-    InitArgs, InstallArgs, LockArgs, LoginArgs, PackArgs, PublishArgs, RemoveArgs, SearchArgs,
-    ServeArgs, TreeArgs, UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
+    AddArgs, AuditArgs, BundleArgs, BundleCmd, CacheArgs, CacheCmd, CheckArgs, Cli, Command,
+    CompatArgs, InfoArgs, InitArgs, InstallArgs, LockArgs, LoginArgs, MirrorArgs, MirrorCmd,
+    OwnerArgs, OwnerCmd, PackArgs, PublishArgs, RemoveArgs, SearchArgs, ServeArgs, TreeArgs,
+    UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
 };
 use crate::tree::render_tree;
 use loom_core::{
@@ -13,36 +14,36 @@ use loom_core::{
     verify_archive_checksum, write_lockfile, write_manifest, CompatLevel, ConstraintProofRecord,
     ConstraintSignature, DependencySpec, DetailedDependency, LockedPackage, PackageMeta,
     ProofBundle, ProofStatus, SemverBump, SigningKeyPair, VeylLockfile, VeylManifest, Workspace,
-    DEFAULT_REGISTRY_URL,
 };
 use loom_resolver::{
     diff_lockfiles, explain_why_constraint, explain_why_package, resolve_project,
-    resolve_workspace, PackageChange, ResolveOptions, ResolveResult,
+    resolve_workspace, PackageChange, PackageIndex, ResolveOptions, ResolveResult,
 };
 use loom_server::{start_server, ServerConfig};
 use loom_storage::{
-    remove_token, resolve_token, save_token, vendor_packages, LocalCache, LoomHome, RegistryClient,
+    create_airgap_bundle, import_airgap_bundle, load_config, remove_token, resolve_token,
+    save_token, sync_mirror, vendor_packages, FederatedClient, LocalCache, LoomConfig, LoomHome,
+    MirrorOptions, RegistryClient,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
     let dir = &cli.manifest_dir;
-    let reg_url = cli
-        .registry
-        .clone()
-        .unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
     let home = LoomHome::resolve()?;
     let cache = LocalCache::new(home.clone());
+    let config = load_config(&home, Some(dir)).unwrap_or_default();
+    let manifest_regs = load_manifest(dir).map(|m| m.registries).unwrap_or_default();
+    let reg_url = config.resolve_registry_url(None, &manifest_regs, cli.registry.as_deref());
 
     match cli.command {
         Command::Init(args) => cmd_init(dir, args),
         Command::Add(args) => cmd_add(dir, &reg_url, &home, cache, args),
         Command::Remove(args) => cmd_remove(dir, &reg_url, &home, cache, args),
         Command::Install(args) => cmd_install(dir, &reg_url, &home, cache, args),
-        Command::Lock(args) => cmd_lock(dir, &reg_url, &home, cache, args),
+        Command::Lock(args) => cmd_lock(dir, &reg_url, &home, cache, &config, args),
         Command::Update(args) => cmd_update(dir, &reg_url, &home, cache, args),
-        Command::Check(args) => cmd_check(dir, &reg_url, &home, cache, args),
+        Command::Check(args) => cmd_check(dir, &reg_url, &home, cache, &config, args),
         Command::Verify(args) => cmd_verify(dir, &reg_url, &home, cache, args),
         Command::Tree(args) => cmd_tree(dir, args),
         Command::Why(args) => cmd_why(dir, args),
@@ -57,6 +58,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Cache(args) => cmd_cache(cache, args),
         Command::Login(args) => cmd_login(&reg_url, &home, args),
         Command::Logout(_) => cmd_logout(&reg_url, &home),
+        Command::Owner(args) => cmd_owner(&reg_url, &home, cache, args),
+        Command::Mirror(args) => cmd_mirror(&reg_url, cache, args),
+        Command::Bundle(args) => cmd_bundle(&reg_url, dir, &home, cache, args),
         Command::Serve(args) => cmd_serve(args),
     }
 }
@@ -66,9 +70,34 @@ fn make_client(reg_url: &str, home: &LoomHome, cache: LocalCache, offline: bool)
     RegistryClient::new(reg_url, cache, offline, token)
 }
 
+fn make_federated_client(
+    dir: &Path,
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    offline: bool,
+    config: &LoomConfig,
+) -> FederatedClient {
+    let token = resolve_token(home, reg_url);
+    let manifest_regs = load_workspace(dir)
+        .ok()
+        .flatten()
+        .map(|w| w.config.registries)
+        .or_else(|| load_manifest(dir).ok().map(|m| m.registries))
+        .unwrap_or_default();
+    FederatedClient::new(
+        reg_url,
+        cache,
+        offline,
+        token,
+        config.clone(),
+        manifest_regs,
+    )
+}
+
 fn resolve_target(
     dir: &Path,
-    client: &RegistryClient,
+    client: &dyn PackageIndex,
     options: &ResolveOptions,
     workspace_flag: bool,
     package_filter: Option<&str>,
@@ -156,6 +185,7 @@ fn cmd_init(dir: &Path, args: InitArgs) -> anyhow::Result<()> {
         dependencies: BTreeMap::new(),
         constraints,
         patch: BTreeMap::new(),
+        registries: BTreeMap::new(),
     };
     write_manifest(dir, &manifest)?;
 
@@ -397,9 +427,10 @@ fn cmd_lock(
     reg_url: &str,
     home: &LoomHome,
     cache: LocalCache,
+    config: &LoomConfig,
     args: LockArgs,
 ) -> anyhow::Result<()> {
-    let client = make_client(reg_url, home, cache, args.offline);
+    let client = make_federated_client(dir, reg_url, home, cache, args.offline, config);
     let lock_path = dir.join("veyl.lock");
     let mut repaired_from_conflict = false;
 
@@ -554,9 +585,10 @@ fn cmd_check(
     reg_url: &str,
     home: &LoomHome,
     cache: LocalCache,
+    config: &LoomConfig,
     args: CheckArgs,
 ) -> anyhow::Result<()> {
-    let client = make_client(reg_url, home, cache, false);
+    let client = make_federated_client(dir, reg_url, home, cache, false, config);
     let existing = load_lockfile(dir).ok();
     let res = resolve_target(
         dir,
@@ -1320,6 +1352,174 @@ fn cmd_logout(reg_url: &str, home: &LoomHome) -> anyhow::Result<()> {
         println!("● Removed credentials for {}", reg_url);
     } else {
         println!("▲ No stored credentials found for {}", reg_url);
+    }
+    Ok(())
+}
+
+fn cmd_owner(
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: OwnerArgs,
+) -> anyhow::Result<()> {
+    let client = make_client(reg_url, home, cache, false);
+    match args.action {
+        OwnerCmd::List { target, json } => {
+            let owners = client.owner_list(&target)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&owners)?);
+            } else {
+                println!("● Owners for '{}': [{}]", target, owners.join(", "));
+            }
+        }
+        OwnerCmd::Add {
+            target,
+            owner,
+            json,
+        } => {
+            let owners = client.owner_add(&target, &owner)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&owners)?);
+            } else {
+                println!(
+                    "● Added '{}' to '{}' (owners: [{}])",
+                    owner,
+                    target,
+                    owners.join(", ")
+                );
+            }
+        }
+        OwnerCmd::Remove {
+            target,
+            owner,
+            json,
+        } => {
+            let owners = client.owner_remove(&target, &owner)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&owners)?);
+            } else {
+                println!(
+                    "▲ Removed '{}' from '{}' (owners: [{}])",
+                    owner,
+                    target,
+                    owners.join(", ")
+                );
+            }
+        }
+        OwnerCmd::Transfer {
+            target,
+            from,
+            to,
+            json,
+        } => {
+            let owners = client.owner_transfer(&target, &from, &to)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&owners)?);
+            } else {
+                println!(
+                    "● Transferred '{}' from '{}' to '{}' (owners: [{}])",
+                    target,
+                    from,
+                    to,
+                    owners.join(", ")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_mirror(reg_url: &str, cache: LocalCache, args: MirrorArgs) -> anyhow::Result<()> {
+    match args.action {
+        MirrorCmd::Sync {
+            upstream,
+            out,
+            allowlist,
+            denylist,
+            json,
+        } => {
+            let up = upstream.unwrap_or_else(|| reg_url.to_string());
+            let rep = sync_mirror(
+                &MirrorOptions {
+                    upstream: up,
+                    out_dir: out,
+                    allowlist: allowlist.into_iter().collect(),
+                    denylist: denylist.into_iter().collect(),
+                },
+                &cache,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "● Synced {} package(s) ({} unchanged 304, {} new blobs) to {}",
+                    rep.synced_packages,
+                    rep.skipped_not_modified,
+                    rep.downloaded_blobs,
+                    rep.out_dir
+                );
+            }
+        }
+        MirrorCmd::Serve { bind, data_dir } => {
+            let handle = start_server(ServerConfig {
+                bind,
+                data_dir,
+                require_auth: false,
+                bootstrap_token: None,
+                rate_limit_per_min: 600,
+            })?;
+            println!("● Loom mirror server listening at {}", handle.base_url());
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_bundle(
+    reg_url: &str,
+    dir: &Path,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: BundleArgs,
+) -> anyhow::Result<()> {
+    match args.action {
+        BundleCmd::Create { out, json } => {
+            let lock = load_lockfile(dir)?;
+            let client = make_client(reg_url, home, cache, false);
+            let out_path = if out.is_absolute() {
+                out
+            } else {
+                dir.join(out)
+            };
+            let rep = create_airgap_bundle(&lock, &client, &out_path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "● Created air-gap bundle {} ({} package(s), {})",
+                    rep.file, rep.package_count, rep.checksum
+                );
+            }
+        }
+        BundleCmd::Import {
+            bundle,
+            data_dir,
+            json,
+        } => {
+            let rep = import_airgap_bundle(&bundle, &data_dir)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "● Imported {} package(s) from {} into {}",
+                    rep.package_count,
+                    rep.file,
+                    data_dir.display()
+                );
+            }
+        }
     }
     Ok(())
 }

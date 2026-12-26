@@ -62,6 +62,7 @@ struct Requirement {
     version_req: VersionReq,
     required_constraints: BTreeSet<String>,
     required_constraint_sigs: BTreeMap<String, String>,
+    registry: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -950,6 +951,7 @@ fn parse_req(
         version_req,
         required_constraints: spec.required_constraints().iter().cloned().collect(),
         required_constraint_sigs: spec.required_constraint_sigs().cloned().unwrap_or_default(),
+        registry: spec.registry().map(str::to_string),
     })
 }
 
@@ -1065,7 +1067,54 @@ fn solve_backtrack(
     };
 
     let reqs = &active_reqs[&pkg_name];
-    let entries = index.get_versions(&pkg_name)?;
+
+    // Cross-registry diamond isolation: all requirements for `pkg_name` must resolve to one registry.
+    let mut distinct_urls: BTreeSet<String> = BTreeSet::new();
+    let mut first_reg_alias: Option<String> = None;
+    for r in reqs {
+        if first_reg_alias.is_none() {
+            first_reg_alias = r.registry.clone();
+        }
+        distinct_urls.insert(index.resolve_source_url(r.registry.as_deref()));
+    }
+    if distinct_urls.len() > 1 {
+        let regs: Vec<String> = distinct_urls.into_iter().collect();
+        *last_conflict = Some(ConflictReport {
+            cause: ConflictCause::CrossRegistryDiamond {
+                registries: regs.clone(),
+            },
+            package: pkg_name.clone(),
+            message: format!(
+                "Cross-registry diamond conflict on '{}': required from multiple registries [{}]",
+                pkg_name,
+                regs.join(", ")
+            ),
+            derivation_chain: reqs
+                .iter()
+                .map(|r| DerivationStep {
+                    parent: r.required_by.clone(),
+                    dependency: pkg_name.clone(),
+                    version_req: r.version_req_str.clone(),
+                    required_constraints: r.required_constraints.iter().cloned().collect(),
+                    note: format!(
+                        "resolved from registry {}",
+                        index.resolve_source_url(r.registry.as_deref())
+                    ),
+                })
+                .collect(),
+            remediation: Some(format!(
+                "Consolidate '{}' onto a single registry or add a [patch] override",
+                pkg_name
+            )),
+        });
+        return Ok(false);
+    }
+    let resolved_reg_url = distinct_urls
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| index.source_url().to_string());
+
+    let entries = index.get_versions_from(first_reg_alias.as_deref(), &pkg_name)?;
     if entries.is_empty() {
         *last_conflict = Some(ConflictReport {
             cause: ConflictCause::PackageNotFound,
@@ -1283,6 +1332,7 @@ fn solve_backtrack(
                                 .cloned()
                                 .collect(),
                             required_constraint_sigs: dep.required_constraint_sigs.clone(),
+                            registry: first_reg_alias.clone(),
                         });
                 }
                 Err(_) => {
@@ -1313,7 +1363,7 @@ fn solve_backtrack(
             ChosenRegistryPkg {
                 entry,
                 parsed_version,
-                source: format!("registry+{}", index.source_url()),
+                source: format!("registry+{}", resolved_reg_url),
                 requirers: requirers.clone(),
             },
         );

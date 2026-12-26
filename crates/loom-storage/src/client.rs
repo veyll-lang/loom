@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
 use crate::cache::LocalCache;
+use crate::config::LoomConfig;
 use crate::error::StorageError;
-use loom_core::{sparse_index_prefix, Advisory, IndexEntry};
+use loom_core::{sparse_index_rel_path, Advisory, IndexEntry};
 use loom_resolver::{PackageIndex, ResolveError};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Read;
 
 /// Summary returned by `GET /api/v1/packages`.
@@ -73,23 +75,44 @@ impl RegistryClient {
 
     /// Fetch sparse index entries for `name`, using cache in offline mode.
     pub fn fetch_index(&self, name: &str) -> Result<Vec<IndexEntry>, StorageError> {
+        self.fetch_index_delta(name).map(|(entries, _)| entries)
+    }
+
+    /// Fetch sparse index entries with `If-None-Match` `ETag` delta support.
+    /// Returns `(entries, not_modified_304)`.
+    pub fn fetch_index_delta(&self, name: &str) -> Result<(Vec<IndexEntry>, bool), StorageError> {
         if self.offline {
-            return self
+            let entries = self
                 .cache
                 .get_index_entries(name)?
-                .ok_or_else(|| StorageError::OfflineMiss(format!("index/{}", name)));
+                .ok_or_else(|| StorageError::OfflineMiss(format!("index/{}", name)))?;
+            return Ok((entries, true));
         }
 
-        let prefix = sparse_index_prefix(name);
-        let url = format!("{}/index/{}/{}", self.registry_url, prefix, name);
-        let resp = ureq::get(&url).call();
+        let rel = sparse_index_rel_path(name);
+        let url = format!("{}/index/{}", self.registry_url, rel);
+        let mut req = ureq::get(&url);
+        if let Some(etag) = self.cache.get_index_etag(name) {
+            req = req.set("If-None-Match", &etag);
+        }
+        let resp = req.call();
         match resp {
+            Ok(r) if r.status() == 304 => {
+                if let Some(cached) = self.cache.get_index_entries(name)? {
+                    return Ok((cached, true));
+                }
+                Ok((Vec::new(), true))
+            }
             Ok(r) => {
+                let etag_opt = r.header("ETag").map(str::to_string);
                 let text = r.into_string().map_err(|e| StorageError::Http {
                     url: url.clone(),
                     message: e.to_string(),
                 })?;
                 self.cache.put_index_ndjson(name, &text)?;
+                if let Some(et) = etag_opt {
+                    let _ = self.cache.put_index_etag(name, &et);
+                }
                 let mut entries = Vec::new();
                 for line in text.lines() {
                     let trimmed = line.trim();
@@ -97,9 +120,9 @@ impl RegistryClient {
                         entries.push(serde_json::from_str::<IndexEntry>(trimmed)?);
                     }
                 }
-                Ok(entries)
+                Ok((entries, false))
             }
-            Err(ureq::Error::Status(404, _)) => Ok(Vec::new()),
+            Err(ureq::Error::Status(404, _)) => Ok((Vec::new(), false)),
             Err(ureq::Error::Status(code, r)) => Err(StorageError::Registry {
                 status: code,
                 message: r.into_string().unwrap_or_default(),
@@ -298,6 +321,165 @@ impl RegistryClient {
             message: e.to_string(),
         })?;
         Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn owner_list(&self, target: &str) -> Result<Vec<String>, StorageError> {
+        let url = format!("{}/api/v1/owners/{}", self.registry_url, target);
+        let resp = ureq::get(&url).call().map_err(|e| StorageError::Http {
+            url: url.clone(),
+            message: e.to_string(),
+        })?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn owner_add(&self, target: &str, owner: &str) -> Result<Vec<String>, StorageError> {
+        let url = format!("{}/api/v1/owners/{}", self.registry_url, target);
+        let mut req = ureq::put(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({ "owner": owner }))
+            .map_err(|e| StorageError::Http {
+                url: url.clone(),
+                message: e.to_string(),
+            })?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn owner_remove(&self, target: &str, owner: &str) -> Result<Vec<String>, StorageError> {
+        let url = format!("{}/api/v1/owners/{}", self.registry_url, target);
+        let mut req = ureq::delete(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({ "owner": owner }))
+            .map_err(|e| StorageError::Http {
+                url: url.clone(),
+                message: e.to_string(),
+            })?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn owner_transfer(
+        &self,
+        target: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let url = format!("{}/api/v1/owners/{}/transfer", self.registry_url, target);
+        let mut req = ureq::post(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({ "from": from, "to": to }))
+            .map_err(|e| StorageError::Http {
+                url: url.clone(),
+                message: e.to_string(),
+            })?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+}
+
+/// Federated `PackageIndex` routing `[registries]` aliases and `source_replace` rules.
+pub struct FederatedClient {
+    primary_url: String,
+    cache: LocalCache,
+    offline: bool,
+    token: Option<String>,
+    config: LoomConfig,
+    manifest_registries: BTreeMap<String, String>,
+}
+
+impl FederatedClient {
+    pub fn new(
+        primary_url: impl Into<String>,
+        cache: LocalCache,
+        offline: bool,
+        token: Option<String>,
+        config: LoomConfig,
+        manifest_registries: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            primary_url: primary_url.into(),
+            cache,
+            offline,
+            token,
+            config,
+            manifest_registries,
+        }
+    }
+}
+
+impl PackageIndex for FederatedClient {
+    fn get_versions(&self, name: &str) -> Result<Vec<IndexEntry>, ResolveError> {
+        self.get_versions_from(None, name)
+    }
+
+    fn source_url(&self) -> &str {
+        &self.primary_url
+    }
+
+    fn get_versions_from(
+        &self,
+        registry: Option<&str>,
+        name: &str,
+    ) -> Result<Vec<IndexEntry>, ResolveError> {
+        let url = self.resolve_source_url(registry);
+        let client =
+            RegistryClient::new(&url, self.cache.clone(), self.offline, self.token.clone());
+        match client.fetch_index(name) {
+            Ok(entries) if !entries.is_empty() => Ok(entries),
+            Ok(entries) => {
+                for fb in &self.config.fallback_registries {
+                    let fb_url =
+                        self.config
+                            .resolve_registry_url(Some(fb), &self.manifest_registries, None);
+                    let fb_client = RegistryClient::new(
+                        &fb_url,
+                        self.cache.clone(),
+                        self.offline,
+                        self.token.clone(),
+                    );
+                    if let Ok(fb_entries) = fb_client.fetch_index(name) {
+                        if !fb_entries.is_empty() {
+                            return Ok(fb_entries);
+                        }
+                    }
+                }
+                Ok(entries)
+            }
+            Err(e) => Err(ResolveError::IndexError {
+                package: name.to_string(),
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn resolve_source_url(&self, registry: Option<&str>) -> String {
+        self.config.resolve_registry_url(
+            registry,
+            &self.manifest_registries,
+            Some(&self.primary_url),
+        )
     }
 }
 

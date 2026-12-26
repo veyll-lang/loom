@@ -102,6 +102,9 @@ pub enum ConflictCause {
     DiamondConflict {
         requirements: Vec<String>,
     },
+    CrossRegistryDiamond {
+        registries: Vec<String>,
+    },
     CycleDetected {
         chain: Vec<String>,
     },

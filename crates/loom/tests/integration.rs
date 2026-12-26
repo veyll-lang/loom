@@ -842,3 +842,197 @@ fn test_v03_patch_cycle_regressions() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v04_federation_scopes_owners_mirror_and_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Publish scoped @acme/vault-core@1.0.0
+    let scoped_dir = tmp.path().join("scoped-pkg");
+    std::fs::create_dir_all(scoped_dir.join("src")).unwrap();
+    std::fs::write(
+        scoped_dir.join("veyl.toml"),
+        "[package]\nname = \"@acme/vault-core\"\nversion = \"1.0.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scoped_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // Sparse index served at /index/@acme/va/ul/vault-core
+    let idx_resp = ureq::get(&format!("{}/index/@acme/va/ul/vault-core", reg_url))
+        .call()
+        .unwrap();
+    assert_eq!(idx_resp.status(), 200);
+    assert!(idx_resp.into_string().unwrap().contains("@acme/vault-core"));
+
+    // 2. Owner management (`loom owner add|list|transfer|remove`)
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["owner", "add", "@acme/vault-core", "alice"]
+    )
+    .status
+    .success());
+    let owners_list = run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["owner", "list", "@acme/vault-core", "--json"],
+    );
+    assert!(owners_list.status.success());
+    assert!(String::from_utf8_lossy(&owners_list.stdout).contains("alice"));
+
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["owner", "transfer", "@acme/vault-core", "alice", "bob"]
+    )
+    .status
+    .success());
+    let owners_after = run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["owner", "list", "@acme/vault-core", "--json"],
+    );
+    let after_str = String::from_utf8_lossy(&owners_after.stdout);
+    assert!(after_str.contains("bob") && !after_str.contains("alice"));
+
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["owner", "remove", "@acme/vault-core", "bob"]
+    )
+    .status
+    .success());
+
+    // 3. Source replacement in `loom.toml` redirects https://loom.veyll.org -> local server
+    let app_dir = tmp.path().join("fed-app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"fed-app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"@acme/vault-core\" = { version = \"^1.0\", required_constraints = [\"NonNeg\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state A(t) : Int = 0\n").unwrap();
+    std::fs::write(
+        app_dir.join("loom.toml"),
+        format!(
+            "[source_replace]\n\"https://loom.veyll.org\" = \"{}\"\n",
+            reg_url
+        ),
+    )
+    .unwrap();
+
+    // Run `loom lock` WITHOUT passing `--registry` (relies on loom.toml source_replace!)
+    let lock_out = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(&app_dir)
+        .arg("lock")
+        .env("LOOM_HOME", &loom_home)
+        .output()
+        .unwrap();
+    assert!(
+        lock_out.status.success(),
+        "source_replace lock failed: {}",
+        String::from_utf8_lossy(&lock_out.stderr)
+    );
+
+    // 4. Incremental mirror sync (1st sync downloads, 2nd sync hits 304 Not Modified)
+    let mirror_dir = tmp.path().join("mirror-data");
+    let sync1 = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "mirror",
+            "sync",
+            "--out",
+            &mirror_dir.display().to_string(),
+            "--json",
+        ],
+    );
+    assert!(sync1.status.success());
+    let sync1_json: serde_json::Value = serde_json::from_slice(&sync1.stdout).unwrap();
+    assert_eq!(sync1_json["synced_packages"], 1);
+    assert_eq!(sync1_json["downloaded_blobs"], 1);
+
+    let sync2 = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "mirror",
+            "sync",
+            "--out",
+            &mirror_dir.display().to_string(),
+            "--json",
+        ],
+    );
+    assert!(sync2.status.success());
+    let sync2_json: serde_json::Value = serde_json::from_slice(&sync2.stdout).unwrap();
+    assert_eq!(sync2_json["skipped_not_modified"], 1);
+    assert_eq!(sync2_json["downloaded_blobs"], 0);
+
+    // 5. Air-gapped bundle create -> import into fresh mirror directory
+    let bundle_file = tmp.path().join("transfer.vylbundle");
+    let b_create = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "bundle",
+            "create",
+            "--out",
+            &bundle_file.display().to_string(),
+        ],
+    );
+    assert!(b_create.status.success());
+    assert!(bundle_file.exists());
+
+    let airgap_dir = tmp.path().join("airgap-mirror");
+    let b_import = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "bundle",
+            "import",
+            &bundle_file.display().to_string(),
+            "--data-dir",
+            &airgap_dir.display().to_string(),
+            "--json",
+        ],
+    );
+    assert!(b_import.status.success());
+    let imp_json: serde_json::Value = serde_json::from_slice(&b_import.stdout).unwrap();
+    assert_eq!(imp_json["package_count"], 1);
+
+    server.shutdown();
+}

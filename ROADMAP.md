@@ -16,7 +16,7 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 | **0.1.0** | Completed | Core 6-crate workspace, `veyl.toml`/`veyl.lock` parity, canonical `.vylpkg`, BLAKE3 + Ed25519, SemVer + temporal constraint solver, CLI, `loom-server`, offline `loom-web` |
 | **0.2.0** | Completed | Multi-package workspaces, `[patch]` overrides, PubGrub-style conflict derivation (`loom why`), lockfile repair |
 | **0.3.0** | Completed | Semantic temporal contract verification, proof-carrying `.vylpkg` bundles, constraint SemVer compatibility checker (`loom compat`) |
-| **0.4.0** | Planned | Federated multi-registry routing, scoped `@org/pkg` namespaces, incremental `loom mirror` & air-gapped transfer bundles |
+| **0.4.0** | Completed | Federated multi-registry routing, scoped `@org/pkg` namespaces, incremental `loom mirror` & air-gapped transfer bundles |
 | **0.5.0** | Planned | Production `loom-server` (SQLite WAL + Postgres/S3 backends), scoped RBAC tokens, OIDC Trusted Publishing, Prometheus metrics |
 | **0.6.0** | Planned | Zero-trust supply chain: append-only Merkle transparency log (`loom-tlog`), Sigstore/Cosign + threshold multi-sig, CycloneDX/SPDX SBOMs |
 | **0.7.0** | Planned | Interactive `loom-web` workbench (1:2-slope zoom/pan DAG, version & constraint diff viewer, client-side proof verifier, rendered `veyl doc` tabs) |
@@ -57,14 +57,14 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Constraint SemVer Compatibility (`loom compat`):** Compare two versions (`loom compat pkg@1.0.0 pkg@1.1.0`) to classify changes as constraint-preserving (`●`), strengthening (`▲`), or breaking (`✕`), with `loom publish --check-semver` gating accidental breaking changes
 - [x] **Fixes & Hardening:** Strict validation of `.vyl` constraint syntax during `loom pack`, and deterministic sorting of `[constraints]` expressions in sparse index metadata
 
-### 0.4.0 — Federated Registries, Scoped Namespaces & Air-Gapped Mirroring
+### 0.4.0 — Federated Registries, Scoped Namespaces & Air-Gapped Mirroring (Completed)
 
-- [ ] **Multi-Registry Federation:** `~/.loom/config.toml` and `[registries]` in `veyl.toml` enabling per-dependency `registry = "enterprise"` routing and fallback registry chains
-- [ ] **Scoped Namespaces (`@org/pkg`):** First-class org/team scopes in package naming, sparse index routing (`/index/@org/<prefix>/<pkg>`), and namespace ownership ACLs in `loom-server`
-- [ ] **Namespace Ownership & Transfer Policy:** `loom owner add|remove|transfer` making `@org/pkg` ownership lifecycle and transfers explicit
-- [ ] **Source Replacement Rules:** Registry-wide redirect/mirror config allowing enterprises to swap `loom.veyll.org` for an internal mirror without modifying `veyl.toml`
-- [ ] **Incremental Mirroring (`loom mirror`):** `loom mirror sync` and `loom mirror serve` with `ETag` / `If-None-Match` (HTTP `304`) delta index syncing, allowlist/denylist filters, and single-file `loom bundle` archives for air-gapped transfer
-- [ ] **Fixes & Hardening:** Automatic fallback resolution chain (`.loom/deps` → `vendor/` → `~/.loom/cache` → mirror → upstream) and cross-registry diamond isolation checks
+- [x] **Multi-Registry Federation:** `~/.loom/config.toml` and `[registries]` in `veyl.toml` enabling per-dependency `registry = "enterprise"` routing and fallback registry chains
+- [x] **Scoped Namespaces (`@org/pkg`):** First-class org/team scopes in package naming, sparse index routing (`/index/@org/<prefix>/<pkg>`), and namespace ownership ACLs in `loom-server`
+- [x] **Namespace Ownership & Transfer Policy:** `loom owner add|remove|transfer` making `@org/pkg` ownership lifecycle and transfers explicit
+- [x] **Source Replacement Rules:** Registry-wide redirect/mirror config allowing enterprises to swap `loom.veyll.org` for an internal mirror without modifying `veyl.toml`
+- [x] **Incremental Mirroring (`loom mirror`):** `loom mirror sync` and `loom mirror serve` with `ETag` / `If-None-Match` (HTTP `304`) delta index syncing, allowlist/denylist filters, and single-file `loom bundle` archives for air-gapped transfer
+- [x] **Fixes & Hardening:** Automatic fallback resolution chain (`.loom/deps` → `vendor/` → `~/.loom/cache` → mirror → upstream) and cross-registry diamond isolation checks
 
 ### 0.5.0 — Production `loom-server`, SQLite/Postgres Backends & OIDC Auth
 

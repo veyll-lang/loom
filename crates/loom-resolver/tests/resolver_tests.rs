@@ -413,3 +413,73 @@ local-ledger = { version = "^1.0", path = "../local-ledger", required_constraint
         other => panic!("expected IncompatibleContract, got {:?}", other),
     }
 }
+
+#[test]
+fn test_cross_registry_diamond_isolation() {
+    use loom_resolver::PackageIndex;
+
+    struct DualRegistryIndex {
+        primary: InMemoryIndex,
+        enterprise: InMemoryIndex,
+    }
+    impl PackageIndex for DualRegistryIndex {
+        fn get_versions(&self, name: &str) -> Result<Vec<IndexEntry>, ResolveError> {
+            self.primary.get_versions(name)
+        }
+        fn source_url(&self) -> &str {
+            self.primary.source_url()
+        }
+        fn get_versions_from(
+            &self,
+            registry: Option<&str>,
+            name: &str,
+        ) -> Result<Vec<IndexEntry>, ResolveError> {
+            match registry {
+                Some("enterprise") => self.enterprise.get_versions(name),
+                _ => self.primary.get_versions(name),
+            }
+        }
+        fn resolve_source_url(&self, registry: Option<&str>) -> String {
+            match registry {
+                Some("enterprise") => "https://loom.internal.corp".to_string(),
+                _ => self.primary.source_url().to_string(),
+            }
+        }
+    }
+
+    let mut primary = InMemoryIndex::new("https://loom.veyll.org");
+    primary.add_entry(entry(
+        "pkg-a",
+        "1.0.0",
+        vec![("shared", "^1.0", vec![])],
+        vec![],
+        false,
+    ));
+    primary.add_entry(entry("shared", "1.0.0", vec![], vec![], false));
+
+    let mut enterprise = InMemoryIndex::new("https://loom.internal.corp");
+    enterprise.add_entry(entry("shared", "1.0.0", vec![], vec![], false));
+
+    let idx = DualRegistryIndex {
+        primary,
+        enterprise,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("veyl.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg-a = \"^1.0\"\nshared = { version = \"^1.0\", registry = \"enterprise\" }\n",
+    )
+    .unwrap();
+
+    let err = resolve_project(dir.path(), &idx, &ResolveOptions::default()).unwrap_err();
+    match err {
+        ResolveError::Conflict(rep) => {
+            assert!(matches!(
+                rep.cause,
+                ConflictCause::CrossRegistryDiamond { .. }
+            ));
+        }
+        other => panic!("expected CrossRegistryDiamond, got {:?}", other),
+    }
+}

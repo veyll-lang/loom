@@ -208,12 +208,19 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
         return;
     }
 
-    // Sparse index: GET /index/<prefix...>/<name>
+    // Sparse index: GET /index/<prefix...>/<name> (supports scoped @org/<prefix>/<pkg>)
     if method == Method::Get && path.starts_with("/index/") {
-        let Some(name) = path.rsplit('/').next().filter(|s| !s.is_empty()) else {
+        let rest = path.trim_start_matches("/index/");
+        let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        let name_owned = if segs.first().is_some_and(|s| s.starts_with('@')) && segs.len() >= 2 {
+            format!("{}/{}", segs[0], segs[segs.len() - 1])
+        } else if let Some(last) = segs.last() {
+            (*last).to_string()
+        } else {
             let _ = req.respond(json_error(404, "missing package name"));
             return;
         };
+        let name = name_owned.as_str();
         match storage.get_index_ndjson(name) {
             Ok(Some(ndjson)) => {
                 let digest = hex::encode(blake3::hash(ndjson.as_bytes()).as_bytes());
@@ -355,11 +362,105 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
         }
     }
 
-    // Package routes: /api/v1/packages/<name>[/<version>/<action>]
+    // Owners: GET/PUT/DELETE /api/v1/owners/<target> and POST /api/v1/owners/<target>/transfer
+    if let Some(rest) = path.strip_prefix("/api/v1/owners/") {
+        let trimmed = rest.trim_matches('/');
+        if trimmed.is_empty() {
+            let _ = req.respond(json_error(400, "missing owner target"));
+            return;
+        }
+        if method == Method::Post && trimmed.ends_with("/transfer") {
+            if require_auth && !is_authorized(&req, storage) {
+                let _ = req.respond(json_error(401, "valid bearer token required"));
+                return;
+            }
+            let target = trimmed.trim_end_matches("/transfer");
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let parsed: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = req.respond(json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            let (Some(from), Some(to)) = (parsed["from"].as_str(), parsed["to"].as_str()) else {
+                let _ = req.respond(json_error(400, "expected { from, to }"));
+                return;
+            };
+            match storage.transfer_owner(target, from, to) {
+                Ok(list) => {
+                    let _ = req.respond(json_ok(&list));
+                }
+                Err(e) => {
+                    let _ = req.respond(json_error(500, &e.to_string()));
+                }
+            }
+            return;
+        }
+
+        if method == Method::Get {
+            match storage.list_owners(trimmed) {
+                Ok(list) => {
+                    let _ = req.respond(json_ok(&list));
+                }
+                Err(e) => {
+                    let _ = req.respond(json_error(500, &e.to_string()));
+                }
+            }
+            return;
+        }
+
+        if method == Method::Put || method == Method::Delete {
+            if require_auth && !is_authorized(&req, storage) {
+                let _ = req.respond(json_error(401, "valid bearer token required"));
+                return;
+            }
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let parsed: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = req.respond(json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            let Some(owner) = parsed["owner"].as_str() else {
+                let _ = req.respond(json_error(400, "expected { owner }"));
+                return;
+            };
+            let res = if method == Method::Put {
+                storage.add_owner(trimmed, owner)
+            } else {
+                storage.remove_owner(trimmed, owner)
+            };
+            match res {
+                Ok(list) => {
+                    let _ = req.respond(json_ok(&list));
+                }
+                Err(e) => {
+                    let _ = req.respond(json_error(500, &e.to_string()));
+                }
+            }
+            return;
+        }
+    }
+
+    // Package routes: /api/v1/packages/<name>[/<version>/<action>] (supports scoped @org/pkg)
     if let Some(rest) = path.strip_prefix("/api/v1/packages/") {
         let parts: Vec<&str> = rest.split('/').collect();
-        match parts.as_slice() {
-            [name] if method == Method::Get => match storage.get_package_detail(name) {
+        let (pkg_name, action_parts): (String, &[&str]) =
+            if parts.first().is_some_and(|s| s.starts_with('@')) && parts.len() >= 2 {
+                (format!("{}/{}", parts[0], parts[1]), &parts[2..])
+            } else if !parts.is_empty() {
+                (parts[0].to_string(), &parts[1..])
+            } else {
+                let _ = req.respond(json_error(404, "unknown endpoint"));
+                return;
+            };
+        let name = pkg_name.as_str();
+        match action_parts {
+            [] if method == Method::Get => match storage.get_package_detail(name) {
                 Ok(detail) => {
                     let _ = req.respond(json_ok(&detail));
                 }
@@ -370,7 +471,7 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
                     let _ = req.respond(json_error(500, &e.to_string()));
                 }
             },
-            [name, version, "download"] if method == Method::Get => {
+            [version, "download"] if method == Method::Get => {
                 match storage.get_archive_bytes(name, version) {
                     Ok(bytes) => {
                         let header = Header::from_bytes(
@@ -388,7 +489,7 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
                     }
                 }
             }
-            [name, version, "yank"] if method == Method::Delete => {
+            [version, "yank"] if method == Method::Delete => {
                 if require_auth && !is_authorized(&req, storage) {
                     let _ = req.respond(json_error(401, "valid bearer token required"));
                     return;

@@ -43,16 +43,27 @@ pub struct IndexEntry {
     pub attestation: Option<PackageAttestation>,
 }
 
-/// Compute the Cargo-style sparse index prefix for a package name.
+/// Compute the Cargo-style sparse index prefix for a package name (supporting `@org/pkg`).
 pub fn sparse_index_prefix(name: &str) -> String {
-    let lower = name.to_ascii_lowercase();
-    match lower.len() {
+    let (scope, pkg) = crate::manifest::split_package_scope(name);
+    let lower = pkg.to_ascii_lowercase();
+    let base = match lower.len() {
         0 => "0".to_string(),
         1 => "1".to_string(),
         2 => "2".to_string(),
         3 => format!("3/{}", &lower[..1]),
         _ => format!("{}/{}", &lower[..2], &lower[2..4]),
+    };
+    match scope {
+        Some(org) => format!("{}/{}", org.to_ascii_lowercase(), base),
+        None => base,
     }
+}
+
+/// Compute the full sparse index relative path for `name` (e.g. `le/dg/ledger-core` or `@org/le/dg/pkg`).
+pub fn sparse_index_rel_path(name: &str) -> String {
+    let (_, pkg) = crate::manifest::split_package_scope(name);
+    format!("{}/{}", sparse_index_prefix(name), pkg.to_ascii_lowercase())
 }
 
 /// Severity level for security / temporal-soundness advisories.

@@ -3,7 +3,7 @@
 use crate::error::StorageError;
 use crate::home::LoomHome;
 use loom_core::{
-    sparse_index_prefix, unpack_package, verify_archive_checksum, IndexEntry, LoomError,
+    sparse_index_rel_path, unpack_package, verify_archive_checksum, IndexEntry, LoomError,
     ProofBundle,
 };
 use serde::{Deserialize, Serialize};
@@ -100,17 +100,39 @@ impl LocalCache {
     /// Cache sparse index NDJSON for a package.
     pub fn put_index_ndjson(&self, name: &str, ndjson: &str) -> Result<(), StorageError> {
         self.home.ensure_dirs()?;
-        let prefix = sparse_index_prefix(name);
-        let dir = self.home.index_dir().join(prefix);
-        std::fs::create_dir_all(&dir)?;
-        atomic_write_file(&dir.join(name), ndjson.as_bytes())?;
+        let path = self.home.index_dir().join(sparse_index_rel_path(name));
+        atomic_write_file(&path, ndjson.as_bytes())?;
         Ok(())
+    }
+
+    /// Cache the HTTP `ETag` associated with a sparse index entry.
+    pub fn put_index_etag(&self, name: &str, etag: &str) -> Result<(), StorageError> {
+        self.home.ensure_dirs()?;
+        let mut path = self.home.index_dir().join(sparse_index_rel_path(name));
+        let fname = format!(
+            "{}.etag",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("pkg")
+        );
+        path.set_file_name(fname);
+        atomic_write_file(&path, etag.as_bytes())
+    }
+
+    /// Read the cached `ETag` for a sparse index entry, if present.
+    pub fn get_index_etag(&self, name: &str) -> Option<String> {
+        let mut path = self.home.index_dir().join(sparse_index_rel_path(name));
+        let fname = format!(
+            "{}.etag",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("pkg")
+        );
+        path.set_file_name(fname);
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 
     /// Read cached sparse index entries for a package.
     pub fn get_index_entries(&self, name: &str) -> Result<Option<Vec<IndexEntry>>, StorageError> {
-        let prefix = sparse_index_prefix(name);
-        let path = self.home.index_dir().join(prefix).join(name);
+        let path = self.home.index_dir().join(sparse_index_rel_path(name));
         if !path.exists() {
             return Ok(None);
         }

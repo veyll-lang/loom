@@ -20,6 +20,8 @@ pub struct WorkspaceConfig {
     pub dependencies: BTreeMap<String, DependencySpec>,
     #[serde(default)]
     pub constraints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub registries: BTreeMap<String, String>,
 }
 
 /// Raw root `veyl.toml` supporting either a standalone `[package]`, a virtual `[workspace]`,
@@ -107,6 +109,7 @@ pub fn load_workspace(root_dir: &Path) -> Result<Option<Workspace>, LoomError> {
             dependencies: raw.dependencies,
             constraints: raw.constraints,
             patch: raw.patch.clone(),
+            registries: config.registries.clone(),
         };
         apply_workspace_inheritance(&mut root_manifest, &config, &canon_root, &canon_root)?;
         if !excluded_dirs.contains(&canon_root) {
@@ -204,6 +207,12 @@ fn apply_workspace_inheritance(
             .constraints
             .entry(c_name.clone())
             .or_insert_with(|| c_expr.clone());
+    }
+    for (r_name, r_url) in &config.registries {
+        manifest
+            .registries
+            .entry(r_name.clone())
+            .or_insert_with(|| r_url.clone());
     }
 
     let dep_names: Vec<String> = manifest.dependencies.keys().cloned().collect();

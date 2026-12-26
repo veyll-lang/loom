@@ -16,6 +16,8 @@ pub struct VeylManifest {
     pub constraints: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub patch: BTreeMap<String, BTreeMap<String, DependencySpec>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub registries: BTreeMap<String, String>,
 }
 
 /// Package metadata section `[package]`.
@@ -134,17 +136,41 @@ pub struct LockedPackage {
     pub dependencies: Vec<String>,
 }
 
-/// Validate a Veyll/Loom package name.
-pub fn validate_package_name(name: &str) -> Result<(), LoomError> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(LoomError::InvalidPackageName(name.to_string()));
+/// Split a package name into `(Some("@org"), "pkg")` for scoped names or `(None, "pkg")`.
+pub fn split_package_scope(name: &str) -> (Option<&str>, &str) {
+    if let Some(rest) = name.strip_prefix('@') {
+        if let Some((org, pkg)) = rest.split_once('/') {
+            return (Some(&name[..1 + org.len()]), pkg);
+        }
     }
-    let mut chars = name.chars();
+    (None, name)
+}
+
+fn is_valid_ident(s: &str, max_len: usize) -> bool {
+    if s.is_empty() || s.len() > max_len {
+        return false;
+    }
+    let mut chars = s.chars();
     let first = chars.next().unwrap();
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err(LoomError::InvalidPackageName(name.to_string()));
+        return false;
     }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Validate a Veyll/Loom package name (unscoped `pkg` or scoped `@org/pkg`).
+pub fn validate_package_name(name: &str) -> Result<(), LoomError> {
+    if name.starts_with('@') {
+        let Some((scope, pkg)) = name.split_once('/') else {
+            return Err(LoomError::InvalidPackageName(name.to_string()));
+        };
+        let org = &scope[1..];
+        if !is_valid_ident(org, 32) || !is_valid_ident(pkg, 64) {
+            return Err(LoomError::InvalidPackageName(name.to_string()));
+        }
+        return Ok(());
+    }
+    if !is_valid_ident(name, 64) {
         return Err(LoomError::InvalidPackageName(name.to_string()));
     }
     Ok(())
