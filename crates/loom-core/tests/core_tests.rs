@@ -392,4 +392,14 @@ fn test_semantic_contracts_compat_and_proof_carrying_archive() {
 
     bundle.status = ProofStatus::Unproven;
     assert!(bundle.verify_integrity().is_err());
+
+    // Unbounded forall narrowed to bounded forall -> Breaking
+    let mut bounded_map = BTreeMap::new();
+    bounded_map.insert(
+        "NonNeg".to_string(),
+        parse_constraint_signature("NonNeg", "forall t in 0..10: Bal(t) >= 0").unwrap(),
+    );
+    let rep_dom = compare_contracts(&old, &bounded_map);
+    assert_eq!(rep_dom.overall, CompatLevel::Breaking);
+    assert!(rep_dom.summary_line().contains("1 breaking"));
 }

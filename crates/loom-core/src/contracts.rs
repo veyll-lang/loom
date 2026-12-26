@@ -97,6 +97,26 @@ pub struct CompatReport {
     pub items: Vec<CompatItem>,
 }
 
+impl CompatReport {
+    /// Concise single-line summary of contract compatibility and minimum SemVer bump.
+    pub fn summary_line(&self) -> String {
+        let mut preserving = 0usize;
+        let mut strengthening = 0usize;
+        let mut breaking = 0usize;
+        for item in &self.items {
+            match item.level {
+                CompatLevel::Preserving => preserving += 1,
+                CompatLevel::Strengthening => strengthening += 1,
+                CompatLevel::Breaking => breaking += 1,
+            }
+        }
+        format!(
+            "{} ({} preserving, {} strengthening, {} breaking; minimum SemVer bump: {})",
+            self.overall, preserving, strengthening, breaking, self.required_bump
+        )
+    }
+}
+
 /// Parse and strictly validate a temporal constraint expression into a normalized `ConstraintSignature`.
 pub fn parse_constraint_signature(
     name: &str,
@@ -446,6 +466,16 @@ pub fn signatures_compatible(
         return Err(format!(
             "quantifier mismatch for '{}': required {:?}, exported {:?}",
             required.name, required.quantifier, exported.quantifier
+        ));
+    }
+    if required.quantifier == QuantifierKind::Forall
+        && required.domain_bounds.is_none()
+        && exported.domain_bounds.is_some()
+    {
+        return Err(format!(
+            "weakened quantifier domain for '{}': required unbounded forall, exported bounded ({})",
+            required.name,
+            exported.domain_bounds.as_deref().unwrap_or("")
         ));
     }
     if required.polarity != exported.polarity {

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+### Fixed & Added
+- `loom-core`: Rejected narrowing an unbounded `forall t:` contract to a bounded `forall t in lo..hi:` in `signatures_compatible()`, and added `CompatReport::summary_line()`.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
@@ -59,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/veyll-lang/loom/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/veyll-lang/loom/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/veyll-lang/loom/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/veyll-lang/loom/compare/v0.2.3...v0.2.4
