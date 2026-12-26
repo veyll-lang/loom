@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-26
+
+### Tests
+- **0.6.x Patch Cycle Regressions (`loom`)**: Added `test_v06_patch_cycle_regressions` covering deterministic CycloneDX SBOM reproducibility, `X-Loom-MultiSig` 2-of-2 threshold enforcement (`403` vs `200`), `loom tlog entries --json`, and tampered signed advisory rejection (`400`).
+
 ## [0.6.3] - 2026-12-26
 
 ### Added

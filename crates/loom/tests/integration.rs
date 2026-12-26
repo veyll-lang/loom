@@ -1810,3 +1810,142 @@ fn test_v06_tlog_keys_signed_advisories_sbom_and_audit_policy() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v06_patch_cycle_regressions() {
+    use loom_core::{
+        pack_package, sign_advisory, sign_attestation, Advisory, AdvisorySeverity,
+        MultiSigAttestation, SigningKeyPair,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Multisig policy (2-of-2) rejects single-sig publish (403) and accepts X-Loom-MultiSig (200)
+    let pol_res = ureq::put(&format!("{}/api/v1/policies/multisig/ms-pkg", reg_url))
+        .send_json(serde_json::json!({ "threshold": 2 }))
+        .unwrap();
+    assert_eq!(pol_res.status(), 200);
+
+    let ms_dir = tmp.path().join("ms-pkg");
+    std::fs::create_dir_all(ms_dir.join("src")).unwrap();
+    std::fs::write(
+        ms_dir.join("veyl.toml"),
+        "[package]\nname = \"ms-pkg\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(ms_dir.join("src/lib.vyl"), "state M(t) : Int = 1\n").unwrap();
+    let packed = pack_package(&ms_dir).unwrap();
+
+    let k1 = SigningKeyPair::generate();
+    let k2 = SigningKeyPair::generate();
+    let att1 = sign_attestation(&k1, "ms-pkg", "1.0.0", &packed.checksum, true);
+    let att2 = sign_attestation(&k2, "ms-pkg", "1.0.0", &packed.checksum, true);
+
+    let single_res = ureq::put(&format!("{}/api/v1/packages/new", reg_url))
+        .set("Content-Type", "application/octet-stream")
+        .set("X-Loom-Attestation", &serde_json::to_string(&att1).unwrap())
+        .send_bytes(&packed.bytes);
+    match single_res {
+        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 403),
+        other => panic!(
+            "expected 403 when multisig threshold=2 not met, got {:?}",
+            other
+        ),
+    }
+
+    let ms = MultiSigAttestation {
+        package: "ms-pkg".to_string(),
+        version: "1.0.0".to_string(),
+        archive_checksum: packed.checksum.clone(),
+        threshold: 2,
+        signatures: vec![att1, att2],
+        oidc_subject: None,
+        oidc_issuer: None,
+    };
+    let ms_res = ureq::put(&format!("{}/api/v1/packages/new", reg_url))
+        .set("Content-Type", "application/octet-stream")
+        .set("X-Loom-MultiSig", &serde_json::to_string(&ms).unwrap())
+        .send_bytes(&packed.bytes)
+        .unwrap();
+    assert_eq!(ms_res.status(), 200);
+
+    // 2. `loom sbom --format cyclonedx --deterministic` yields byte-identical output
+    let app_dir = tmp.path().join("ms-consumer");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"ms-consumer\"\nversion = \"0.1.0\"\n\n[dependencies]\nms-pkg = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state C(t) : Int = 1\n").unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+
+    let sbom1 = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["sbom", "--format", "cyclonedx", "--deterministic"],
+    );
+    let sbom2 = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["sbom", "--format", "cyclonedx", "--deterministic"],
+    );
+    assert!(sbom1.status.success() && sbom2.status.success());
+    assert_eq!(sbom1.stdout, sbom2.stdout);
+
+    // 3. `loom tlog entries --limit 10 --json` returns recorded publish event
+    let entries_out = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["tlog", "entries", "--limit", "10", "--json"],
+    );
+    assert!(entries_out.status.success());
+    let entries: serde_json::Value = serde_json::from_slice(&entries_out.stdout).unwrap();
+    let arr = entries.as_array().unwrap();
+    assert!(!arr.is_empty());
+    assert_eq!(arr[0]["subject"], "ms-pkg@1.0.0");
+
+    // 4. Tampered signed advisory is rejected with 400
+    let mut adv = Advisory {
+        id: "LOOM-2026-TAMPER-1".to_string(),
+        package: "ms-pkg".to_string(),
+        affected_versions: ">=1.0.0".to_string(),
+        severity: AdvisorySeverity::High,
+        title: "Legit title".to_string(),
+        description: "Desc".to_string(),
+        url: None,
+        patched_versions: None,
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+        signer_pubkey: None,
+        signature_hex: None,
+    };
+    sign_advisory(&k1, &mut adv);
+    adv.title = "Tampered title".to_string();
+    let bad_adv = ureq::post(&format!("{}/api/v1/advisories", reg_url)).send_json(&adv);
+    match bad_adv {
+        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 400),
+        other => panic!("expected 400 for tampered advisory, got {:?}", other),
+    }
+
+    server.shutdown();
+}
