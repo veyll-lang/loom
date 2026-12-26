@@ -116,15 +116,27 @@
       return '<li><span class="mono badge-ok">' + esc(kv[0]) + '</span>: <code class="mono">' + esc(kv[1]) + '</code></li>';
     }).join("") || '<li class="muted">Exported from .vyl sources: ' + esc((latest.exported_constraints || []).join(", ") || "none") + '</li>';
 
+    const addCmd = 'loom add ' + pkg.name + '@' + latest.vers;
     detailContent.innerHTML =
       '<div class="detail-card">' +
       '<div class="pkg-head"><span class="pkg-name"><img src="/assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + '</span><span class="pkg-ver mono">v' + esc(latest.vers) + ' · ' + pkg.downloads + ' downloads</span></div>' +
       '<p class="pkg-desc">' + esc(pkg.description || "") + '</p>' +
-      '<div class="detail-cmd"><span>loom add ' + esc(pkg.name) + '@' + esc(latest.vers) + '</span><span class="mono badge-ok">' + esc(latest.cksum) + '</span></div>' +
+      '<div class="detail-cmd"><span>' + esc(addCmd) + '</span><div class="topbar-actions"><button type="button" class="btn-ghost" id="copy-add-btn">Copy</button><span class="mono badge-ok">' + esc(latest.cksum.slice(0, 22)) + '…</span></div></div>' +
       '<h3>Exported Temporal Constraints</h3><ul>' + defs + '</ul>' +
       '<h3>Dependency &amp; Constraint DAG</h3><div class="dag-box">' + depsSvg + '</div>' +
       '<h3>Version History</h3><table class="version-table"><thead><tr><th>Version</th><th>Status</th><th>BLAKE3</th><th>Provenance</th><th>Published</th></tr></thead><tbody>' + rows + '</tbody></table>' +
       '</div>';
+
+    const copyBtn = document.getElementById("copy-add-btn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(addCmd).then(function () {
+            copyBtn.textContent = "● Copied";
+          });
+        }
+      });
+    }
   }
 
   function renderDagSvg(rootName, entry) {
@@ -155,6 +167,15 @@
       return '<div class="adv-card"><div class="pkg-head"><strong class="mono badge-err">✕ ' + esc(a.id) + ' · ' + esc(a.package) + ' (' + esc(a.affected_versions) + ')</strong><span class="mono">' + esc(a.severity) + '</span></div><p>' + esc(a.title) + ' — ' + esc(a.description) + '</p></div>';
     }).join("");
   }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "/" && document.activeElement !== searchInput && document.activeElement !== constraintInput) {
+      e.preventDefault();
+      searchInput.focus();
+    } else if (e.key === "Escape") {
+      showList();
+    }
+  });
 
   loadHealth();
   loadPackages();

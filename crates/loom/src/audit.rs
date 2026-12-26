@@ -147,7 +147,13 @@ pub fn format_audit(report: &AuditReport, format: AuditFormat) -> anyhow::Result
                             "physicalLocation": {
                                 "artifactLocation": { "uri": "veyl.lock" }
                             }
-                        }]
+                        }],
+                        "properties": {
+                            "package": f.package,
+                            "version": f.version,
+                            "kind": f.kind,
+                            "severity": f.severity
+                        }
                     })
                 })
                 .collect();
