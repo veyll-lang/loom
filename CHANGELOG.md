@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-26
+
+### Fixed & Added
+- `loom-core`: Enforced bounded zstd decompression (`MAX_UNPACKED_ARCHIVE_BYTES`, `MAX_ARCHIVE_FILES`) in `unpack_package` and `inspect_archive`, added `normalize_manifest`, and verified `pub constraint` / `pub invariant` / escaped-string handling in `extract_constraints_from_source`.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
@@ -23,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/veyll-lang/loom/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/veyll-lang/loom/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/veyll-lang/loom/releases/tag/v0.1.0

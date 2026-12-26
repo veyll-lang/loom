@@ -9,6 +9,26 @@ use std::io::{Cursor, Read};
 use std::path::{Component, Path};
 use walkdir::WalkDir;
 
+/// Maximum decompressed tar stream size permitted for a `.vylpkg` archive (128 MiB).
+pub const MAX_UNPACKED_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum number of file entries permitted inside a `.vylpkg` archive.
+pub const MAX_ARCHIVE_FILES: usize = 10_000;
+
+fn decode_zstd_bounded(bytes: &[u8]) -> Result<Vec<u8>, LoomError> {
+    let decoder = zstd::stream::read::Decoder::new(Cursor::new(bytes))?;
+    let mut out = Vec::new();
+    decoder
+        .take(MAX_UNPACKED_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_UNPACKED_ARCHIVE_BYTES {
+        return Err(LoomError::InvalidArchive(format!(
+            "archive exceeds maximum unpacked size budget ({} bytes)",
+            MAX_UNPACKED_ARCHIVE_BYTES
+        )));
+    }
+    Ok(out)
+}
+
 /// Result of packing a directory into a canonical `.vylpkg` archive.
 #[derive(Debug, Clone)]
 pub struct PackedArchive {
@@ -187,12 +207,19 @@ pub fn unpack_package(
         format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()))
     };
 
-    let decompressed = zstd::stream::decode_all(Cursor::new(bytes))?;
+    let decompressed = decode_zstd_bounded(bytes)?;
     let mut archive = tar::Archive::new(Cursor::new(&decompressed));
     std::fs::create_dir_all(dest_dir)?;
 
     let mut file_count = 0usize;
     for entry_res in archive.entries()? {
+        file_count += 1;
+        if file_count > MAX_ARCHIVE_FILES {
+            return Err(LoomError::InvalidArchive(format!(
+                "archive exceeds maximum entry limit ({} files)",
+                MAX_ARCHIVE_FILES
+            )));
+        }
         let mut entry = entry_res?;
         if !entry.header().entry_type().is_file() {
             return Err(LoomError::InvalidArchive(
@@ -208,7 +235,6 @@ pub fn unpack_package(
         let mut content = Vec::new();
         entry.read_to_end(&mut content)?;
         std::fs::write(&target, content)?;
-        file_count += 1;
     }
 
     let manifest = load_manifest(dest_dir)?;
@@ -222,14 +248,20 @@ pub fn unpack_package(
 /// Inspect a `.vylpkg` archive in memory without writing to disk.
 pub fn inspect_archive(bytes: &[u8]) -> Result<ArchiveInspection, LoomError> {
     let checksum = format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()));
-    let decompressed = zstd::stream::decode_all(Cursor::new(bytes))?;
+    let decompressed = decode_zstd_bounded(bytes)?;
     let mut archive = tar::Archive::new(Cursor::new(&decompressed));
 
     let mut files = BTreeSet::new();
     let mut manifest_opt: Option<VeylManifest> = None;
     let mut exported_constraints = BTreeSet::new();
 
-    for entry_res in archive.entries()? {
+    for (idx, entry_res) in archive.entries()?.enumerate() {
+        if idx >= MAX_ARCHIVE_FILES {
+            return Err(LoomError::InvalidArchive(format!(
+                "archive exceeds maximum entry limit ({} files)",
+                MAX_ARCHIVE_FILES
+            )));
+        }
         let mut entry = entry_res?;
         if !entry.header().entry_type().is_file() {
             return Err(LoomError::InvalidArchive(

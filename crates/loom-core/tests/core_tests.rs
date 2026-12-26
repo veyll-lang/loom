@@ -257,3 +257,59 @@ WorkspaceInv = "forall t: t >= 0"
     assert_eq!(order[0].name, "core-lib");
     assert_eq!(order[1].name, "app-bin");
 }
+
+#[test]
+fn test_normalize_manifest_and_pub_constraint_scanner() {
+    use loom_core::manifest::extract_constraints_from_source;
+    use loom_core::{normalize_manifest, DetailedDependency, PackageMeta};
+    use std::collections::BTreeSet;
+
+    let src = r#"
+// constraint IgnoredInComment { true }
+/* invariant IgnoredBlock { true } */
+const MSG: String = "constraint \"IgnoredEscaped\" { true }"
+pub constraint PublicNonNeg { forall t: X(t) >= 0 }
+pub invariant PublicMonotonic { forall t: X(t + 1) >= X(t) }
+"#;
+    let mut found = BTreeSet::new();
+    extract_constraints_from_source(src, &mut found);
+    assert!(found.contains("PublicNonNeg"));
+    assert!(found.contains("PublicMonotonic"));
+    assert!(!found.contains("IgnoredInComment"));
+    assert!(!found.contains("IgnoredBlock"));
+    assert!(!found.contains("IgnoredEscaped"));
+
+    let mut deps = BTreeMap::new();
+    deps.insert(
+        "dep-a".to_string(),
+        loom_core::DependencySpec::Detailed(DetailedDependency {
+            version: "^1.0".to_string(),
+            path: None,
+            required_constraints: vec!["Zed".to_string(), "Alpha".to_string(), "Zed".to_string()],
+            registry: None,
+            workspace: false,
+        }),
+    );
+    let mut m = VeylManifest {
+        package: PackageMeta {
+            name: "norm-pkg".to_string(),
+            version: "0.1.0".to_string(),
+            edition: "2026".to_string(),
+            description: String::new(),
+            license: None,
+            repository: None,
+            authors: vec!["B".to_string(), "A".to_string(), "B".to_string()],
+            keywords: vec!["z".to_string(), "a".to_string(), "a".to_string()],
+        },
+        dependencies: deps,
+        constraints: BTreeMap::new(),
+        patch: BTreeMap::new(),
+    };
+    normalize_manifest(&mut m);
+    assert_eq!(m.package.authors, vec!["A", "B"]);
+    assert_eq!(m.package.keywords, vec!["a", "z"]);
+    assert_eq!(
+        m.dependencies["dep-a"].required_constraints(),
+        &["Alpha".to_string(), "Zed".to_string()]
+    );
+}

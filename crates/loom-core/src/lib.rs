@@ -20,12 +20,12 @@ pub use index::{
 };
 pub use manifest::{
     collect_exported_constraints, compute_package_checksum, detect_lockfile_conflicts,
-    extract_conflict_hints, load_lockfile, load_manifest, normalize_rel_path, scan_vyl_constraints,
-    validate_package_name, write_lockfile, write_manifest, DependencySpec, DetailedDependency,
-    LockedPackage, PackageMeta, VeylLockfile, VeylManifest,
+    extract_conflict_hints, load_lockfile, load_manifest, normalize_manifest, normalize_rel_path,
+    scan_vyl_constraints, validate_package_name, write_lockfile, write_manifest, DependencySpec,
+    DetailedDependency, LockedPackage, PackageMeta, VeylLockfile, VeylManifest,
 };
 pub use pkg::{
     inspect_archive, pack_package, unpack_package, verify_archive_checksum, ArchiveInspection,
-    PackedArchive, UnpackReport,
+    PackedArchive, UnpackReport, MAX_ARCHIVE_FILES, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 pub use workspace::{load_workspace, Workspace, WorkspaceConfig, WorkspaceMember};

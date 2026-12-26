@@ -169,6 +169,21 @@ pub fn write_manifest(project_dir: &Path, manifest: &VeylManifest) -> Result<(),
     Ok(())
 }
 
+/// Deterministically normalize optional metadata lists (`authors`, `keywords`) and
+/// per-dependency `required_constraints` in `manifest`.
+pub fn normalize_manifest(manifest: &mut VeylManifest) {
+    manifest.package.authors.sort();
+    manifest.package.authors.dedup();
+    manifest.package.keywords.sort();
+    manifest.package.keywords.dedup();
+    for spec in manifest.dependencies.values_mut() {
+        if let DependencySpec::Detailed(det) = spec {
+            det.required_constraints.sort();
+            det.required_constraints.dedup();
+        }
+    }
+}
+
 /// Load and parse `veyl.lock` from `project_dir`.
 pub fn load_lockfile(project_dir: &Path) -> Result<VeylLockfile, LoomError> {
     let lock_path = project_dir.join("veyl.lock");
