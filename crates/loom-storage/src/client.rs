@@ -600,6 +600,16 @@ impl RegistryClient {
         Ok(serde_json::from_str(&text)?)
     }
 
+    pub fn tlog_entries(&self, limit: usize) -> Result<Vec<loom_core::TlogEntry>, StorageError> {
+        let url = format!("{}/api/v1/tlog/entries?limit={}", self.registry_url, limit);
+        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
     pub fn tlog_inclusion_proof(
         &self,
         index: u64,

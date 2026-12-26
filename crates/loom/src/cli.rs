@@ -393,6 +393,12 @@ pub enum TlogCmd {
         #[arg(long)]
         json: bool,
     },
+    Entries {
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     VerifyInclusion {
         index: u64,
         #[arg(long)]

@@ -754,6 +754,18 @@ fn cmd_verify(
                 };
                 let proof = client.tlog_inclusion_proof(tlog_idx)?;
                 loom_core::verify_inclusion_proof(&proof)?;
+                let cp = client.tlog_checkpoint()?;
+                if proof.root_hash != cp.root_hash || proof.tree_size != cp.tree_size {
+                    anyhow::bail!(
+                        "tlog checkpoint mismatch for {}@{}: proof root={} (size={}) != checkpoint root={} (size={})",
+                        pkg.name,
+                        pkg.version,
+                        proof.root_hash,
+                        proof.tree_size,
+                        cp.root_hash,
+                        cp.tree_size
+                    );
+                }
             }
             verified_pkgs += 1;
         }
@@ -1412,6 +1424,19 @@ fn cmd_tlog(
                     "● Tlog checkpoint: tree_size={} root={}",
                     cp.tree_size, cp.root_hash
                 );
+            }
+        }
+        TlogCmd::Entries { limit, json } => {
+            let entries = client.tlog_entries(limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                for e in &entries {
+                    println!(
+                        "● #{} [{}] {} {} ({})",
+                        e.index, e.timestamp_utc, e.event, e.subject, e.leaf_hash
+                    );
+                }
             }
         }
         TlogCmd::VerifyInclusion { index, json } => {

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-26
+
+### Added
+- **Transparency Log Entries CLI & Checkpoint Cross-Check (`loom-storage`, `loom`)**: Added `RegistryClient::tlog_entries`, `loom tlog entries [--limit <N>] [--json]`, and live `tlog_checkpoint` root/size cross-verification inside `loom verify --tlog`.
+
 ## [0.6.2] - 2026-12-26
 
 ### Added
