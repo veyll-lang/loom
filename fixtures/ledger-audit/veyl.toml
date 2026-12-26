@@ -1,0 +1,12 @@
+[package]
+name = "ledger-audit"
+version = "1.0.0"
+edition = "2026"
+description = "Temporal audit trail built atop ledger-core."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ledger-core = { version = "^1.0.0", path = "../ledger-core", required_constraints = ["NonNeg"] }
+
+[constraints]
+AuditTrail = "forall t: AuditCount(t + 1) >= AuditCount(t)"

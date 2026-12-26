@@ -1,0 +1,9 @@
+[package]
+name = "ledger-app"
+version = "1.0.0"
+edition = "2026"
+description = "Example Veyll application consuming ledger-audit and ledger-core."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ledger-audit = { version = "^1.0.0", path = "../ledger-audit", required_constraints = ["AuditTrail"] }

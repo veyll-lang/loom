@@ -1,0 +1,22 @@
+[package]
+name = "loom-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Content-addressed local cache, vendoring, credentials, sparse index client, and server storage for Loom."
+
+[dependencies]
+blake3.workspace = true
+hex.workspace = true
+loom-core.workspace = true
+loom-resolver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+ureq.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

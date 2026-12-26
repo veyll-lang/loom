@@ -1,0 +1,275 @@
+#![forbid(unsafe_code)]
+
+use crate::error::LoomError;
+use crate::manifest::{
+    extract_constraints_from_source, is_ignored_dir, load_manifest, VeylManifest,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read};
+use std::path::{Component, Path};
+use walkdir::WalkDir;
+
+/// Result of packing a directory into a canonical `.vylpkg` archive.
+#[derive(Debug, Clone)]
+pub struct PackedArchive {
+    pub bytes: Vec<u8>,
+    pub checksum: String,
+    pub manifest: VeylManifest,
+    pub exported_constraints: BTreeSet<String>,
+    pub file_count: usize,
+}
+
+/// Report returned after unpacking a `.vylpkg` archive.
+#[derive(Debug, Clone)]
+pub struct UnpackReport {
+    pub checksum: String,
+    pub file_count: usize,
+    pub manifest: VeylManifest,
+}
+
+/// Metadata inspected directly from compressed `.vylpkg` bytes.
+#[derive(Debug, Clone)]
+pub struct ArchiveInspection {
+    pub checksum: String,
+    pub manifest: VeylManifest,
+    pub exported_constraints: BTreeSet<String>,
+    pub files: BTreeSet<String>,
+}
+
+fn is_text_file(rel: &str) -> bool {
+    let ext = Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    matches!(
+        ext,
+        "vyl"
+            | "vylspec"
+            | "vyltest"
+            | "toml"
+            | "md"
+            | "txt"
+            | "json"
+            | "yml"
+            | "yaml"
+            | "css"
+            | "svg"
+            | "lock"
+    )
+}
+
+fn normalize_crlf(bytes: Vec<u8>, rel: &str) -> Vec<u8> {
+    if !is_text_file(rel) {
+        return bytes;
+    }
+    if let Ok(s) = std::str::from_utf8(&bytes) {
+        if s.contains("\r\n") {
+            return s.replace("\r\n", "\n").into_bytes();
+        }
+    }
+    bytes
+}
+
+/// Pack `project_dir` into a canonical, bit-for-bit deterministic `.vylpkg` (`tar.zst`) archive.
+///
+/// Rules:
+/// - Excludes `.git`, `target`, `.veyll-cache`, `.loom`, `vendor`, `loom-data`, and `*.vylpkg`.
+/// - Paths sorted lexicographically with `/` separators.
+/// - Text files normalized to LF line endings.
+/// - Fixed metadata (`mtime = 0`, `uid = 0`, `gid = 0`, `mode = 0644` or `0755` for `.sh`).
+/// - Compressed with zstd level 3.
+pub fn pack_package(project_dir: &Path) -> Result<PackedArchive, LoomError> {
+    let manifest = load_manifest(project_dir)?;
+    let mut entries_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut exported_constraints: BTreeSet<String> = manifest.constraints.keys().cloned().collect();
+
+    for entry in WalkDir::new(project_dir)
+        .into_iter()
+        .filter_entry(|e| !is_ignored_dir(e))
+        .filter_map(|e| e.ok())
+    {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) == Some("vylpkg") {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(project_dir)
+            .map_err(|e| LoomError::InvalidArchive(e.to_string()))?;
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str == "veyl.lock" {
+            // Lockfiles are project-level, not packaged inside reusable library archives.
+            continue;
+        }
+        let raw = std::fs::read(path)?;
+        let normalized = normalize_crlf(raw, &rel_str);
+        if rel_str.ends_with(".vyl") {
+            if let Ok(src) = std::str::from_utf8(&normalized) {
+                extract_constraints_from_source(src, &mut exported_constraints);
+            }
+        }
+        entries_map.insert(rel_str, normalized);
+    }
+
+    let mut tar_buf = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_buf);
+        for (rel, data) in &entries_map {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_mode(if rel.ends_with(".sh") { 0o755 } else { 0o644 });
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder.append_data(&mut header, rel, Cursor::new(data))?;
+        }
+        builder.finish()?;
+    }
+
+    let compressed = zstd::stream::encode_all(Cursor::new(&tar_buf), 3)?;
+    let checksum = format!(
+        "blake3:{}",
+        hex::encode(blake3::hash(&compressed).as_bytes())
+    );
+
+    Ok(PackedArchive {
+        bytes: compressed,
+        checksum,
+        manifest,
+        exported_constraints,
+        file_count: entries_map.len(),
+    })
+}
+
+/// Verify that `bytes` match `expected_checksum` (`blake3:<hex>` or raw `<hex>`).
+pub fn verify_archive_checksum(bytes: &[u8], expected: &str) -> Result<String, LoomError> {
+    let actual_hex = hex::encode(blake3::hash(bytes).as_bytes());
+    let actual = format!("blake3:{}", actual_hex);
+    let expected_norm = expected.strip_prefix("blake3:").unwrap_or(expected);
+    if !actual_hex.eq_ignore_ascii_case(expected_norm) {
+        return Err(LoomError::ChecksumMismatch {
+            target: "archive.vylpkg".to_string(),
+            expected: format!("blake3:{}", expected_norm),
+            actual,
+        });
+    }
+    Ok(actual)
+}
+
+fn validate_safe_rel_path(path: &Path) -> Result<(), LoomError> {
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(LoomError::UnsafeArchivePath(
+                    path.to_string_lossy().to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Unpack a `.vylpkg` archive into `dest_dir`, verifying checksum before decompression
+/// and rejecting any path traversal or non-regular entries.
+pub fn unpack_package(
+    bytes: &[u8],
+    expected_checksum: Option<&str>,
+    dest_dir: &Path,
+) -> Result<UnpackReport, LoomError> {
+    let actual_checksum = if let Some(exp) = expected_checksum {
+        verify_archive_checksum(bytes, exp)?
+    } else {
+        format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()))
+    };
+
+    let decompressed = zstd::stream::decode_all(Cursor::new(bytes))?;
+    let mut archive = tar::Archive::new(Cursor::new(&decompressed));
+    std::fs::create_dir_all(dest_dir)?;
+
+    let mut file_count = 0usize;
+    for entry_res in archive.entries()? {
+        let mut entry = entry_res?;
+        if !entry.header().entry_type().is_file() {
+            return Err(LoomError::InvalidArchive(
+                "only regular files are permitted in .vylpkg archives".to_string(),
+            ));
+        }
+        let rel_path = entry.path()?.into_owned();
+        validate_safe_rel_path(&rel_path)?;
+        let target = dest_dir.join(&rel_path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content)?;
+        std::fs::write(&target, content)?;
+        file_count += 1;
+    }
+
+    let manifest = load_manifest(dest_dir)?;
+    Ok(UnpackReport {
+        checksum: actual_checksum,
+        file_count,
+        manifest,
+    })
+}
+
+/// Inspect a `.vylpkg` archive in memory without writing to disk.
+pub fn inspect_archive(bytes: &[u8]) -> Result<ArchiveInspection, LoomError> {
+    let checksum = format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()));
+    let decompressed = zstd::stream::decode_all(Cursor::new(bytes))?;
+    let mut archive = tar::Archive::new(Cursor::new(&decompressed));
+
+    let mut files = BTreeSet::new();
+    let mut manifest_opt: Option<VeylManifest> = None;
+    let mut exported_constraints = BTreeSet::new();
+
+    for entry_res in archive.entries()? {
+        let mut entry = entry_res?;
+        if !entry.header().entry_type().is_file() {
+            return Err(LoomError::InvalidArchive(
+                "only regular files are permitted in .vylpkg archives".to_string(),
+            ));
+        }
+        let rel_path = entry.path()?.into_owned();
+        validate_safe_rel_path(&rel_path)?;
+        let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+        files.insert(rel_str.clone());
+
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content)?;
+
+        if rel_str == "veyl.toml" {
+            let raw = std::str::from_utf8(&content)
+                .map_err(|e| LoomError::InvalidArchive(e.to_string()))?;
+            let m: VeylManifest = toml::from_str(raw).map_err(|source| LoomError::TomlParse {
+                path: "veyl.toml".to_string(),
+                source,
+            })?;
+            for c in m.constraints.keys() {
+                exported_constraints.insert(c.clone());
+            }
+            manifest_opt = Some(m);
+        } else if rel_str.ends_with(".vyl") {
+            if let Ok(src) = std::str::from_utf8(&content) {
+                extract_constraints_from_source(src, &mut exported_constraints);
+            }
+        }
+    }
+
+    let manifest = manifest_opt.ok_or_else(|| {
+        LoomError::InvalidArchive("archive does not contain veyl.toml".to_string())
+    })?;
+
+    Ok(ArchiveInspection {
+        checksum,
+        manifest,
+        exported_constraints,
+        files,
+    })
+}

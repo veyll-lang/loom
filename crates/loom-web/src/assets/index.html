@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loom — Veyll Temporal Package Registry</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/loom-icon.svg">
+  <link rel="stylesheet" href="/assets/loom.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand" id="home-link" role="button" tabindex="0">
+        <img src="/assets/loom-icon.svg" alt="Loom" class="brand-icon">
+        <div class="brand-text">
+          <span class="brand-title">Loom</span>
+          <span class="brand-sub">Weave verified modules. Lock every constraint.</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="status-pill" id="health-pill">● Connecting...</span>
+        <button class="btn-ghost" id="advisories-btn" type="button">Advisories</button>
+        <button class="btn-ghost" id="theme-toggle" type="button" aria-label="Toggle theme">Theme: Dark</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-grid">
+    <section class="search-panel">
+      <div class="search-row">
+        <input id="search-input" class="search-input" type="search" placeholder="Search packages, descriptions, or keywords..." autocomplete="off">
+        <input id="constraint-input" class="search-input search-constraint" type="search" placeholder="Filter by constraint (e.g. NonNeg)" autocomplete="off">
+        <button id="search-btn" class="btn-primary" type="button">Search</button>
+      </div>
+      <div id="constraint-pills" class="pill-bar"></div>
+    </section>
+
+    <section id="view-list" class="content-section">
+      <div class="section-header">
+        <h2>Registry Packages</h2>
+        <span id="pkg-count" class="muted mono">0 packages</span>
+      </div>
+      <div id="package-list" class="pkg-grid"></div>
+    </section>
+
+    <section id="view-detail" class="content-section hidden">
+      <button id="back-btn" class="btn-ghost" type="button">← Back to packages</button>
+      <div id="detail-content"></div>
+    </section>
+
+    <section id="view-advisories" class="content-section hidden">
+      <div class="section-header">
+        <h2>Security &amp; Soundness Advisories</h2>
+        <button id="adv-back-btn" class="btn-ghost" type="button">← Back to packages</button>
+      </div>
+      <div id="advisories-list" class="adv-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Veyll Loom Registry · Deterministic BLAKE3 + Temporal Constraint Verification</span>
+      <span class="mono">● Verified &nbsp; ▲ Yanked / Warning &nbsp; ✕ Conflict / Advisory</span>
+    </div>
+  </footer>
+
+  <script src="/assets/loom.js"></script>
+</body>
+</html>

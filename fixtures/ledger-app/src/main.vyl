@@ -1,0 +1,5 @@
+state AppReady(t) : Int = 1
+
+fn main() {
+  let _ = AppReady(0)
+}

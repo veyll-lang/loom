@@ -1,0 +1,8 @@
+# <type>(<scope>): <subject>
+#
+# Types: feat, fix, docs, refactor, test, chore, ci, perf
+# Scopes: core, resolver, storage, server, web, cli, fixtures, ci, docs, loom
+#
+# Body: Explain *what* changed and *why*.
+#
+# Refs: #issue

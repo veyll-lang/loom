@@ -1,0 +1,152 @@
+#![forbid(unsafe_code)]
+
+use loom_core::attestation::{sign_attestation, verify_attestation, SigningKeyPair};
+use loom_core::index::sparse_index_prefix;
+use loom_core::manifest::{
+    collect_exported_constraints, compute_package_checksum, load_lockfile, load_manifest,
+    write_lockfile, VeylLockfile, VeylManifest,
+};
+use loom_core::pkg::{inspect_archive, pack_package, unpack_package, verify_archive_checksum};
+use loom_core::LoomError;
+use std::collections::BTreeMap;
+
+#[test]
+fn test_manifest_and_lockfile_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("veyl.toml"),
+        r#"[package]
+name = "ledger-core"
+version = "0.1.0"
+edition = "2026"
+description = "Core ledger invariants"
+
+[dependencies]
+math-base = { version = "^1.0.0", required_constraints = ["Bounded"] }
+
+[constraints]
+NonNeg = "forall t: Balance(t) >= 0"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.vyl"),
+        "state Balance(t) : Int = 0\nconstraint NonNeg { forall t: Balance(t) >= 0 }\ninvariant Monotonic { forall t: Balance(t + 1) >= Balance(t) }\n",
+    )
+    .unwrap();
+
+    let manifest: VeylManifest = load_manifest(dir.path()).unwrap();
+    assert_eq!(manifest.package.name, "ledger-core");
+    let exported = collect_exported_constraints(dir.path(), &manifest);
+    assert!(exported.contains("NonNeg"));
+    assert!(exported.contains("Monotonic"));
+
+    let cksum = compute_package_checksum(dir.path()).unwrap();
+    assert!(cksum.starts_with("0x"));
+    assert_eq!(cksum.len(), 66);
+
+    let lock = VeylLockfile {
+        version: 1,
+        root_package: "ledger-core@0.1.0".to_string(),
+        root_checksum: cksum,
+        packages: BTreeMap::new(),
+    };
+    let lock_path = dir.path().join("veyl.lock");
+    write_lockfile(&lock_path, &lock).unwrap();
+    let loaded = load_lockfile(dir.path()).unwrap();
+    assert_eq!(lock, loaded);
+}
+
+#[test]
+fn test_vylpkg_crlf_lf_determinism_and_tamper_detection() {
+    let dir_lf = tempfile::tempdir().unwrap();
+    let dir_crlf = tempfile::tempdir().unwrap();
+    for d in [dir_lf.path(), dir_crlf.path()] {
+        std::fs::create_dir_all(d.join("src")).unwrap();
+    }
+
+    let toml_lf = "[package]\nname = \"det-pkg\"\nversion = \"1.2.3\"\n";
+    let vyl_lf = "state Bal(t) : Int = 10\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n";
+
+    std::fs::write(dir_lf.path().join("veyl.toml"), toml_lf).unwrap();
+    std::fs::write(dir_lf.path().join("src/lib.vyl"), vyl_lf).unwrap();
+
+    std::fs::write(
+        dir_crlf.path().join("veyl.toml"),
+        toml_lf.replace('\n', "\r\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_crlf.path().join("src/lib.vyl"),
+        vyl_lf.replace('\n', "\r\n"),
+    )
+    .unwrap();
+
+    let packed_lf = pack_package(dir_lf.path()).unwrap();
+    let packed_crlf = pack_package(dir_crlf.path()).unwrap();
+
+    assert_eq!(packed_lf.checksum, packed_crlf.checksum);
+    assert_eq!(packed_lf.bytes, packed_crlf.bytes);
+    assert!(packed_lf.exported_constraints.contains("NonNeg"));
+
+    // Inspect in-memory
+    let info = inspect_archive(&packed_lf.bytes).unwrap();
+    assert_eq!(info.manifest.package.name, "det-pkg");
+    assert!(info.exported_constraints.contains("NonNeg"));
+
+    // Unpack with valid checksum
+    let out = tempfile::tempdir().unwrap();
+    let report = unpack_package(&packed_lf.bytes, Some(&packed_lf.checksum), out.path()).unwrap();
+    assert_eq!(report.file_count, 2);
+
+    // Tamper 1 byte -> must fail checksum verification
+    let mut tampered = packed_lf.bytes.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0xFF;
+    let err = verify_archive_checksum(&tampered, &packed_lf.checksum).unwrap_err();
+    assert!(matches!(err, LoomError::ChecksumMismatch { .. }));
+}
+
+#[test]
+fn test_rejects_path_traversal_archive() {
+    let mut tar_buf = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_buf);
+        let data = b"evil";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        // Manually write a `..` path into header bytes
+        let path_bytes = b"../escape.txt";
+        header.as_mut_bytes()[..path_bytes.len()].copy_from_slice(path_bytes);
+        header.set_cksum();
+        builder
+            .append(&header, std::io::Cursor::new(&data[..]))
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    let compressed = zstd::stream::encode_all(std::io::Cursor::new(&tar_buf), 3).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let err = unpack_package(&compressed, None, out.path()).unwrap_err();
+    assert!(matches!(err, LoomError::UnsafeArchivePath(_)));
+}
+
+#[test]
+fn test_ed25519_attestation_sign_and_verify() {
+    let kp = SigningKeyPair::generate();
+    let mut att = sign_attestation(&kp, "ledger-core", "1.0.0", "blake3:abcd", true);
+    assert!(verify_attestation(&att).is_ok());
+
+    att.archive_checksum = "blake3:tampered".to_string();
+    assert!(verify_attestation(&att).is_err());
+}
+
+#[test]
+fn test_sparse_index_prefix() {
+    assert_eq!(sparse_index_prefix("a"), "1");
+    assert_eq!(sparse_index_prefix("ab"), "2");
+    assert_eq!(sparse_index_prefix("abc"), "3/a");
+    assert_eq!(sparse_index_prefix("ledger-core"), "le/dg");
+}

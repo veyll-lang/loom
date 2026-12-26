@@ -1,0 +1,16 @@
+[package]
+name = "loom-resolver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic SemVer and temporal constraint dependency resolver for Veyll Loom."
+
+[dependencies]
+loom-core.workspace = true
+semver.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

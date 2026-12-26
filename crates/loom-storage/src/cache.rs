@@ -1,0 +1,204 @@
+#![forbid(unsafe_code)]
+
+use crate::error::StorageError;
+use crate::home::LoomHome;
+use loom_core::{
+    sparse_index_prefix, unpack_package, verify_archive_checksum, IndexEntry, LoomError,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Summary statistics for `~/.loom/cache`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheStats {
+    pub root: String,
+    pub blob_count: usize,
+    pub blob_bytes: u64,
+    pub unpacked_count: usize,
+    pub index_entries: usize,
+}
+
+/// Verification report for all blobs in `~/.loom/cache/blobs`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheVerifyReport {
+    pub verified: usize,
+    pub corrupted: Vec<String>,
+}
+
+/// Content-addressed local package cache.
+#[derive(Debug, Clone)]
+pub struct LocalCache {
+    home: LoomHome,
+}
+
+impl LocalCache {
+    pub fn new(home: LoomHome) -> Self {
+        Self { home }
+    }
+
+    pub fn home(&self) -> &LoomHome {
+        &self.home
+    }
+
+    fn blob_path(&self, checksum: &str) -> PathBuf {
+        let hex_part = checksum.strip_prefix("blake3:").unwrap_or(checksum);
+        self.home.blobs_dir().join(format!("{}.vylpkg", hex_part))
+    }
+
+    /// Store a `.vylpkg` archive in the content-addressed cache after verifying its BLAKE3 digest.
+    pub fn put_archive(
+        &self,
+        bytes: &[u8],
+        expected_checksum: Option<&str>,
+    ) -> Result<String, StorageError> {
+        self.home.ensure_dirs()?;
+        let actual = if let Some(exp) = expected_checksum {
+            verify_archive_checksum(bytes, exp)?
+        } else {
+            format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()))
+        };
+        let path = self.blob_path(&actual);
+        if !path.exists() {
+            std::fs::write(&path, bytes)?;
+        }
+        Ok(actual)
+    }
+
+    /// Read a `.vylpkg` archive from cache, verifying its BLAKE3 checksum on every read.
+    pub fn get_archive(&self, expected_checksum: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let path = self.blob_path(expected_checksum);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(&path)?;
+        verify_archive_checksum(&bytes, expected_checksum)?;
+        Ok(Some(bytes))
+    }
+
+    pub fn has_archive(&self, expected_checksum: &str) -> bool {
+        self.blob_path(expected_checksum).exists()
+    }
+
+    /// Unpack a cached `.vylpkg` into `dest_dir` after verifying its checksum.
+    pub fn materialize_to(
+        &self,
+        expected_checksum: &str,
+        dest_dir: &Path,
+    ) -> Result<(), StorageError> {
+        let bytes = self
+            .get_archive(expected_checksum)?
+            .ok_or_else(|| StorageError::NotFound(expected_checksum.to_string()))?;
+        if dest_dir.exists() {
+            std::fs::remove_dir_all(dest_dir)?;
+        }
+        unpack_package(&bytes, Some(expected_checksum), dest_dir)?;
+        Ok(())
+    }
+
+    /// Cache sparse index NDJSON for a package.
+    pub fn put_index_ndjson(&self, name: &str, ndjson: &str) -> Result<(), StorageError> {
+        self.home.ensure_dirs()?;
+        let prefix = sparse_index_prefix(name);
+        let dir = self.home.index_dir().join(prefix);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), ndjson)?;
+        Ok(())
+    }
+
+    /// Read cached sparse index entries for a package.
+    pub fn get_index_entries(&self, name: &str) -> Result<Option<Vec<IndexEntry>>, StorageError> {
+        let prefix = sparse_index_prefix(name);
+        let path = self.home.index_dir().join(prefix).join(name);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                out.push(serde_json::from_str::<IndexEntry>(trimmed)?);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    pub fn stats(&self) -> Result<CacheStats, StorageError> {
+        let mut blob_count = 0usize;
+        let mut blob_bytes = 0u64;
+        if self.home.blobs_dir().exists() {
+            for entry in std::fs::read_dir(self.home.blobs_dir())? {
+                let entry = entry?;
+                let meta = entry.metadata()?;
+                if meta.is_file() {
+                    blob_count += 1;
+                    blob_bytes += meta.len();
+                }
+            }
+        }
+        let mut unpacked_count = 0usize;
+        if self.home.src_dir().exists() {
+            for entry in std::fs::read_dir(self.home.src_dir())? {
+                if entry?.metadata()?.is_dir() {
+                    unpacked_count += 1;
+                }
+            }
+        }
+        let mut index_entries = 0usize;
+        if self.home.index_dir().exists() {
+            for entry in walkdir::WalkDir::new(self.home.index_dir())
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                if entry.file_type().is_file() {
+                    index_entries += 1;
+                }
+            }
+        }
+        Ok(CacheStats {
+            root: self.home.cache_dir().display().to_string(),
+            blob_count,
+            blob_bytes,
+            unpacked_count,
+            index_entries,
+        })
+    }
+
+    pub fn clean(&self) -> Result<(), StorageError> {
+        if self.home.cache_dir().exists() {
+            std::fs::remove_dir_all(self.home.cache_dir())?;
+        }
+        self.home.ensure_dirs()?;
+        Ok(())
+    }
+
+    /// Re-verify every `.vylpkg` blob in `cache/blobs` against its filename digest.
+    pub fn verify_all(&self) -> Result<CacheVerifyReport, StorageError> {
+        let mut verified = 0usize;
+        let mut corrupted = Vec::new();
+        if self.home.blobs_dir().exists() {
+            for entry in std::fs::read_dir(self.home.blobs_dir())? {
+                let entry = entry?;
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let bytes = std::fs::read(&path)?;
+                match verify_archive_checksum(&bytes, stem) {
+                    Ok(_) => verified += 1,
+                    Err(LoomError::ChecksumMismatch { .. }) => {
+                        corrupted.push(path.display().to_string());
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        Ok(CacheVerifyReport {
+            verified,
+            corrupted,
+        })
+    }
+}

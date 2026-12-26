@@ -1,0 +1,41 @@
+name: Security & Determinism
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  audit:
+    name: RustSec Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  invariants:
+    name: Safety & Determinism Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enforce forbid(unsafe_code) in core and resolver
+        run: |
+          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-core/src/lib.rs
+          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-resolver/src/lib.rs
+      - name: Enforce zero HashMap/HashSet in core, resolver, and storage
+        run: |
+          if grep -rnE '\b(HashMap|HashSet)\b' crates/loom-core/src crates/loom-resolver/src crates/loom-storage/src; then
+            echo "Non-deterministic HashMap/HashSet detected!"
+            exit 1
+          fi
+      - name: Enforce zero external CDN links in loom-web
+        run: |
+          if grep -rnE 'https?://' crates/loom-web/src; then
+            echo "External URL detected in offline loom-web!"
+            exit 1
+          fi

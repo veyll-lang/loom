@@ -1,0 +1,274 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "loom",
+    version,
+    about = "Loom — Weave verified modules. Lock every constraint.",
+    long_about = "Official package registry, constraint-aware dependency resolver, and temporal module manager for Veyll."
+)]
+pub struct Cli {
+    /// Working directory of the Veyll project (defaults to current directory)
+    #[arg(long, global = true, default_value = ".")]
+    pub manifest_dir: PathBuf,
+
+    /// Default registry URL
+    #[arg(long, global = true, env = "LOOM_REGISTRY")]
+    pub registry: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Scaffold a new Veyll package (veyl.toml + src/lib.vyl or src/main.vyl)
+    Init(InitArgs),
+    /// Add a dependency and resolve SemVer + temporal constraints
+    Add(AddArgs),
+    /// Remove a dependency from veyl.toml and prune veyl.lock
+    Remove(RemoveArgs),
+    /// Materialize locked dependencies from veyl.lock into .loom/deps
+    Install(InstallArgs),
+    /// Deterministically resolve veyl.toml -> veyl.lock
+    Lock(LockArgs),
+    /// Update dependencies within SemVer and constraint bounds
+    Update(UpdateArgs),
+    /// Verify that all required_constraints are satisfied and no cycles exist
+    Check(JsonArgs),
+    /// Recompute BLAKE3 checksums for root package and all locked dependencies
+    Verify(VerifyArgs),
+    /// Render the deterministic dependency DAG
+    Tree(TreeArgs),
+    /// Build a reproducible canonical .vylpkg archive
+    Pack(PackArgs),
+    /// Verify, pack, and publish a .vylpkg archive to a Loom registry
+    Publish(PublishArgs),
+    /// Mark or unmark a published version as yanked
+    Yank(YankArgs),
+    /// Search registry packages by name or exported temporal constraint
+    Search(SearchArgs),
+    /// Show detailed package metadata, versions, and exported constraints
+    Info(InfoArgs),
+    /// Audit veyl.lock against registry advisories, yanked versions, and checksums
+    Audit(AuditArgs),
+    /// Vendor all locked .vylpkg archives for air-gapped builds
+    Vendor(VendorArgs),
+    /// Inspect, clean, or verify the local ~/.loom cache
+    Cache(CacheArgs),
+    /// Store a registry authentication token in ~/.loom/credentials.toml
+    Login(LoginArgs),
+    /// Remove stored credentials for a registry
+    Logout(LogoutArgs),
+    /// Launch a self-hosted Loom registry + offline web portal
+    Serve(ServeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct JsonArgs {
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long, conflicts_with = "bin")]
+    pub lib: bool,
+    #[arg(long, conflicts_with = "lib")]
+    pub bin: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AddArgs {
+    /// Package spec: <name> or <name>@<version-req>
+    pub spec: String,
+    #[arg(long)]
+    pub path: Option<String>,
+    #[arg(long = "require-constraint")]
+    pub required_constraints: Vec<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    pub name: String,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    #[arg(long)]
+    pub locked: bool,
+    #[arg(long)]
+    pub frozen: bool,
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LockArgs {
+    #[arg(long)]
+    pub check: bool,
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    pub package: Option<String>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    #[arg(long)]
+    pub strict: bool,
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum TreeFormat {
+    Text,
+    Dot,
+    Mermaid,
+    Json,
+}
+
+#[derive(Debug, Args)]
+pub struct TreeArgs {
+    #[arg(long)]
+    pub duplicates: bool,
+    #[arg(long)]
+    pub constraints: bool,
+    #[arg(long, value_enum, default_value_t = TreeFormat::Text)]
+    pub format: TreeFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct PackArgs {
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PublishArgs {
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub skip_verify: bool,
+    /// Optional 32-byte Ed25519 hex secret key for provenance attestation
+    #[arg(long, env = "LOOM_SIGN_KEY")]
+    pub sign_key: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct YankArgs {
+    /// Package version: <pkg>@<ver>
+    pub target: String,
+    #[arg(long)]
+    pub undo: bool,
+    #[arg(long)]
+    pub reason: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SearchArgs {
+    pub query: String,
+    #[arg(long, default_value_t = 25)]
+    pub limit: usize,
+    #[arg(long)]
+    pub constraint: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InfoArgs {
+    /// Package name or <name>@<ver>
+    pub target: String,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AuditFormat {
+    Text,
+    Json,
+    Sarif,
+    Junit,
+}
+
+#[derive(Debug, Args)]
+pub struct AuditArgs {
+    #[arg(long, value_enum, default_value_t = AuditFormat::Text)]
+    pub format: AuditFormat,
+    #[arg(long)]
+    pub offline: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct VendorArgs {
+    #[arg(long, default_value = "vendor")]
+    pub out: PathBuf,
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCmd {
+    Stats(JsonArgs),
+    Clean(JsonArgs),
+    Verify(JsonArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CacheArgs {
+    #[command(subcommand)]
+    pub action: CacheCmd,
+}
+
+#[derive(Debug, Args)]
+pub struct LoginArgs {
+    #[arg(long)]
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct LogoutArgs {}
+
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    #[arg(long, default_value = "127.0.0.1:7420")]
+    pub bind: String,
+    #[arg(long, default_value = "./loom-data")]
+    pub data_dir: PathBuf,
+    #[arg(long)]
+    pub require_auth: bool,
+    #[arg(long, env = "LOOM_BOOTSTRAP_TOKEN")]
+    pub bootstrap_token: Option<String>,
+    #[arg(long)]
+    pub open: bool,
+}

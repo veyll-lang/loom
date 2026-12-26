@@ -1,0 +1,331 @@
+#![forbid(unsafe_code)]
+
+use crate::error::LoomError;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use walkdir::WalkDir;
+
+/// Parsed `veyl.toml` project manifest — 100% parity with `veylc::manifest::VeylManifest`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VeylManifest {
+    pub package: PackageMeta,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, DependencySpec>,
+    #[serde(default)]
+    pub constraints: BTreeMap<String, String>,
+}
+
+/// Package metadata section `[package]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackageMeta {
+    pub name: String,
+    pub version: String,
+    #[serde(default = "default_edition")]
+    pub edition: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+}
+
+fn default_edition() -> String {
+    "2026".to_string()
+}
+
+/// Dependency specification in `[dependencies]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum DependencySpec {
+    Version(String),
+    Detailed(DetailedDependency),
+}
+
+impl DependencySpec {
+    pub fn version_req(&self) -> &str {
+        match self {
+            DependencySpec::Version(v) => v.as_str(),
+            DependencySpec::Detailed(d) => d.version.as_str(),
+        }
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            DependencySpec::Version(_) => None,
+            DependencySpec::Detailed(d) => d.path.as_deref(),
+        }
+    }
+
+    pub fn required_constraints(&self) -> &[String] {
+        match self {
+            DependencySpec::Version(_) => &[],
+            DependencySpec::Detailed(d) => &d.required_constraints,
+        }
+    }
+
+    pub fn registry(&self) -> Option<&str> {
+        match self {
+            DependencySpec::Version(_) => None,
+            DependencySpec::Detailed(d) => d.registry.as_deref(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DetailedDependency {
+    #[serde(default = "default_version_req")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<String>,
+}
+
+fn default_version_req() -> String {
+    "0.1.0".to_string()
+}
+
+/// Deterministic `veyl.lock` lockfile format — 100% parity with `veylc::manifest::VeylLockfile`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VeylLockfile {
+    pub version: u32,
+    pub root_package: String,
+    pub root_checksum: String,
+    pub packages: BTreeMap<String, LockedPackage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockedPackage {
+    pub name: String,
+    pub version: String,
+    pub source: String,
+    pub checksum: String,
+    #[serde(default)]
+    pub exported_constraints: Vec<String>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+}
+
+/// Validate a Veyll/Loom package name.
+pub fn validate_package_name(name: &str) -> Result<(), LoomError> {
+    if name.is_empty() || name.len() > 64 {
+        return Err(LoomError::InvalidPackageName(name.to_string()));
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+        return Err(LoomError::InvalidPackageName(name.to_string()));
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+        return Err(LoomError::InvalidPackageName(name.to_string()));
+    }
+    Ok(())
+}
+
+/// Load and parse `veyl.toml` from `project_dir`.
+pub fn load_manifest(project_dir: &Path) -> Result<VeylManifest, LoomError> {
+    let manifest_path = project_dir.join("veyl.toml");
+    if !manifest_path.exists() {
+        return Err(LoomError::ManifestNotFound(
+            manifest_path.display().to_string(),
+        ));
+    }
+    let raw = std::fs::read_to_string(&manifest_path)?;
+    let manifest: VeylManifest = toml::from_str(&raw).map_err(|source| LoomError::TomlParse {
+        path: manifest_path.display().to_string(),
+        source,
+    })?;
+    validate_package_name(&manifest.package.name)?;
+    semver::Version::parse(&manifest.package.version).map_err(|source| {
+        LoomError::InvalidSemver {
+            version: manifest.package.version.clone(),
+            source,
+        }
+    })?;
+    Ok(manifest)
+}
+
+/// Write `veyl.toml` deterministically with LF line endings.
+pub fn write_manifest(project_dir: &Path, manifest: &VeylManifest) -> Result<(), LoomError> {
+    let manifest_path = project_dir.join("veyl.toml");
+    let body = toml::to_string_pretty(manifest)?.replace("\r\n", "\n");
+    std::fs::write(manifest_path, body)?;
+    Ok(())
+}
+
+/// Load and parse `veyl.lock` from `project_dir`.
+pub fn load_lockfile(project_dir: &Path) -> Result<VeylLockfile, LoomError> {
+    let lock_path = project_dir.join("veyl.lock");
+    if !lock_path.exists() {
+        return Err(LoomError::LockfileNotFound(lock_path.display().to_string()));
+    }
+    let raw = std::fs::read_to_string(&lock_path)?;
+    toml::from_str(&raw).map_err(|source| LoomError::TomlParse {
+        path: lock_path.display().to_string(),
+        source,
+    })
+}
+
+/// Write a `VeylLockfile` to `lock_path` in deterministic TOML format (LF endings).
+pub fn write_lockfile(lock_path: &Path, lock: &VeylLockfile) -> Result<(), LoomError> {
+    let header = "# This file is automatically @generated by loom lock.\n# Deterministic BLAKE3 lockfile — do not edit by hand.\n\n";
+    let body = toml::to_string_pretty(lock)?.replace("\r\n", "\n");
+    std::fs::write(lock_path, format!("{}{}", header, body))?;
+    Ok(())
+}
+
+/// Compute the deterministic package checksum matching `veylc::manifest::compute_package_checksum`.
+///
+/// Collects `veyl.toml`, `*.vyl`, `*.vylspec`, `*.vyltest`, sorted by `/` relative path,
+/// hashing `(rel.len() as u64).to_le_bytes() || rel || (bytes.len() as u64).to_le_bytes() || bytes`
+/// with BLAKE3 and returning `"0x<64-hex>"`.
+pub fn compute_package_checksum(dir: &Path) -> Result<String, LoomError> {
+    let mut files = BTreeSet::new();
+    for entry in WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|e| !is_ignored_dir(e))
+        .filter_map(|e| e.ok())
+    {
+        let p = entry.path();
+        if p.is_file() {
+            let is_vyl = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "vyl" | "vylspec" | "vyltest"));
+            let is_manifest = p.file_name().and_then(|n| n.to_str()) == Some("veyl.toml");
+            if is_vyl || is_manifest {
+                if let Ok(rel) = p.strip_prefix(dir) {
+                    files.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    for rel in files {
+        let full = dir.join(&rel);
+        let bytes = std::fs::read(&full)?;
+        hasher.update(&(rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    Ok(format!("0x{}", hex::encode(hasher.finalize().as_bytes())))
+}
+
+pub(crate) fn is_ignored_dir(entry: &walkdir::DirEntry) -> bool {
+    if !entry.file_type().is_dir() || entry.depth() == 0 {
+        return false;
+    }
+    matches!(
+        entry.file_name().to_str(),
+        Some(".git" | "target" | ".veyll-cache" | ".loom" | "vendor" | "loom-data")
+    )
+}
+
+/// Scan `.vyl` files under `dir` for `constraint <Ident>` / `invariant <Ident>` declarations.
+pub fn scan_vyl_constraints(dir: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for entry in WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|e| !is_ignored_dir(e))
+        .filter_map(|e| e.ok())
+    {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("vyl") {
+            if let Ok(src) = std::fs::read_to_string(p) {
+                extract_constraints_from_source(&src, &mut names);
+            }
+        }
+    }
+    names
+}
+
+/// Extract `constraint <Ident>` and `invariant <Ident>` names from Veyll source text,
+/// skipping line comments (`//`), block comments (`/* ... */`), and string literals (`"..."`).
+pub fn extract_constraints_from_source(src: &str, out: &mut BTreeSet<String>) {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut tokens: Vec<&str> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        // Line comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // String literal
+        if b == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Identifier
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if let Ok(tok) = std::str::from_utf8(&bytes[start..i]) {
+                tokens.push(tok);
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    for pair in tokens.windows(2) {
+        if matches!(pair[0], "constraint" | "invariant") {
+            let name = pair[1];
+            if name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            {
+                out.insert(name.to_string());
+            }
+        }
+    }
+}
+
+/// Collect all exported constraints for a package: union of `[constraints]` keys in `veyl.toml`
+/// and `constraint` / `invariant` declarations in `.vyl` sources.
+pub fn collect_exported_constraints(dir: &Path, manifest: &VeylManifest) -> BTreeSet<String> {
+    let mut exported = scan_vyl_constraints(dir);
+    for key in manifest.constraints.keys() {
+        exported.insert(key.clone());
+    }
+    exported
+}

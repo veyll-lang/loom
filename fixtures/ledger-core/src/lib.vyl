@@ -1,0 +1,9 @@
+state Balance(t) : Int = 1_000
+
+constraint NonNeg {
+  forall t: Balance(t) >= 0
+}
+
+branch credit(amount: Int) {
+  apply ~> Balance(t + 1) = Balance(t) + amount
+}

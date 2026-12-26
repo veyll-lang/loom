@@ -1,0 +1,5 @@
+state AuditCount(t) : Int = 0
+
+constraint AuditTrail {
+  forall t: AuditCount(t + 1) >= AuditCount(t)
+}
