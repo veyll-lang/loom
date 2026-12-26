@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
+### Fixed
+- **Advisory SemVer Validation & Constant-Time Comparison (`loom-storage`)**: Added `constant_time_eq` in `auth` and enforced `semver::VersionReq` + non-empty `id`/`package` validation in `ServerStorage::add_advisory` (returning `400` via `InvalidInput` on malformed advisory ranges).
+
 ## [0.5.0] - 2026-12-26
 
 ### Added

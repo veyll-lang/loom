@@ -892,7 +892,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     );
                     respond(req, json_ok(&saved));
                 }
-                Err(e) => respond(req, json_error(500, &e.to_string())),
+                Err(e) => respond(req, storage_err_response(e)),
             }
             return;
         }

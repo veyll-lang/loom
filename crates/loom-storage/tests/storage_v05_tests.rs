@@ -209,3 +209,42 @@ fn test_s3_blob_store_put_get_exists() {
 
     let _ = handle.join();
 }
+
+#[test]
+fn test_constant_time_eq_and_advisory_semver_validation() {
+    use loom_core::{Advisory, AdvisorySeverity};
+    use loom_storage::constant_time_eq;
+
+    assert!(constant_time_eq(b"blake3:abc", b"blake3:abc"));
+    assert!(!constant_time_eq(b"blake3:abc", b"blake3:abd"));
+    assert!(!constant_time_eq(b"short", b"longer"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = ServerStorage::open(tmp.path()).unwrap();
+
+    let bad_adv = Advisory {
+        id: "LOOM-2026-0001".to_string(),
+        package: "ledger-core".to_string(),
+        affected_versions: "not-a-semver-req!!!".to_string(),
+        severity: AdvisorySeverity::High,
+        title: "Bad semver".to_string(),
+        description: "Invalid version req".to_string(),
+        url: None,
+        patched_versions: None,
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+    };
+    assert!(storage.add_advisory(bad_adv).is_err());
+
+    let good_adv = Advisory {
+        id: "LOOM-2026-0002".to_string(),
+        package: "ledger-core".to_string(),
+        affected_versions: ">=1.0.0, <1.2.0".to_string(),
+        severity: AdvisorySeverity::Medium,
+        title: "Valid advisory".to_string(),
+        description: "Valid semver req".to_string(),
+        url: None,
+        patched_versions: Some(">=1.2.0".to_string()),
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+    };
+    assert!(storage.add_advisory(good_adv).is_ok());
+}

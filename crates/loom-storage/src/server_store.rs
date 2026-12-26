@@ -949,6 +949,17 @@ impl ServerStorage {
     }
 
     pub fn add_advisory(&self, adv: Advisory) -> Result<Advisory, StorageError> {
+        if adv.id.trim().is_empty() || adv.package.trim().is_empty() {
+            return Err(StorageError::InvalidInput(
+                "advisory id and package must be non-empty".to_string(),
+            ));
+        }
+        semver::VersionReq::parse(&adv.affected_versions).map_err(|e| {
+            StorageError::InvalidInput(format!(
+                "invalid advisory affected_versions '{}': {}",
+                adv.affected_versions, e
+            ))
+        })?;
         let conn = self.conn.lock().unwrap();
         let json = serde_json::to_string(&adv)?;
         conn.execute(
