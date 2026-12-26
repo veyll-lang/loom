@@ -1,0 +1,6 @@
+[package]
+name = "vault-core"
+version = "1.0.0"
+edition = "2026"
+description = "Core vault invariants for workspace-demo fixture."
+license = "MIT OR Apache-2.0"

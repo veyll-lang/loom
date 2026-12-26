@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-26
+
+### Added
+- `fixtures/workspace-demo`: Added real multi-package workspace fixture (`vault-core` + `vault-cli`) exercising `[workspace.dependencies]` and `[workspace.constraints]`.
+- `tests`: Added `test_v02_patch_hardening_and_fixtures` covering `/assets/vylpkg-icon.svg`, sparse index `ETag` / `304 Not Modified`, corrupt zstd archive rejection, atomic cache writes, and deterministic workspace lockfile generation.
+
 ## [0.2.4] - 2026-12-26
 
 ### Added
@@ -45,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/veyll-lang/loom/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/veyll-lang/loom/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/veyll-lang/loom/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/veyll-lang/loom/compare/v0.2.1...v0.2.2

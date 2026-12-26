@@ -1,0 +1,5 @@
+state VaultBalance(t) : Int = 500
+
+constraint NonNeg {
+  forall t: VaultBalance(t) >= 0
+}

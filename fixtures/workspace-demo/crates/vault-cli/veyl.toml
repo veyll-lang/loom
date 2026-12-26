@@ -1,0 +1,9 @@
+[package]
+name = "vault-cli"
+version = "1.0.0"
+edition = "2026"
+description = "CLI crate for workspace-demo fixture."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+vault-core = { workspace = true }

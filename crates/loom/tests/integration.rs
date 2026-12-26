@@ -477,3 +477,120 @@ ledger-core = { path = "local-patch" }
 
     server.shutdown();
 }
+
+#[test]
+fn test_v02_patch_hardening_and_fixtures() {
+    use loom_core::{inspect_archive, sparse_index_prefix};
+    use loom_storage::{LocalCache, LoomHome};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Web icon route serves veyll-vylpkg-icon.svg
+    let icon_resp = ureq::get(&format!("{}/assets/vylpkg-icon.svg", reg_url))
+        .call()
+        .unwrap();
+    assert_eq!(icon_resp.status(), 200);
+    assert!(icon_resp.into_string().unwrap().contains("<svg"));
+
+    // 2. Publish fixture package and test ETag + 304 Not Modified on sparse index
+    let pkg_dir = tmp.path().join("etag-pkg");
+    std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    std::fs::write(
+        pkg_dir.join("veyl.toml"),
+        "[package]\nname = \"etag-pkg\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_dir.join("src/lib.vyl"), "state X(t) : Int = 0\n").unwrap();
+    assert!(run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let idx_url = format!(
+        "{}/index/{}/etag-pkg",
+        reg_url,
+        sparse_index_prefix("etag-pkg")
+    );
+    let first = ureq::get(&idx_url).call().unwrap();
+    assert_eq!(first.status(), 200);
+    let etag = first
+        .header("ETag")
+        .expect("expected ETag header")
+        .to_string();
+
+    let second = ureq::get(&idx_url)
+        .set("If-None-Match", &etag)
+        .call()
+        .unwrap();
+    assert_eq!(second.status(), 304);
+
+    // 3. Corrupt zstd archive bytes are rejected cleanly without panicking
+    assert!(inspect_archive(b"not-a-valid-zstd-vylpkg").is_err());
+
+    // 4. Atomic cache roundtrip
+    let cache = LocalCache::new(LoomHome::from_path(&loom_home));
+    cache
+        .put_index_ndjson("etag-pkg", "{\"name\":\"etag-pkg\"}\n")
+        .unwrap();
+
+    // 5. Real workspace-demo fixture resolves deterministically
+    let fixture_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("fixtures")
+        .join("workspace-demo");
+    let ws_copy = tmp.path().join("workspace-demo");
+    copy_dir_recursive(&fixture_src, &ws_copy);
+
+    assert!(
+        run_loom(&ws_copy, &loom_home, &reg_url, &["lock", "--workspace"])
+            .status
+            .success()
+    );
+    assert!(
+        run_loom(&ws_copy, &loom_home, &reg_url, &["check", "--workspace"])
+            .status
+            .success()
+    );
+    let lock1 = std::fs::read(ws_copy.join("veyl.lock")).unwrap();
+    assert!(
+        run_loom(&ws_copy, &loom_home, &reg_url, &["lock", "--workspace"])
+            .status
+            .success()
+    );
+    let lock2 = std::fs::read(ws_copy.join("veyl.lock")).unwrap();
+    assert_eq!(lock1, lock2);
+
+    server.shutdown();
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_recursive(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}

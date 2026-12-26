@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+vault-core = { version = "^1.0.0", path = "crates/vault-core", required_constraints = ["NonNeg"] }
+
+[workspace.constraints]
+WorkspaceSafe = "forall t: t >= 0"
