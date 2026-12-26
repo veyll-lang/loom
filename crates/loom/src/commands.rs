@@ -1272,12 +1272,13 @@ fn cmd_cache(cache: LocalCache, args: CacheArgs) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else {
                 println!(
-                    "● Cache ({}): {} blobs ({} bytes), {} unpacked, {} index files",
+                    "● Cache ({}): {} blobs ({} bytes), {} unpacked, {} index files, {} proof receipts",
                     stats.root,
                     stats.blob_count,
                     stats.blob_bytes,
                     stats.unpacked_count,
-                    stats.index_entries
+                    stats.index_entries,
+                    stats.proof_count
                 );
             }
         }

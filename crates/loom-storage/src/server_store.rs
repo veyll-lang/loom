@@ -356,6 +356,7 @@ impl ServerStorage {
                 yanked: latest.yanked,
                 downloads: rec.downloads,
                 checksum: latest.cksum.clone(),
+                proof_verified: latest.proof_receipt_hash.is_some(),
             });
         }
 

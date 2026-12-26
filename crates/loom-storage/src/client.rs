@@ -17,6 +17,8 @@ pub struct PackageSummary {
     pub yanked: bool,
     pub downloads: u64,
     pub checksum: String,
+    #[serde(default)]
+    pub proof_verified: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

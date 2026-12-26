@@ -17,6 +17,7 @@ pub struct CacheStats {
     pub blob_bytes: u64,
     pub unpacked_count: usize,
     pub index_entries: usize,
+    pub proof_count: usize,
 }
 
 /// Verification report for all blobs in `~/.loom/cache/blobs`.
@@ -187,12 +188,24 @@ impl LocalCache {
                 }
             }
         }
+        let mut proof_count = 0usize;
+        if self.home.proofs_dir().exists() {
+            for entry in std::fs::read_dir(self.home.proofs_dir())? {
+                let entry = entry?;
+                if entry.metadata()?.is_file()
+                    && entry.path().extension().and_then(|e| e.to_str()) == Some("json")
+                {
+                    proof_count += 1;
+                }
+            }
+        }
         Ok(CacheStats {
             root: self.home.cache_dir().display().to_string(),
             blob_count,
             blob_bytes,
             unpacked_count,
             index_entries,
+            proof_count,
         })
     }
 
