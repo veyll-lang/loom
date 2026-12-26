@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-26
+
+### Added
+- **Conditional `ETag` Downloads & HTTP Security Headers (`loom-server`)**: Added BLAKE3 `ETag` / `If-None-Match` (`304 Not Modified`) support on `GET /api/v1/packages/{name}/{version}/download` and attached `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer` headers to all server responses.
+
 ## [0.5.1] - 2026-12-26
 
 ### Fixed

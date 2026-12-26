@@ -366,6 +366,10 @@ struct ExchangeOidcBody {
 }
 
 fn with_rate_headers<R: Read>(mut resp: Response<R>, limit: u32, remaining: u32) -> Response<R> {
+    let cto = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
+    let xfo = Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap();
+    let ref_pol = Header::from_bytes(&b"Referrer-Policy"[..], &b"no-referrer"[..]).unwrap();
+    resp = resp.with_header(cto).with_header(xfo).with_header(ref_pol);
     if limit > 0 {
         let lim_hdr =
             Header::from_bytes(&b"X-RateLimit-Limit"[..], limit.to_string().as_bytes()).unwrap();
@@ -1020,16 +1024,38 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             [version, "download"] if method == Method::Get => {
                 match storage.get_archive_bytes(name, version) {
                     Ok(bytes) => {
-                        let header = Header::from_bytes(
-                            &b"Content-Type"[..],
-                            &b"application/octet-stream"[..],
-                        )
-                        .unwrap();
-                        let _ = req.respond(with_rate_headers(
-                            Response::from_data(bytes).with_header(header),
-                            limit,
-                            remaining,
-                        ));
+                        let etag = format!(
+                            "\"blake3:{}\"",
+                            hex::encode(blake3::hash(&bytes).as_bytes())
+                        );
+                        let if_none_match = req
+                            .headers()
+                            .iter()
+                            .find(|h| h.field.equiv("If-None-Match"))
+                            .map(|h| h.value.as_str().trim().to_string());
+                        let etag_hdr = Header::from_bytes(&b"ETag"[..], etag.as_bytes()).unwrap();
+                        if if_none_match.as_deref() == Some(etag.as_str())
+                            || if_none_match.as_deref() == Some("*")
+                        {
+                            let _ = req.respond(with_rate_headers(
+                                Response::empty(StatusCode(304)).with_header(etag_hdr),
+                                limit,
+                                remaining,
+                            ));
+                        } else {
+                            let header = Header::from_bytes(
+                                &b"Content-Type"[..],
+                                &b"application/octet-stream"[..],
+                            )
+                            .unwrap();
+                            let _ = req.respond(with_rate_headers(
+                                Response::from_data(bytes)
+                                    .with_header(header)
+                                    .with_header(etag_hdr),
+                                limit,
+                                remaining,
+                            ));
+                        }
                     }
                     Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
                     Err(e) => respond(req, json_error(500, &e.to_string())),
