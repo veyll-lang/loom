@@ -439,3 +439,133 @@ fn test_validate_scope_or_package() {
     assert!(validate_scope_or_package("@/pkg").is_err());
     assert!(validate_scope_or_package("Invalid_Name").is_err());
 }
+
+#[test]
+fn test_tlog_merkle_inclusion_and_consistency_proofs() {
+    use loom_core::{
+        build_consistency_proof, build_inclusion_proof, compute_leaf_hash,
+        verify_consistency_proof, verify_inclusion_proof, TlogEventKind,
+    };
+
+    let leaves: Vec<String> = (0..7u64)
+        .map(|i| {
+            compute_leaf_hash(
+                i,
+                "2026-12-26T00:00:00Z",
+                TlogEventKind::Publish,
+                &format!("pkg-{}@1.0.0", i),
+                &format!("blake3:{:064x}", i),
+                None,
+            )
+        })
+        .collect();
+
+    for idx in 0..leaves.len() as u64 {
+        let proof = build_inclusion_proof(&leaves, idx).unwrap();
+        verify_inclusion_proof(&proof).unwrap();
+    }
+
+    let mut bad_proof = build_inclusion_proof(&leaves, 3).unwrap();
+    bad_proof.leaf_hash = leaves[0].clone();
+    assert!(verify_inclusion_proof(&bad_proof).is_err());
+
+    for first in 1..=leaves.len() as u64 {
+        let cp = build_consistency_proof(&leaves, first).unwrap();
+        verify_consistency_proof(&cp).unwrap();
+    }
+}
+
+#[test]
+fn test_multisig_key_revocation_signed_advisory_and_sboms() {
+    use loom_core::{
+        generate_cyclonedx_1_5, generate_spdx_2_3, sign_advisory, sign_attestation,
+        verify_advisory_signature, verify_multisig_attestation, Advisory, AdvisorySeverity,
+        LockedPackage, MaintainerKeyRecord, MultiSigAttestation, SigningKeyPair, VeylLockfile,
+    };
+    use std::collections::BTreeMap;
+
+    let k1 = SigningKeyPair::generate();
+    let k2 = SigningKeyPair::generate();
+    let cksum = format!("blake3:{}", "b".repeat(64));
+
+    let att1 = sign_attestation(&k1, "ledger-core", "1.0.0", &cksum, true);
+    let att2 = sign_attestation(&k2, "ledger-core", "1.0.0", &cksum, true);
+    let ms = MultiSigAttestation {
+        package: "ledger-core".to_string(),
+        version: "1.0.0".to_string(),
+        archive_checksum: cksum.clone(),
+        threshold: 2,
+        signatures: vec![att1, att2],
+        oidc_subject: None,
+        oidc_issuer: None,
+    };
+
+    // Historical signature before revocation timestamp succeeds
+    let keys_hist = vec![MaintainerKeyRecord {
+        key_id: "k1".to_string(),
+        owner: "alice".to_string(),
+        pubkey_hex: k1.public_key_hex(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        revoked_at: Some("2099-01-01T00:00:00Z".to_string()),
+        replaced_by: None,
+    }];
+    verify_multisig_attestation(&ms, &keys_hist).unwrap();
+
+    // Signature at/after revocation timestamp is rejected
+    let keys_revoked = vec![MaintainerKeyRecord {
+        key_id: "k1".to_string(),
+        owner: "alice".to_string(),
+        pubkey_hex: k1.public_key_hex(),
+        created_at: "2020-01-01T00:00:00Z".to_string(),
+        revoked_at: Some("2020-01-02T00:00:00Z".to_string()),
+        replaced_by: None,
+    }];
+    assert!(verify_multisig_attestation(&ms, &keys_revoked).is_err());
+
+    // Signed advisory verification + tamper rejection
+    let mut adv = Advisory {
+        id: "LOOM-2026-0099".to_string(),
+        package: "ledger-core".to_string(),
+        affected_versions: "<1.0.0".to_string(),
+        severity: AdvisorySeverity::Critical,
+        title: "Signed test".to_string(),
+        description: "Desc".to_string(),
+        url: None,
+        patched_versions: Some(">=1.0.0".to_string()),
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+        signer_pubkey: None,
+        signature_hex: None,
+    };
+    sign_advisory(&k1, &mut adv);
+    verify_advisory_signature(&adv).unwrap();
+    adv.title = "Tampered".to_string();
+    assert!(verify_advisory_signature(&adv).is_err());
+
+    // CycloneDX 1.5 and SPDX 2.3 SBOM generation
+    let mut packages = BTreeMap::new();
+    packages.insert(
+        "ledger-core".to_string(),
+        LockedPackage {
+            name: "ledger-core".to_string(),
+            version: "1.0.0".to_string(),
+            source: "registry+https://loom.veyll.org".to_string(),
+            checksum: cksum,
+            exported_constraints: vec!["NonNeg".to_string()],
+            dependencies: vec![],
+        },
+    );
+    let lock = VeylLockfile {
+        version: 1,
+        root_package: "app@0.1.0".to_string(),
+        root_checksum: "0x1234".to_string(),
+        packages,
+    };
+    let cdx = generate_cyclonedx_1_5(None, &lock);
+    assert_eq!(cdx["bomFormat"], "CycloneDX");
+    assert_eq!(cdx["specVersion"], "1.5");
+    assert_eq!(cdx["components"][0]["purl"], "pkg:loom/ledger-core@1.0.0");
+
+    let spdx = generate_spdx_2_3(None, &lock);
+    assert_eq!(spdx["spdxVersion"], "SPDX-2.3");
+    assert_eq!(spdx["packages"][1]["name"], "ledger-core");
+}

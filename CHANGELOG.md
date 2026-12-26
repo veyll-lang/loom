@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
+### Added
+- **Merkle Transparency Log (`loom-tlog`) (`loom-core`, `loom-storage`, `loom-server`, `loom`)**: Added append-only domain-separated BLAKE3 Merkle tree (`TlogEntry`, `TlogCheckpoint`, `InclusionProof`, `ConsistencyProof`) recording publish, yank, unyank, advisory, key rotation, and key revocation events, exposed at `/api/v1/tlog/*` with `loom verify --tlog` and `loom tlog checkpoint|verify-inclusion|verify-consistency`.
+- **Multi-Sig Attestations & Key Lifecycle (`loom-core`, `loom-storage`, `loom-server`, `loom`)**: Added `M-of-N` maintainer threshold attestations (`MultiSigAttestation`, `verify_multisig_attestation`), `MaintainerKeyRecord` rotation/revocation preserving historical `.vylpkg` verification, `PUT /api/v1/policies/multisig/{target}`, and `loom key register|rotate|revoke|list`.
+- **Tamper-Evident Signed Advisories & Offline Advisory Cache (`loom-core`, `loom-storage`)**: Added Ed25519 `sign_advisory` / `verify_advisory_signature`, server-side signature verification on `add_advisory`, and `~/.loom/cache/advisories.json` offline advisory caching.
+- **Native SBOMs & Policy Auditing (`loom-core`, `loom`)**: Added `loom sbom --format cyclonedx|spdx` (CycloneDX 1.5 & SPDX 2.3 with temporal constraint metadata) and `loom audit --deny-yanked --deny-unverified --fail-on <severity>`.
+- **Hardening (`loom-storage`, `loom-server`)**: Enforced `constant_time_eq` in `ServerStorage::authenticate_token`, maintainer key revocation checks on publish, Migration `v4` (`tlog_entries`, `maintainer_keys`, `multisig_policies`), and Prometheus `loom_tlog_tree_size` gauge.
+
 ## [0.5.5] - 2026-12-26
 
 ### Tests

@@ -1,16 +1,19 @@
 #![forbid(unsafe_code)]
 
 use crate::auth::{
-    glob_match, scope_allows, verify_eddsa_jwt, AuditLogEntry, CreatedToken, OidcExchangeResponse,
-    OidcJwk, OidcTrustPolicy, TokenInfo,
+    constant_time_eq, glob_match, scope_allows, verify_eddsa_jwt, AuditLogEntry, CreatedToken,
+    OidcExchangeResponse, OidcJwk, OidcTrustPolicy, TokenInfo,
 };
 use crate::blob_store::{BlobStore, BlobStoreConfig};
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
 use crate::error::StorageError;
 use crate::migrations::{migrate_up, open_sqlite_wal};
 use loom_core::{
-    inspect_archive_with_limit, split_package_scope, utc_now_plus_secs_rfc3339, utc_now_rfc3339,
-    utc_now_unix_secs, verify_attestation, Advisory, IndexDep, IndexEntry, PackageAttestation,
+    build_consistency_proof, build_inclusion_proof, compute_leaf_hash, inspect_archive_with_limit,
+    merkle_root, split_package_scope, utc_now_plus_secs_rfc3339, utc_now_rfc3339,
+    utc_now_unix_secs, verify_advisory_signature, verify_attestation, verify_multisig_attestation,
+    Advisory, ConsistencyProof, InclusionProof, IndexDep, IndexEntry, MaintainerKeyRecord,
+    MultiSigAttestation, PackageAttestation, TlogCheckpoint, TlogEntry, TlogEventKind,
     MAX_UNPACKED_ARCHIVE_BYTES,
 };
 use rand_core::{OsRng, RngCore};
@@ -268,28 +271,35 @@ impl ServerStorage {
     pub fn authenticate_token(&self, raw_token: &str) -> Result<TokenInfo, StorageError> {
         let hash = hex::encode(blake3::hash(raw_token.as_bytes()).as_bytes());
         let conn = self.conn.lock().unwrap();
-        let found = conn
-            .query_row(
-                "SELECT id, name, scopes_json, subject, expires_at, revoked_at, created_at
-                 FROM tokens WHERE token_hash = ?1",
-                params![hash],
-                |row| {
-                    let scopes_json: String = row.get(2)?;
-                    let scopes: Vec<String> =
-                        serde_json::from_str(&scopes_json).unwrap_or_default();
-                    Ok(TokenInfo {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        scopes,
-                        subject: row.get(3)?,
-                        expires_at: row.get(4)?,
-                        revoked_at: row.get(5)?,
-                        created_at: row.get(6)?,
-                    })
+        let mut stmt = conn.prepare(
+            "SELECT id, name, token_hash, scopes_json, subject, expires_at, revoked_at, created_at
+             FROM tokens",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let row_hash: String = row.get(2)?;
+            let scopes_json: String = row.get(3)?;
+            let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
+            Ok((
+                row_hash,
+                TokenInfo {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    scopes,
+                    subject: row.get(4)?,
+                    expires_at: row.get(5)?,
+                    revoked_at: row.get(6)?,
+                    created_at: row.get(7)?,
                 },
-            )
-            .optional()?;
-        let Some(info) = found else {
+            ))
+        })?;
+        let mut matched: Option<TokenInfo> = None;
+        for r in rows {
+            let (row_hash, info) = r?;
+            if constant_time_eq(row_hash.as_bytes(), hash.as_bytes()) {
+                matched = Some(info);
+            }
+        }
+        let Some(info) = matched else {
             return Err(StorageError::Unauthorized(
                 "invalid bearer token".to_string(),
             ));
@@ -649,10 +659,21 @@ impl ServerStorage {
         archive_bytes: &[u8],
         attestation: Option<PackageAttestation>,
     ) -> Result<IndexEntry, StorageError> {
+        self.publish_with_multisig(archive_bytes, attestation, None)
+    }
+
+    /// Publish a `.vylpkg` archive with optional `M-of-N` multi-signature attestation.
+    pub fn publish_with_multisig(
+        &self,
+        archive_bytes: &[u8],
+        attestation: Option<PackageAttestation>,
+        multisig: Option<MultiSigAttestation>,
+    ) -> Result<IndexEntry, StorageError> {
         let inspection = inspect_archive_with_limit(archive_bytes, self.max_unpacked_bytes)?;
         let name = inspection.manifest.package.name.clone();
         let vers = inspection.manifest.package.version.clone();
 
+        let keys = self.list_maintainer_keys()?;
         if let Some(att) = &attestation {
             verify_attestation(att)?;
             if att.package != name
@@ -663,6 +684,38 @@ impl ServerStorage {
                     "attestation metadata does not match archive".to_string(),
                 )));
             }
+            if let Some(rec) = keys.iter().find(|k| k.pubkey_hex == att.signer_pubkey) {
+                if let Some(revoked_at) = &rec.revoked_at {
+                    if att.timestamp_utc.as_str() >= revoked_at.as_str() {
+                        return Err(StorageError::Core(loom_core::LoomError::AttestationFailed(
+                            format!("signer key '{}' was revoked at {}", rec.key_id, revoked_at),
+                        )));
+                    }
+                }
+            }
+        }
+        let threshold = self.get_multisig_threshold(&name)?;
+        if let Some(ms) = &multisig {
+            if ms.package != name
+                || ms.version != vers
+                || ms.archive_checksum != inspection.checksum
+            {
+                return Err(StorageError::Core(loom_core::LoomError::AttestationFailed(
+                    "multisig metadata does not match archive".to_string(),
+                )));
+            }
+            verify_multisig_attestation(ms, &keys)?;
+            if ms.threshold < threshold {
+                return Err(StorageError::Forbidden(format!(
+                    "package '{}' requires {}-of-N multisig threshold",
+                    name, threshold
+                )));
+            }
+        } else if threshold > 1 {
+            return Err(StorageError::Forbidden(format!(
+                "package '{}' requires {}-of-N multisig attestation",
+                name, threshold
+            )));
         }
         if let Some(bundle) = &inspection.proof_bundle {
             bundle.verify_integrity()?;
@@ -696,7 +749,8 @@ impl ServerStorage {
         }
 
         let now = utc_now_rfc3339();
-        let entry = IndexEntry {
+        let signer_pk = attestation.as_ref().map(|a| a.signer_pubkey.clone());
+        let mut entry = IndexEntry {
             name: name.clone(),
             vers: vers.clone(),
             deps,
@@ -709,8 +763,9 @@ impl ServerStorage {
             yanked_reason: None,
             published_at: now.clone(),
             attestation,
+            tlog_index: None,
+            multisig,
         };
-        let entry_json = serde_json::to_string(&entry)?;
         let keywords_json = serde_json::to_string(&inspection.manifest.package.keywords)?;
 
         {
@@ -730,6 +785,16 @@ impl ServerStorage {
             }
 
             self.blobs.put(&inspection.checksum, archive_bytes)?;
+
+            let tlog_entry = append_tlog_unlocked(
+                &conn,
+                TlogEventKind::Publish,
+                &format!("{}@{}", name, vers),
+                &inspection.checksum,
+                signer_pk.as_deref(),
+            )?;
+            entry.tlog_index = Some(tlog_entry.index);
+            let entry_json = serde_json::to_string(&entry)?;
 
             let next_seq: i64 = conn.query_row(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM versions WHERE package_name = ?1",
@@ -790,6 +855,18 @@ impl ServerStorage {
         conn.execute(
             "UPDATE versions SET yanked = ?1, index_json = ?2 WHERE package_name = ?3 AND version = ?4",
             params![i64::from(yanked), updated_json, name, version],
+        )?;
+        let kind = if yanked {
+            TlogEventKind::Yank
+        } else {
+            TlogEventKind::Unyank
+        };
+        let _ = append_tlog_unlocked(
+            &conn,
+            kind,
+            &format!("{}@{}", name, version),
+            &entry.cksum,
+            None,
         )?;
         Ok(entry)
     }
@@ -960,15 +1037,257 @@ impl ServerStorage {
                 adv.affected_versions, e
             ))
         })?;
+        if adv.signer_pubkey.is_some() || adv.signature_hex.is_some() {
+            verify_advisory_signature(&adv)?;
+        }
         let conn = self.conn.lock().unwrap();
         let json = serde_json::to_string(&adv)?;
+        let payload_hash = format!(
+            "blake3:{}",
+            hex::encode(blake3::hash(json.as_bytes()).as_bytes())
+        );
         conn.execute(
             "INSERT INTO advisories (id, package, advisory_json, published_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET package = excluded.package, advisory_json = excluded.advisory_json, published_at = excluded.published_at",
             params![adv.id, adv.package, json, adv.published_at],
         )?;
+        let _ = append_tlog_unlocked(
+            &conn,
+            TlogEventKind::Advisory,
+            &format!("{}:{}", adv.id, adv.package),
+            &payload_hash,
+            adv.signer_pubkey.as_deref(),
+        )?;
         Ok(adv)
+    }
+
+    pub fn tlog_checkpoint(&self) -> Result<TlogCheckpoint, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let leaves = read_tlog_leaf_hashes_unlocked(&conn)?;
+        let root_hash = merkle_root(&leaves)?;
+        Ok(TlogCheckpoint {
+            tree_size: leaves.len() as u64,
+            root_hash,
+            timestamp_utc: utc_now_rfc3339(),
+        })
+    }
+
+    pub fn tlog_list(&self, limit: usize) -> Result<Vec<TlogEntry>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT entry_json FROM tlog_entries ORDER BY idx DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(serde_json::from_str::<TlogEntry>(&r?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn tlog_inclusion_proof(&self, index: u64) -> Result<InclusionProof, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let leaves = read_tlog_leaf_hashes_unlocked(&conn)?;
+        Ok(build_inclusion_proof(&leaves, index)?)
+    }
+
+    pub fn tlog_consistency_proof(
+        &self,
+        first_size: u64,
+        second_size: u64,
+    ) -> Result<ConsistencyProof, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let leaves = read_tlog_leaf_hashes_unlocked(&conn)?;
+        if second_size as usize > leaves.len() {
+            return Err(StorageError::InvalidInput(format!(
+                "requested second_size {} exceeds tree_size {}",
+                second_size,
+                leaves.len()
+            )));
+        }
+        Ok(build_consistency_proof(
+            &leaves[..second_size as usize],
+            first_size,
+        )?)
+    }
+
+    pub fn register_maintainer_key(
+        &self,
+        key_id: &str,
+        owner: &str,
+        pubkey_hex: &str,
+    ) -> Result<MaintainerKeyRecord, StorageError> {
+        let raw = hex::decode(pubkey_hex.trim())
+            .map_err(|e| StorageError::InvalidInput(format!("invalid pubkey hex: {}", e)))?;
+        if raw.len() != 32 {
+            return Err(StorageError::InvalidInput(
+                "Ed25519 pubkey_hex must be 32 bytes (64 hex chars)".to_string(),
+            ));
+        }
+        let created_at = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO maintainer_keys (key_id, owner, pubkey_hex, created_at, revoked_at, replaced_by)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL)",
+            params![key_id, owner, pubkey_hex, created_at],
+        )?;
+        Ok(MaintainerKeyRecord {
+            key_id: key_id.to_string(),
+            owner: owner.to_string(),
+            pubkey_hex: pubkey_hex.to_string(),
+            created_at,
+            revoked_at: None,
+            replaced_by: None,
+        })
+    }
+
+    pub fn rotate_maintainer_key(
+        &self,
+        old_key_id: &str,
+        new_key_id: &str,
+        new_pubkey_hex: &str,
+    ) -> Result<MaintainerKeyRecord, StorageError> {
+        let raw = hex::decode(new_pubkey_hex.trim())
+            .map_err(|e| StorageError::InvalidInput(format!("invalid pubkey hex: {}", e)))?;
+        if raw.len() != 32 {
+            return Err(StorageError::InvalidInput(
+                "Ed25519 pubkey_hex must be 32 bytes (64 hex chars)".to_string(),
+            ));
+        }
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT owner FROM maintainer_keys WHERE key_id = ?1",
+                params![old_key_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(owner) = owner else {
+            return Err(StorageError::NotFound(format!("key '{}'", old_key_id)));
+        };
+        conn.execute(
+            "UPDATE maintainer_keys SET revoked_at = COALESCE(revoked_at, ?1), replaced_by = ?2 WHERE key_id = ?3",
+            params![now, new_key_id, old_key_id],
+        )?;
+        conn.execute(
+            "INSERT INTO maintainer_keys (key_id, owner, pubkey_hex, created_at, revoked_at, replaced_by)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL)",
+            params![new_key_id, owner, new_pubkey_hex, now],
+        )?;
+        let payload_hash = format!(
+            "blake3:{}",
+            hex::encode(blake3::hash(new_pubkey_hex.as_bytes()).as_bytes())
+        );
+        let _ = append_tlog_unlocked(
+            &conn,
+            TlogEventKind::KeyRotate,
+            &format!("{}->{}", old_key_id, new_key_id),
+            &payload_hash,
+            Some(new_pubkey_hex),
+        )?;
+        Ok(MaintainerKeyRecord {
+            key_id: new_key_id.to_string(),
+            owner,
+            pubkey_hex: new_pubkey_hex.to_string(),
+            created_at: now,
+            revoked_at: None,
+            replaced_by: None,
+        })
+    }
+
+    pub fn revoke_maintainer_key(&self, key_id: &str) -> Result<MaintainerKeyRecord, StorageError> {
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE maintainer_keys SET revoked_at = COALESCE(revoked_at, ?1) WHERE key_id = ?2",
+            params![now, key_id],
+        )?;
+        if updated == 0 {
+            return Err(StorageError::NotFound(format!("key '{}'", key_id)));
+        }
+        let rec = conn.query_row(
+            "SELECT key_id, owner, pubkey_hex, created_at, revoked_at, replaced_by
+             FROM maintainer_keys WHERE key_id = ?1",
+            params![key_id],
+            |r| {
+                Ok(MaintainerKeyRecord {
+                    key_id: r.get(0)?,
+                    owner: r.get(1)?,
+                    pubkey_hex: r.get(2)?,
+                    created_at: r.get(3)?,
+                    revoked_at: r.get(4)?,
+                    replaced_by: r.get(5)?,
+                })
+            },
+        )?;
+        let payload_hash = format!(
+            "blake3:{}",
+            hex::encode(blake3::hash(rec.pubkey_hex.as_bytes()).as_bytes())
+        );
+        let _ = append_tlog_unlocked(
+            &conn,
+            TlogEventKind::KeyRevoke,
+            key_id,
+            &payload_hash,
+            Some(&rec.pubkey_hex),
+        )?;
+        Ok(rec)
+    }
+
+    pub fn list_maintainer_keys(&self) -> Result<Vec<MaintainerKeyRecord>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT key_id, owner, pubkey_hex, created_at, revoked_at, replaced_by
+             FROM maintainer_keys ORDER BY created_at ASC, key_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(MaintainerKeyRecord {
+                key_id: r.get(0)?,
+                owner: r.get(1)?,
+                pubkey_hex: r.get(2)?,
+                created_at: r.get(3)?,
+                revoked_at: r.get(4)?,
+                replaced_by: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_multisig_threshold(
+        &self,
+        target: &str,
+        threshold: usize,
+    ) -> Result<(), StorageError> {
+        if threshold == 0 {
+            return Err(StorageError::InvalidInput(
+                "multisig threshold must be >= 1".to_string(),
+            ));
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO multisig_policies (target, threshold, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(target) DO UPDATE SET threshold = excluded.threshold, updated_at = excluded.updated_at",
+            params![target, threshold as i64, utc_now_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_multisig_threshold(&self, target: &str) -> Result<usize, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let t: Option<i64> = conn
+            .query_row(
+                "SELECT threshold FROM multisig_policies WHERE target = ?1",
+                params![target],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(t.unwrap_or(1).max(1) as usize)
     }
 
     pub fn health_stats(&self) -> Result<HealthStats, StorageError> {
@@ -986,6 +1305,65 @@ impl ServerStorage {
             advisory_count: advisory_count as usize,
         })
     }
+}
+
+fn append_tlog_unlocked(
+    conn: &Connection,
+    event: TlogEventKind,
+    subject: &str,
+    payload_hash: &str,
+    signer_pubkey: Option<&str>,
+) -> Result<TlogEntry, StorageError> {
+    let idx: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(idx) + 1, 0) FROM tlog_entries",
+        [],
+        |r| r.get(0),
+    )?;
+    let index = idx as u64;
+    let timestamp_utc = utc_now_rfc3339();
+    let leaf_hash = compute_leaf_hash(
+        index,
+        &timestamp_utc,
+        event,
+        subject,
+        payload_hash,
+        signer_pubkey,
+    );
+    let entry = TlogEntry {
+        index,
+        timestamp_utc: timestamp_utc.clone(),
+        event,
+        subject: subject.to_string(),
+        payload_hash: payload_hash.to_string(),
+        signer_pubkey: signer_pubkey.map(str::to_string),
+        leaf_hash: leaf_hash.clone(),
+    };
+    let entry_json = serde_json::to_string(&entry)?;
+    conn.execute(
+        "INSERT INTO tlog_entries (idx, timestamp_utc, event_kind, subject, payload_hash, signer_pubkey, leaf_hash, entry_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            idx,
+            timestamp_utc,
+            event.to_string(),
+            subject,
+            payload_hash,
+            signer_pubkey,
+            leaf_hash,
+            entry_json
+        ],
+    )?;
+    Ok(entry)
+}
+
+fn read_tlog_leaf_hashes_unlocked(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    let mut stmt = conn.prepare("SELECT leaf_hash FROM tlog_entries ORDER BY idx ASC")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
 }
 
 fn import_legacy_if_empty(conn: &Connection, data_dir: &Path) -> Result<(), StorageError> {

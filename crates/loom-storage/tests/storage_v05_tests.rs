@@ -20,25 +20,25 @@ fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
     let conn = open_sqlite_wal(&db_path).unwrap();
     let st0 = migration_status(&conn).unwrap();
     assert_eq!(st0.current_version, 0);
-    assert_eq!(st0.latest_version, 3);
+    assert_eq!(st0.latest_version, 4);
 
     let up1 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up1.current_version, 3);
-    assert_eq!(up1.applied_now, vec![1, 2, 3]);
+    assert_eq!(up1.current_version, 4);
+    assert_eq!(up1.applied_now, vec![1, 2, 3, 4]);
 
     // Idempotent second run
     let up2 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up2.current_version, 3);
+    assert_eq!(up2.current_version, 4);
     assert!(up2.applied_now.is_empty());
 
-    // Rollback 1 step (v3), then re-apply
+    // Rollback 1 step (v4), then re-apply
     let down1 = migrate_down(&conn, 1).unwrap();
-    assert_eq!(down1.current_version, 2);
-    assert_eq!(down1.rolled_back, vec![3]);
+    assert_eq!(down1.current_version, 3);
+    assert_eq!(down1.rolled_back, vec![4]);
 
     let up3 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up3.current_version, 3);
-    assert_eq!(up3.applied_now, vec![3]);
+    assert_eq!(up3.current_version, 4);
+    assert_eq!(up3.applied_now, vec![4]);
     drop(conn);
 
     // Backup & Restore roundtrip
@@ -232,6 +232,8 @@ fn test_constant_time_eq_and_advisory_semver_validation() {
         url: None,
         patched_versions: None,
         published_at: "2026-12-26T00:00:00Z".to_string(),
+        signer_pubkey: None,
+        signature_hex: None,
     };
     assert!(storage.add_advisory(bad_adv).is_err());
 
@@ -245,6 +247,8 @@ fn test_constant_time_eq_and_advisory_semver_validation() {
         url: None,
         patched_versions: Some(">=1.2.0".to_string()),
         published_at: "2026-12-26T00:00:00Z".to_string(),
+        signer_pubkey: None,
+        signature_hex: None,
     };
     assert!(storage.add_advisory(good_adv).is_ok());
 }

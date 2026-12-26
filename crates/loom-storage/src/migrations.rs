@@ -224,6 +224,65 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(id DESC);
 "#,
     },
+    MigrationDef {
+        version: 4,
+        name: "transparency_log_and_keys",
+        sqlite_up: r#"
+CREATE TABLE IF NOT EXISTS tlog_entries (
+    idx INTEGER PRIMARY KEY NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    event_kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    signer_pubkey TEXT,
+    leaf_hash TEXT NOT NULL,
+    entry_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS maintainer_keys (
+    key_id TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    pubkey_hex TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    replaced_by TEXT
+);
+CREATE TABLE IF NOT EXISTS multisig_policies (
+    target TEXT PRIMARY KEY NOT NULL,
+    threshold INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
+"#,
+        sqlite_down: r#"
+DROP TABLE IF EXISTS multisig_policies;
+DROP TABLE IF EXISTS maintainer_keys;
+DROP TABLE IF EXISTS tlog_entries;
+"#,
+        postgres_up: r#"
+CREATE TABLE IF NOT EXISTS tlog_entries (
+    idx BIGINT PRIMARY KEY,
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    event_kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    signer_pubkey TEXT,
+    leaf_hash TEXT NOT NULL,
+    entry_json JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS maintainer_keys (
+    key_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    pubkey_hex TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    replaced_by TEXT
+);
+CREATE TABLE IF NOT EXISTS multisig_policies (
+    target TEXT PRIMARY KEY,
+    threshold INTEGER NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+"#,
+    },
 ];
 
 pub fn latest_migration_version() -> i64 {

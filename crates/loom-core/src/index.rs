@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::attestation::PackageAttestation;
+use crate::attestation::{MultiSigAttestation, PackageAttestation};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,6 +41,10 @@ pub struct IndexEntry {
     pub published_at: String,
     #[serde(default)]
     pub attestation: Option<PackageAttestation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tlog_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multisig: Option<MultiSigAttestation>,
 }
 
 /// Compute the Cargo-style sparse index prefix for a package name (supporting `@org/pkg`).
@@ -101,6 +105,10 @@ pub struct Advisory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patched_versions: Option<String>,
     pub published_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_hex: Option<String>,
 }
 
 /// Current Unix epoch seconds.

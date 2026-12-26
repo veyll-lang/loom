@@ -1,10 +1,10 @@
-use crate::audit::{format_audit, run_audit};
+use crate::audit::{format_audit, run_audit, AuditPolicy};
 use crate::cli::{
     AddArgs, AuditArgs, BundleArgs, BundleCmd, CacheArgs, CacheCmd, CheckArgs, Cli, Command,
-    CompatArgs, InfoArgs, InitArgs, InstallArgs, LockArgs, LoginArgs, MirrorArgs, MirrorCmd,
-    OidcArgs, OidcCmd, OidcTrustCmd, OwnerArgs, OwnerCmd, PackArgs, PublishArgs, RemoveArgs,
-    SearchArgs, ServeArgs, TokenArgs, TokenCmd, TreeArgs, UpdateArgs, VendorArgs, VerifyArgs,
-    WhyArgs, YankArgs,
+    CompatArgs, FailOnSeverity, InfoArgs, InitArgs, InstallArgs, KeyArgs, KeyCmd, LockArgs,
+    LoginArgs, MirrorArgs, MirrorCmd, OidcArgs, OidcCmd, OidcTrustCmd, OwnerArgs, OwnerCmd,
+    PackArgs, PublishArgs, RemoveArgs, SbomArgs, SbomFormatArg, SearchArgs, ServeArgs, TlogArgs,
+    TlogCmd, TokenArgs, TokenCmd, TreeArgs, UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
 };
 use crate::tree::render_tree;
 use loom_core::{
@@ -55,6 +55,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Search(args) => cmd_search(&reg_url, &home, cache, args),
         Command::Info(args) => cmd_info(&reg_url, &home, cache, args),
         Command::Audit(args) => cmd_audit(dir, &reg_url, &home, cache, args),
+        Command::Sbom(args) => cmd_sbom(dir, args),
+        Command::Key(args) => cmd_key(&reg_url, &home, cache, args),
+        Command::Tlog(args) => cmd_tlog(&reg_url, &home, cache, args),
         Command::Vendor(args) => cmd_vendor(dir, &reg_url, &home, cache, args),
         Command::Cache(args) => cmd_cache(cache, args),
         Command::Login(args) => cmd_login(&reg_url, &home, args),
@@ -733,6 +736,25 @@ fn cmd_verify(
                     }
                 }
             }
+            if args.tlog {
+                let entries = client.fetch_index(&pkg.name)?;
+                let Some(entry) = entries.iter().find(|e| e.vers == pkg.version) else {
+                    anyhow::bail!(
+                        "tlog verification failed: {}@{} not found in registry index",
+                        pkg.name,
+                        pkg.version
+                    );
+                };
+                let Some(tlog_idx) = entry.tlog_index else {
+                    anyhow::bail!(
+                        "tlog verification failed: {}@{} has no transparency log index",
+                        pkg.name,
+                        pkg.version
+                    );
+                };
+                let proof = client.tlog_inclusion_proof(tlog_idx)?;
+                loom_core::verify_inclusion_proof(&proof)?;
+            }
             verified_pkgs += 1;
         }
     }
@@ -1265,11 +1287,156 @@ fn cmd_audit(
 ) -> anyhow::Result<()> {
     let lock = load_lockfile(dir)?;
     let client = make_client(reg_url, home, cache, args.offline);
-    let report = run_audit(&lock, &client, args.offline)?;
+    let fail_on = args.fail_on.map(|s| match s {
+        FailOnSeverity::Low => loom_core::AdvisorySeverity::Low,
+        FailOnSeverity::Medium => loom_core::AdvisorySeverity::Medium,
+        FailOnSeverity::High => loom_core::AdvisorySeverity::High,
+        FailOnSeverity::Critical => loom_core::AdvisorySeverity::Critical,
+    });
+    let policy = AuditPolicy {
+        deny_yanked: args.deny_yanked,
+        deny_unverified: args.deny_unverified,
+        fail_on,
+    };
+    let report = run_audit(&lock, &client, args.offline, &policy)?;
     let formatted = format_audit(&report, args.format)?;
     println!("{}", formatted);
     if !report.passed {
         std::process::exit(2);
+    }
+    Ok(())
+}
+
+fn cmd_sbom(dir: &Path, args: SbomArgs) -> anyhow::Result<()> {
+    let lock = load_lockfile(dir)?;
+    let manifest = load_manifest(dir).ok();
+    let doc = match args.format {
+        SbomFormatArg::Cyclonedx => loom_core::generate_cyclonedx_1_5(manifest.as_ref(), &lock),
+        SbomFormatArg::Spdx => loom_core::generate_spdx_2_3(manifest.as_ref(), &lock),
+    };
+    let json = serde_json::to_string_pretty(&doc)?;
+    if let Some(out) = args.out {
+        let dest = if out.is_absolute() {
+            out
+        } else {
+            dir.join(out)
+        };
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, format!("{}\n", json))?;
+        println!("● Wrote SBOM to {}", dest.display());
+    } else {
+        println!("{}", json);
+    }
+    Ok(())
+}
+
+fn cmd_key(reg_url: &str, home: &LoomHome, cache: LocalCache, args: KeyArgs) -> anyhow::Result<()> {
+    let client = make_client(reg_url, home, cache, false);
+    match args.action {
+        KeyCmd::Register {
+            key_id,
+            owner,
+            pubkey_hex,
+            json,
+        } => {
+            let rec = client.register_maintainer_key(&key_id, &owner, &pubkey_hex)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!("● Registered key '{}' for '{}'", rec.key_id, rec.owner);
+            }
+        }
+        KeyCmd::Rotate {
+            old_key_id,
+            new_key_id,
+            new_pubkey_hex,
+            json,
+        } => {
+            let rec = client.rotate_maintainer_key(&old_key_id, &new_key_id, &new_pubkey_hex)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!(
+                    "● Rotated key '{}' -> '{}' (owner: '{}')",
+                    old_key_id, rec.key_id, rec.owner
+                );
+            }
+        }
+        KeyCmd::Revoke { key_id, json } => {
+            let rec = client.revoke_maintainer_key(&key_id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!("▲ Revoked key '{}' (owner: '{}')", rec.key_id, rec.owner);
+            }
+        }
+        KeyCmd::List { json } => {
+            let keys = client.list_maintainer_keys()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&keys)?);
+            } else {
+                for k in &keys {
+                    let marker = if k.revoked_at.is_some() { "✕" } else { "●" };
+                    println!(
+                        "{} {} owner={} pubkey={}",
+                        marker, k.key_id, k.owner, k.pubkey_hex
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_tlog(
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: TlogArgs,
+) -> anyhow::Result<()> {
+    let client = make_client(reg_url, home, cache, false);
+    match args.action {
+        TlogCmd::Checkpoint { json } => {
+            let cp = client.tlog_checkpoint()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&cp)?);
+            } else {
+                println!(
+                    "● Tlog checkpoint: tree_size={} root={}",
+                    cp.tree_size, cp.root_hash
+                );
+            }
+        }
+        TlogCmd::VerifyInclusion { index, json } => {
+            let proof = client.tlog_inclusion_proof(index)?;
+            loom_core::verify_inclusion_proof(&proof)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&proof)?);
+            } else {
+                println!(
+                    "● Verified Merkle inclusion for leaf #{} (tree_size={}, root={})",
+                    proof.leaf_index, proof.tree_size, proof.root_hash
+                );
+            }
+        }
+        TlogCmd::VerifyConsistency {
+            first,
+            second,
+            json,
+        } => {
+            let proof = client.tlog_consistency_proof(first, second)?;
+            loom_core::verify_consistency_proof(&proof)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&proof)?);
+            } else {
+                println!(
+                    "● Verified Merkle consistency from tree_size={} to tree_size={}",
+                    proof.first_size, proof.second_size
+                );
+            }
+        }
     }
     Ok(())
 }

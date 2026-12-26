@@ -320,22 +320,18 @@ impl RegistryClient {
     }
 
     pub fn fetch_advisories(&self) -> Result<Vec<Advisory>, StorageError> {
+        if self.offline {
+            return Ok(self.cache.get_advisories()?.unwrap_or_default());
+        }
         let url = format!("{}/api/v1/advisories", self.registry_url);
-        let resp = ureq::get(&url).call().map_err(|e| match e {
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
+        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
         let text = resp.into_string().map_err(|e| StorageError::Http {
             url,
             message: e.to_string(),
         })?;
-        Ok(serde_json::from_str(&text)?)
+        let advs: Vec<Advisory> = serde_json::from_str(&text)?;
+        let _ = self.cache.put_advisories(&advs);
+        Ok(advs)
     }
 
     pub fn owner_list(&self, target: &str) -> Result<Vec<String>, StorageError> {
@@ -580,6 +576,142 @@ impl RegistryClient {
             message: e.to_string(),
         })?;
         Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn tlog_checkpoint(&self) -> Result<loom_core::TlogCheckpoint, StorageError> {
+        let url = format!("{}/api/v1/tlog/checkpoint", self.registry_url);
+        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn tlog_inclusion_proof(
+        &self,
+        index: u64,
+    ) -> Result<loom_core::InclusionProof, StorageError> {
+        let url = format!(
+            "{}/api/v1/tlog/proof/inclusion/{}",
+            self.registry_url, index
+        );
+        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn tlog_consistency_proof(
+        &self,
+        first_size: u64,
+        second_size: u64,
+    ) -> Result<loom_core::ConsistencyProof, StorageError> {
+        let url = format!(
+            "{}/api/v1/tlog/proof/consistency?first={}&second={}",
+            self.registry_url, first_size, second_size
+        );
+        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn register_maintainer_key(
+        &self,
+        key_id: &str,
+        owner: &str,
+        pubkey_hex: &str,
+    ) -> Result<loom_core::MaintainerKeyRecord, StorageError> {
+        let url = format!("{}/api/v1/keys", self.registry_url);
+        let mut req = ureq::post(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({
+                "key_id": key_id,
+                "owner": owner,
+                "pubkey_hex": pubkey_hex,
+            }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn rotate_maintainer_key(
+        &self,
+        old_key_id: &str,
+        new_key_id: &str,
+        new_pubkey_hex: &str,
+    ) -> Result<loom_core::MaintainerKeyRecord, StorageError> {
+        let url = format!("{}/api/v1/keys/{}/rotate", self.registry_url, old_key_id);
+        let mut req = ureq::post(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req
+            .send_json(serde_json::json!({
+                "new_key_id": new_key_id,
+                "new_pubkey_hex": new_pubkey_hex,
+            }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn revoke_maintainer_key(
+        &self,
+        key_id: &str,
+    ) -> Result<loom_core::MaintainerKeyRecord, StorageError> {
+        let url = format!("{}/api/v1/keys/{}", self.registry_url, key_id);
+        let mut req = ureq::delete(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn list_maintainer_keys(
+        &self,
+    ) -> Result<Vec<loom_core::MaintainerKeyRecord>, StorageError> {
+        let url = format!("{}/api/v1/keys", self.registry_url);
+        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn set_multisig_threshold(
+        &self,
+        target: &str,
+        threshold: usize,
+    ) -> Result<(), StorageError> {
+        let url = format!("{}/api/v1/policies/multisig/{}", self.registry_url, target);
+        let mut req = ureq::put(&url);
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        req.send_json(serde_json::json!({ "threshold": threshold }))
+            .map_err(|e| map_ureq_err(&url, e))?;
+        Ok(())
     }
 }
 

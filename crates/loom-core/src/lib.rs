@@ -12,9 +12,15 @@ pub mod index;
 pub mod manifest;
 pub mod pkg;
 pub mod proof;
+pub mod sbom;
+pub mod tlog;
 pub mod workspace;
 
-pub use attestation::{sign_attestation, verify_attestation, PackageAttestation, SigningKeyPair};
+pub use attestation::{
+    sign_advisory, sign_attestation, verify_advisory_signature, verify_attestation,
+    verify_multisig_attestation, MaintainerKeyRecord, MultiSigAttestation, PackageAttestation,
+    SigningKeyPair,
+};
 pub use contracts::{
     compare_contracts, compute_contract_bundle_hash, extract_constraint_blocks,
     parse_constraint_signature, signatures_compatible, validate_vyl_constraint_syntax, CompatItem,
@@ -39,4 +45,10 @@ pub use pkg::{
     MAX_ARCHIVE_FILES, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 pub use proof::{ConstraintProofRecord, ProofBundle, ProofStatus, TraceProofSummary};
+pub use sbom::{generate_cyclonedx_1_5, generate_spdx_2_3, SbomFormat};
+pub use tlog::{
+    build_consistency_proof, build_inclusion_proof, compute_leaf_hash, merkle_root,
+    verify_consistency_proof, verify_inclusion_proof, ConsistencyProof, InclusionProof,
+    TlogCheckpoint, TlogEntry, TlogEventKind,
+};
 pub use workspace::{load_workspace, Workspace, WorkspaceConfig, WorkspaceMember};

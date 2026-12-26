@@ -3,8 +3,8 @@
 use crate::error::StorageError;
 use crate::home::LoomHome;
 use loom_core::{
-    sparse_index_rel_path, unpack_package, verify_archive_checksum, IndexEntry, LoomError,
-    ProofBundle,
+    sparse_index_rel_path, unpack_package, verify_archive_checksum, Advisory, IndexEntry,
+    LoomError, ProofBundle,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -267,6 +267,24 @@ impl LocalCache {
             verified,
             corrupted,
         })
+    }
+
+    /// Cache the registry advisory database for offline `loom audit` execution.
+    pub fn put_advisories(&self, advisories: &[Advisory]) -> Result<(), StorageError> {
+        self.home.ensure_dirs()?;
+        let path = self.home.cache_dir().join("advisories.json");
+        let bytes = serde_json::to_vec_pretty(advisories)?;
+        atomic_write_file(&path, &bytes)
+    }
+
+    /// Read cached advisories when operating offline.
+    pub fn get_advisories(&self) -> Result<Option<Vec<Advisory>>, StorageError> {
+        let path = self.home.cache_dir().join("advisories.json");
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        Ok(Some(serde_json::from_str(&raw)?))
     }
 }
 

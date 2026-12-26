@@ -57,6 +57,12 @@ pub enum Command {
     Info(InfoArgs),
     /// Audit veyl.lock against registry advisories, yanked versions, and checksums
     Audit(AuditArgs),
+    /// Generate a CycloneDX 1.5 or SPDX 2.3 Software Bill of Materials (SBOM)
+    Sbom(SbomArgs),
+    /// Manage maintainer Ed25519 signing keys (register, rotate, revoke, list)
+    Key(KeyArgs),
+    /// Query and verify the BLAKE3 Merkle transparency log (`loom-tlog`)
+    Tlog(TlogArgs),
     /// Vendor all locked .vylpkg archives for air-gapped builds
     Vendor(VendorArgs),
     /// Inspect, clean, or verify the local ~/.loom cache
@@ -173,6 +179,8 @@ pub struct VerifyArgs {
     pub proofs: bool,
     #[arg(long)]
     pub allow_unproven: bool,
+    #[arg(long)]
+    pub tlog: bool,
     #[arg(long)]
     pub offline: bool,
     #[arg(long)]
@@ -298,12 +306,102 @@ pub enum AuditFormat {
     Junit,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum FailOnSeverity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
 #[derive(Debug, Args)]
 pub struct AuditArgs {
     #[arg(long, value_enum, default_value_t = AuditFormat::Text)]
     pub format: AuditFormat,
     #[arg(long)]
     pub offline: bool,
+    #[arg(long)]
+    pub deny_yanked: bool,
+    #[arg(long)]
+    pub deny_unverified: bool,
+    #[arg(long, value_enum)]
+    pub fail_on: Option<FailOnSeverity>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SbomFormatArg {
+    Cyclonedx,
+    Spdx,
+}
+
+#[derive(Debug, Args)]
+pub struct SbomArgs {
+    #[arg(long, value_enum, default_value_t = SbomFormatArg::Cyclonedx)]
+    pub format: SbomFormatArg,
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct KeyArgs {
+    #[command(subcommand)]
+    pub action: KeyCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KeyCmd {
+    Register {
+        key_id: String,
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        pubkey_hex: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Rotate {
+        old_key_id: String,
+        #[arg(long)]
+        new_key_id: String,
+        #[arg(long)]
+        new_pubkey_hex: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Revoke {
+        key_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct TlogArgs {
+    #[command(subcommand)]
+    pub action: TlogCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TlogCmd {
+    Checkpoint {
+        #[arg(long)]
+        json: bool,
+    },
+    VerifyInclusion {
+        index: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    VerifyConsistency {
+        first: u64,
+        second: u64,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]

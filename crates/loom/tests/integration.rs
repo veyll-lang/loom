@@ -278,6 +278,8 @@ fn test_end_to_end_registry_workflow() {
             url: None,
             patched_versions: Some(">=2.0.0".to_string()),
             published_at: "2026-12-26T00:00:00Z".to_string(),
+            signer_pubkey: None,
+            signature_hex: None,
         })
         .unwrap();
 
@@ -1604,6 +1606,207 @@ fn test_v05_patch_cycle_regressions() {
     let arr = logs.as_array().unwrap();
     assert!(!arr.is_empty());
     assert!(arr.iter().any(|e| e["action"] == "package.publish"));
+
+    server.shutdown();
+}
+
+#[test]
+fn test_v06_tlog_keys_signed_advisories_sbom_and_audit_policy() {
+    use loom_core::{sign_advisory, Advisory, AdvisorySeverity, SigningKeyPair};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Publish a package and verify `loom verify --tlog` + `loom tlog` CLI
+    let lib_dir = tmp.path().join("tlog-lib");
+    std::fs::create_dir_all(lib_dir.join("src")).unwrap();
+    std::fs::write(
+        lib_dir.join("veyl.toml"),
+        "[package]\nname = \"tlog-lib\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(lib_dir.join("src/lib.vyl"), "state Ready(t) : Int = 1\n").unwrap();
+    assert!(run_loom(
+        &lib_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let app_dir = tmp.path().join("tlog-app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"tlog-app\"\nversion = \"0.1.0\"\n\n[dependencies]\ntlog-lib = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state App(t) : Int = 1\n").unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+    assert!(
+        run_loom(&app_dir, &loom_home, &reg_url, &["verify", "--tlog"])
+            .status
+            .success()
+    );
+
+    let cp_out = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["tlog", "checkpoint", "--json"],
+    );
+    assert!(cp_out.status.success());
+    let cp_json: serde_json::Value = serde_json::from_slice(&cp_out.stdout).unwrap();
+    assert_eq!(cp_json["tree_size"], 1);
+
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["tlog", "verify-inclusion", "0"]
+    )
+    .status
+    .success());
+
+    // 2. Maintainer key register -> rotate -> list via `loom key`
+    let k1 = SigningKeyPair::generate();
+    let k2 = SigningKeyPair::generate();
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "key",
+            "register",
+            "alice-2025",
+            "--owner",
+            "alice",
+            "--pubkey-hex",
+            &k1.public_key_hex(),
+        ],
+    )
+    .status
+    .success());
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "key",
+            "rotate",
+            "alice-2025",
+            "--new-key-id",
+            "alice-2026",
+            "--new-pubkey-hex",
+            &k2.public_key_hex(),
+        ],
+    )
+    .status
+    .success());
+
+    // Consistency proof from 1 to 2 (after key rotate appended leaf #1)
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["tlog", "verify-consistency", "1", "2"]
+    )
+    .status
+    .success());
+
+    // 3. SBOM generation (`cyclonedx` and `spdx`)
+    let cdx_path = tmp.path().join("bom.cdx.json");
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "sbom",
+            "--format",
+            "cyclonedx",
+            "--out",
+            &cdx_path.display().to_string(),
+        ],
+    )
+    .status
+    .success());
+    let cdx: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cdx_path).unwrap()).unwrap();
+    assert_eq!(cdx["specVersion"], "1.5");
+
+    let spdx_out = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["sbom", "--format", "spdx"],
+    );
+    assert!(spdx_out.status.success());
+    let spdx: serde_json::Value = serde_json::from_slice(&spdx_out.stdout).unwrap();
+    assert_eq!(spdx["spdxVersion"], "SPDX-2.3");
+
+    // 4. Signed advisory + `loom audit --deny-unverified` + offline cached advisory
+    let mut adv = Advisory {
+        id: "LOOM-2026-SIG-1".to_string(),
+        package: "tlog-lib".to_string(),
+        affected_versions: ">=1.0.0".to_string(),
+        severity: AdvisorySeverity::Medium,
+        title: "Signed medium advisory".to_string(),
+        description: "Test signed advisory".to_string(),
+        url: None,
+        patched_versions: None,
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+        signer_pubkey: None,
+        signature_hex: None,
+    };
+    sign_advisory(&k2, &mut adv);
+    let adv_res = ureq::post(&format!("{}/api/v1/advisories", reg_url))
+        .send_json(&adv)
+        .unwrap();
+    assert_eq!(adv_res.status(), 200);
+
+    // `--fail-on high` passes on medium advisory unless `--deny-unverified` is set
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["audit", "--fail-on", "high"]
+    )
+    .status
+    .success());
+    let deny_unv = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["audit", "--fail-on", "high", "--deny-unverified"],
+    );
+    assert_eq!(deny_unv.status.code(), Some(2));
+
+    // Online audit caches advisories; subsequent `--offline` audit still catches medium advisory
+    let off_audit = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["audit", "--offline", "--format", "json"],
+    );
+    assert_eq!(off_audit.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&off_audit.stdout).contains("LOOM-2026-SIG-1"));
 
     server.shutdown();
 }

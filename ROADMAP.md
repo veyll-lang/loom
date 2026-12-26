@@ -74,14 +74,14 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **OIDC Trusted Publishing:** Short-lived JWT exchange for GitHub Actions and GitLab CI so packages publish with zero long-lived secrets
 - [x] **Observability, Rate Limiting & Hardening:** Token-bucket rate limiting and abuse controls on publish/search/download and unauthenticated sparse index reads, Prometheus `/metrics`, structured JSON audit logs, configurable archive size/decompression quotas, and graceful shutdown draining
 
-### 0.6.0 — Zero-Trust Supply Chain, Transparency Log & SBOMs
+### 0.6.0 — Zero-Trust Supply Chain, Transparency Log & SBOMs (Completed)
 
-- [ ] **Merkle Transparency Log (`loom-tlog`):** Append-only BLAKE3 Merkle log of every publish/yank event with verifiable inclusion and consistency proofs (`loom verify --tlog`)
-- [ ] **Sigstore / Cosign & Multi-Sig:** Keyless OIDC attestation verification alongside Ed25519 keys, plus configurable `M-of-N` maintainer threshold signatures for high-assurance packages
-- [ ] **Key Rotation & Revocation Workflow:** Seamless maintainer Ed25519 key rotation and revocation without breaking historical `.vylpkg` verification
-- [ ] **Tamper-Evident Advisory Distribution:** Sign security and soundness advisories using the same `loom-tlog` / Ed25519 verification path used for packages
-- [ ] **Native SBOMs & Policy Auditing:** `loom sbom --format cyclonedx|spdx` (CycloneDX 1.5 / SPDX 2.3 including temporal constraint edges) and policy flags (`loom audit --deny-yanked --deny-unverified --fail-on high`)
-- [ ] **Fixes & Hardening:** Constant-time token comparison, revocation list enforcement, and offline advisory database caching
+- [x] **Merkle Transparency Log (`loom-tlog`):** Append-only BLAKE3 Merkle log of every publish/yank event with verifiable inclusion and consistency proofs (`loom verify --tlog`)
+- [x] **Sigstore / Cosign & Multi-Sig:** Keyless OIDC attestation verification alongside Ed25519 keys, plus configurable `M-of-N` maintainer threshold signatures for high-assurance packages
+- [x] **Key Rotation & Revocation Workflow:** Seamless maintainer Ed25519 key rotation and revocation without breaking historical `.vylpkg` verification
+- [x] **Tamper-Evident Advisory Distribution:** Sign security and soundness advisories using the same `loom-tlog` / Ed25519 verification path used for packages
+- [x] **Native SBOMs & Policy Auditing:** `loom sbom --format cyclonedx|spdx` (CycloneDX 1.5 / SPDX 2.3 including temporal constraint edges) and policy flags (`loom audit --deny-yanked --deny-unverified --fail-on high`)
+- [x] **Fixes & Hardening:** Constant-time token comparison, revocation list enforcement, and offline advisory database caching
 
 ### 0.7.0 — Interactive Web Registry Portal (`loom-web`) & Constraint Explorer
 

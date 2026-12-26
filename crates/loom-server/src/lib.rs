@@ -168,6 +168,7 @@ impl ServerMetrics {
         let ver_count = stats.as_ref().map_or(0, |s| s.version_count);
         let adv_count = stats.as_ref().map_or(0, |s| s.advisory_count);
         let tok_count = storage.active_token_count().unwrap_or(0);
+        let tlog_size = storage.tlog_checkpoint().map(|c| c.tree_size).unwrap_or(0);
 
         format!(
             "# HELP loom_http_requests_total Total HTTP requests handled.\n\
@@ -194,6 +195,9 @@ impl ServerMetrics {
              # HELP loom_active_tokens_total Number of active non-revoked tokens.\n\
              # TYPE loom_active_tokens_total gauge\n\
              loom_active_tokens_total {}\n\
+             # HELP loom_tlog_tree_size Number of entries in the Merkle transparency log.\n\
+             # TYPE loom_tlog_tree_size gauge\n\
+             loom_tlog_tree_size {}\n\
              # HELP loom_inflight_requests Current in-flight HTTP requests.\n\
              # TYPE loom_inflight_requests gauge\n\
              loom_inflight_requests {}\n",
@@ -205,6 +209,7 @@ impl ServerMetrics {
             ver_count,
             adv_count,
             tok_count,
+            tlog_size,
             inflight
         )
     }
@@ -449,6 +454,230 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             Err(e) => respond(req, json_error(500, &e.to_string())),
         }
         return;
+    }
+
+    // Transparency Log (`loom-tlog`)
+    if method == Method::Get && path == "/api/v1/tlog/checkpoint" {
+        match storage.tlog_checkpoint() {
+            Ok(cp) => respond(req, json_ok(&cp)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
+        return;
+    }
+    if method == Method::Get && path == "/api/v1/tlog/entries" {
+        let params = parse_query(query);
+        let lim = params
+            .get("limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50)
+            .min(500);
+        match storage.tlog_list(lim) {
+            Ok(entries) => respond(req, json_ok(&entries)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
+        return;
+    }
+    if method == Method::Get {
+        if let Some(idx_str) = path.strip_prefix("/api/v1/tlog/proof/inclusion/") {
+            let Ok(idx) = idx_str.parse::<u64>() else {
+                respond(req, json_error(400, "invalid tlog leaf index"));
+                return;
+            };
+            match storage.tlog_inclusion_proof(idx) {
+                Ok(proof) => respond(req, json_ok(&proof)),
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+    if method == Method::Get && path == "/api/v1/tlog/proof/consistency" {
+        let params = parse_query(query);
+        let (Some(first), Some(second)) = (
+            params.get("first").and_then(|s| s.parse::<u64>().ok()),
+            params.get("second").and_then(|s| s.parse::<u64>().ok()),
+        ) else {
+            respond(req, json_error(400, "expected ?first=<N>&second=<M>"));
+            return;
+        };
+        match storage.tlog_consistency_proof(first, second) {
+            Ok(proof) => respond(req, json_ok(&proof)),
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    // Maintainer Keys (register, list, rotate, revoke)
+    if path == "/api/v1/keys" {
+        if method == Method::Get {
+            match storage.list_maintainer_keys() {
+                Ok(keys) => respond(req, json_ok(&keys)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
+            }
+            return;
+        }
+        if method == Method::Post {
+            let actor = match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
+            let mut body = String::new();
+            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+            let parsed: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            let (Some(key_id), Some(owner), Some(pubkey_hex)) = (
+                parsed["key_id"].as_str(),
+                parsed["owner"].as_str(),
+                parsed["pubkey_hex"].as_str(),
+            ) else {
+                respond(
+                    req,
+                    json_error(400, "expected { key_id, owner, pubkey_hex }"),
+                );
+                return;
+            };
+            match storage.register_maintainer_key(key_id, owner, pubkey_hex) {
+                Ok(rec) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "key.register",
+                        key_id,
+                        "ok",
+                        serde_json::json!({ "owner": owner }),
+                    );
+                    respond(req, json_ok(&rec));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/v1/keys/") {
+        if method == Method::Post && rest.ends_with("/rotate") {
+            let old_key_id = rest.trim_end_matches("/rotate");
+            let actor = match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
+            let mut body = String::new();
+            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+            let parsed: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            let (Some(new_key_id), Some(new_pubkey_hex)) = (
+                parsed["new_key_id"].as_str(),
+                parsed["new_pubkey_hex"].as_str(),
+            ) else {
+                respond(
+                    req,
+                    json_error(400, "expected { new_key_id, new_pubkey_hex }"),
+                );
+                return;
+            };
+            match storage.rotate_maintainer_key(old_key_id, new_key_id, new_pubkey_hex) {
+                Ok(rec) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "key.rotate",
+                        old_key_id,
+                        "ok",
+                        serde_json::json!({ "new_key_id": new_key_id }),
+                    );
+                    respond(req, json_ok(&rec));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+        if method == Method::Delete && !rest.is_empty() {
+            let actor = match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
+            match storage.revoke_maintainer_key(rest) {
+                Ok(rec) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "key.revoke",
+                        rest,
+                        "ok",
+                        serde_json::json!({}),
+                    );
+                    respond(req, json_ok(&rec));
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
+    }
+
+    // Multisig threshold policy: PUT /api/v1/policies/multisig/{target}
+    if let Some(target) = path.strip_prefix("/api/v1/policies/multisig/") {
+        if method == Method::Put && !target.is_empty() {
+            let actor = match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
+            };
+            let mut body = String::new();
+            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+            let parsed: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            let Some(threshold) = parsed["threshold"].as_u64() else {
+                respond(req, json_error(400, "expected { threshold }"));
+                return;
+            };
+            match storage.set_multisig_threshold(target, threshold as usize) {
+                Ok(()) => {
+                    let _ = storage.append_audit_log(
+                        &actor,
+                        "policy.multisig.set",
+                        target,
+                        "ok",
+                        serde_json::json!({ "threshold": threshold }),
+                    );
+                    respond(
+                        req,
+                        json_ok(&serde_json::json!({ "target": target, "threshold": threshold })),
+                    );
+                }
+                Err(e) => respond(req, storage_err_response(e)),
+            }
+            return;
+        }
     }
 
     // Tokens: POST/GET /api/v1/tokens, DELETE /api/v1/tokens/{id}

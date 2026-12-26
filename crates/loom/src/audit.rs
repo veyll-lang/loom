@@ -1,8 +1,15 @@
 use crate::cli::AuditFormat;
-use loom_core::{Advisory, VeylLockfile};
+use loom_core::{Advisory, AdvisorySeverity, VeylLockfile};
 use loom_storage::RegistryClient;
 use semver::{Version, VersionReq};
 use serde::Serialize;
+
+#[derive(Debug, Clone, Default)]
+pub struct AuditPolicy {
+    pub deny_yanked: bool,
+    pub deny_unverified: bool,
+    pub fail_on: Option<AdvisorySeverity>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditFinding {
@@ -24,12 +31,15 @@ pub fn run_audit(
     lock: &VeylLockfile,
     client: &RegistryClient,
     offline: bool,
+    policy: &AuditPolicy,
 ) -> anyhow::Result<AuditReport> {
     let mut findings = Vec::new();
+    let mut blocking_failure = false;
 
     // 1. Check checksum presence
     for pkg in lock.packages.values() {
         if pkg.checksum.trim().is_empty() {
+            blocking_failure = true;
             findings.push(AuditFinding {
                 kind: "missing_checksum".to_string(),
                 severity: "high".to_string(),
@@ -44,54 +54,81 @@ pub fn run_audit(
         }
     }
 
-    if !offline {
-        // 2. Check advisories from registry
-        let advisories: Vec<Advisory> = client.fetch_advisories().unwrap_or_default();
-        for pkg in lock.packages.values() {
-            let Ok(ver) = Version::parse(&pkg.version) else {
+    // 2. Check advisories (online, or offline via LocalCache::get_advisories)
+    let advisories: Vec<Advisory> = client.fetch_advisories().unwrap_or_default();
+    for pkg in lock.packages.values() {
+        let Ok(ver) = Version::parse(&pkg.version) else {
+            continue;
+        };
+        for adv in &advisories {
+            if adv.package != pkg.name {
                 continue;
-            };
-            for adv in &advisories {
-                if adv.package != pkg.name {
-                    continue;
-                }
-                if let Ok(req) = VersionReq::parse(&adv.affected_versions) {
-                    if req.matches(&ver) {
-                        findings.push(AuditFinding {
-                            kind: "advisory".to_string(),
-                            severity: adv.severity.to_string(),
-                            package: pkg.name.clone(),
-                            version: pkg.version.clone(),
-                            id: adv.id.clone(),
-                            message: format!("{}: {}", adv.title, adv.description),
-                        });
+            }
+            if let Ok(req) = VersionReq::parse(&adv.affected_versions) {
+                if req.matches(&ver) {
+                    let sev_blocks = policy.fail_on.is_none_or(|min| adv.severity >= min);
+                    if sev_blocks {
+                        blocking_failure = true;
                     }
+                    findings.push(AuditFinding {
+                        kind: "advisory".to_string(),
+                        severity: adv.severity.to_string(),
+                        package: pkg.name.clone(),
+                        version: pkg.version.clone(),
+                        id: adv.id.clone(),
+                        message: format!("{}: {}", adv.title, adv.description),
+                    });
                 }
             }
+        }
 
-            // 3. Check yanked status in registry index
-            if !pkg.source.starts_with("path+") {
-                if let Ok(entries) = client.fetch_index(&pkg.name) {
-                    if let Some(entry) = entries.iter().find(|e| e.vers == pkg.version) {
-                        if entry.yanked {
-                            findings.push(AuditFinding {
-                                kind: "yanked".to_string(),
-                                severity: "medium".to_string(),
-                                package: pkg.name.clone(),
-                                version: pkg.version.clone(),
-                                id: "LOOM-YANK-001".to_string(),
-                                message: format!(
-                                    "Version {}@{} is yanked{}",
-                                    pkg.name,
-                                    pkg.version,
-                                    entry
-                                        .yanked_reason
-                                        .as_deref()
-                                        .map(|r| format!(" ({})", r))
-                                        .unwrap_or_default()
-                                ),
-                            });
+        // 3. Check yanked status and provenance verification in registry index
+        if !offline && !pkg.source.starts_with("path+") {
+            if let Ok(entries) = client.fetch_index(&pkg.name) {
+                if let Some(entry) = entries.iter().find(|e| e.vers == pkg.version) {
+                    if entry.yanked {
+                        if policy.deny_yanked
+                            || policy
+                                .fail_on
+                                .is_none_or(|min| AdvisorySeverity::Medium >= min)
+                        {
+                            blocking_failure = true;
                         }
+                        findings.push(AuditFinding {
+                            kind: "yanked".to_string(),
+                            severity: "medium".to_string(),
+                            package: pkg.name.clone(),
+                            version: pkg.version.clone(),
+                            id: "LOOM-YANK-001".to_string(),
+                            message: format!(
+                                "Version {}@{} is yanked{}",
+                                pkg.name,
+                                pkg.version,
+                                entry
+                                    .yanked_reason
+                                    .as_deref()
+                                    .map(|r| format!(" ({})", r))
+                                    .unwrap_or_default()
+                            ),
+                        });
+                    }
+                    if policy.deny_unverified
+                        && entry.proof_receipt_hash.is_none()
+                        && entry.attestation.is_none()
+                        && entry.multisig.is_none()
+                    {
+                        blocking_failure = true;
+                        findings.push(AuditFinding {
+                            kind: "unverified".to_string(),
+                            severity: "high".to_string(),
+                            package: pkg.name.clone(),
+                            version: pkg.version.clone(),
+                            id: "LOOM-PROV-001".to_string(),
+                            message: format!(
+                                "Version {}@{} has neither proof receipt nor signed attestation",
+                                pkg.name, pkg.version
+                            ),
+                        });
                     }
                 }
             }
@@ -99,7 +136,7 @@ pub fn run_audit(
     }
 
     Ok(AuditReport {
-        passed: findings.is_empty(),
+        passed: !blocking_failure,
         findings,
     })
 }
