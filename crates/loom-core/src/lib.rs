@@ -28,9 +28,9 @@ pub use index::{
 pub use manifest::{
     collect_exported_constraints, compute_package_checksum, detect_lockfile_conflicts,
     extract_conflict_hints, load_lockfile, load_manifest, normalize_manifest, normalize_rel_path,
-    scan_vyl_constraints, split_package_scope, validate_package_name, write_lockfile,
-    write_manifest, DependencySpec, DetailedDependency, LockedPackage, PackageMeta, VeylLockfile,
-    VeylManifest,
+    scan_vyl_constraints, split_package_scope, validate_package_name, validate_scope_or_package,
+    write_lockfile, write_manifest, DependencySpec, DetailedDependency, LockedPackage, PackageMeta,
+    VeylLockfile, VeylManifest,
 };
 pub use pkg::{
     inspect_archive, pack_package, pack_package_with_proofs, unpack_package,

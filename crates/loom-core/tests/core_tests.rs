@@ -425,3 +425,17 @@ fn test_scoped_package_names_and_sparse_index_paths() {
     );
     assert_eq!(sparse_index_rel_path("ledger-core"), "le/dg/ledger-core");
 }
+
+#[test]
+fn test_validate_scope_or_package() {
+    use loom_core::validate_scope_or_package;
+
+    assert!(validate_scope_or_package("@acme").is_ok());
+    assert!(validate_scope_or_package("@acme/vault-core").is_ok());
+    assert!(validate_scope_or_package("ledger-core").is_ok());
+    assert!(validate_scope_or_package("@").is_err());
+    assert!(validate_scope_or_package("@Acme").is_err());
+    assert!(validate_scope_or_package("@acme/").is_err());
+    assert!(validate_scope_or_package("@/pkg").is_err());
+    assert!(validate_scope_or_package("Invalid_Name").is_err());
+}

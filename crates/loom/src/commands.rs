@@ -1365,6 +1365,7 @@ fn cmd_owner(
     let client = make_client(reg_url, home, cache, false);
     match args.action {
         OwnerCmd::List { target, json } => {
+            loom_core::validate_scope_or_package(&target)?;
             let owners = client.owner_list(&target)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&owners)?);
@@ -1377,6 +1378,7 @@ fn cmd_owner(
             owner,
             json,
         } => {
+            loom_core::validate_scope_or_package(&target)?;
             let owners = client.owner_add(&target, &owner)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&owners)?);
@@ -1394,6 +1396,7 @@ fn cmd_owner(
             owner,
             json,
         } => {
+            loom_core::validate_scope_or_package(&target)?;
             let owners = client.owner_remove(&target, &owner)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&owners)?);
@@ -1412,6 +1415,7 @@ fn cmd_owner(
             to,
             json,
         } => {
+            loom_core::validate_scope_or_package(&target)?;
             let owners = client.owner_transfer(&target, &from, &to)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&owners)?);

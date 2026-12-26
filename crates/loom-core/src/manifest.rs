@@ -176,6 +176,19 @@ pub fn validate_package_name(name: &str) -> Result<(), LoomError> {
     Ok(())
 }
 
+/// Validate either a bare `@org` namespace or a package name (`pkg` / `@org/pkg`).
+pub fn validate_scope_or_package(target: &str) -> Result<(), LoomError> {
+    if let Some(org) = target.strip_prefix('@') {
+        if !org.contains('/') {
+            if !is_valid_ident(org, 32) {
+                return Err(LoomError::InvalidPackageName(target.to_string()));
+            }
+            return Ok(());
+        }
+    }
+    validate_package_name(target)
+}
+
 /// Load and parse `veyl.toml` from `project_dir`.
 pub fn load_manifest(project_dir: &Path) -> Result<VeylManifest, LoomError> {
     let manifest_path = project_dir.join("veyl.toml");
