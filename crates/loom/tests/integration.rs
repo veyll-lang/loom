@@ -1036,3 +1036,153 @@ fn test_v04_federation_scopes_owners_mirror_and_bundle() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v04_patch_cycle_regressions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. `loom owner list` rejects invalid scope/package targets locally
+    let bad_owner = run_loom(
+        tmp.path(),
+        &loom_home,
+        &reg_url,
+        &["owner", "list", "@InvalidScope"],
+    );
+    assert!(!bad_owner.status.success());
+    let bad_owner_pkg = run_loom(
+        tmp.path(),
+        &loom_home,
+        &reg_url,
+        &["owner", "list", "@/pkg"],
+    );
+    assert!(!bad_owner_pkg.status.success());
+
+    // 2. Publish @acme/vault-core and vendor-lib, then test GET /api/v1/packages/@acme/vault-core
+    let scoped_dir = tmp.path().join("scoped-pkg");
+    std::fs::create_dir_all(scoped_dir.join("src")).unwrap();
+    std::fs::write(
+        scoped_dir.join("veyl.toml"),
+        "[package]\nname = \"@acme/vault-core\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(scoped_dir.join("src/lib.vyl"), "state Bal(t) : Int = 0\n").unwrap();
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let detail_resp = ureq::get(&format!("{}/api/v1/packages/@acme/vault-core", reg_url))
+        .call()
+        .unwrap();
+    assert_eq!(detail_resp.status(), 200);
+    assert!(detail_resp
+        .into_string()
+        .unwrap()
+        .contains("@acme/vault-core"));
+
+    let lib_dir = tmp.path().join("vendor-lib");
+    std::fs::create_dir_all(lib_dir.join("src")).unwrap();
+    std::fs::write(
+        lib_dir.join("veyl.toml"),
+        "[package]\nname = \"vendor-lib\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(lib_dir.join("src/lib.vyl"), "state Ready(t) : Int = 1\n").unwrap();
+    assert!(run_loom(
+        &lib_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // 3. `loom install --locked --offline` falls back to `vendor/` when LOOM_HOME is empty
+    let app_dir = tmp.path().join("app-vendor");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"app-vendor\"\nversion = \"0.1.0\"\n\n[dependencies]\nvendor-lib = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state App(t) : Int = 1\n").unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["vendor"])
+        .status
+        .success());
+
+    let empty_home = tmp.path().join("empty-loom-home");
+    let offline_install = run_loom(
+        &app_dir,
+        &empty_home,
+        &reg_url,
+        &["install", "--locked", "--offline"],
+    );
+    assert!(
+        offline_install.status.success(),
+        "offline install with vendor fallback failed: {}",
+        String::from_utf8_lossy(&offline_install.stderr)
+    );
+    assert!(app_dir.join(".loom/deps/vendor-lib-1.0.0").is_dir());
+
+    // 4. `loom bundle verify` passes on valid bundle and rejects corrupted bundle
+    let bundle_file = tmp.path().join("check.vylbundle");
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "bundle",
+            "create",
+            "--out",
+            &bundle_file.display().to_string(),
+        ],
+    )
+    .status
+    .success());
+
+    let b_verify = run_loom(
+        &app_dir,
+        &empty_home,
+        &reg_url,
+        &[
+            "bundle",
+            "verify",
+            &bundle_file.display().to_string(),
+            "--json",
+        ],
+    );
+    assert!(b_verify.status.success());
+    let verify_json: serde_json::Value = serde_json::from_slice(&b_verify.stdout).unwrap();
+    assert_eq!(verify_json["package_count"], 1);
+
+    let bad_bundle = tmp.path().join("corrupt.vylbundle");
+    std::fs::write(&bad_bundle, b"not-a-valid-vylbundle").unwrap();
+    let b_bad = run_loom(
+        &app_dir,
+        &empty_home,
+        &reg_url,
+        &["bundle", "verify", &bad_bundle.display().to_string()],
+    );
+    assert!(!b_bad.status.success());
+
+    server.shutdown();
+}

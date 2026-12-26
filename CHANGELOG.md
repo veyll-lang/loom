@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-26
+
+### Fixed
+- **Scoped Package URL Encoding (`loom-web`)**: Updated `openDetail(name)` in `loom.js` to encode each path segment (`name.split("/").map(encodeURIComponent).join("/")`) so scoped `@org/pkg` detail fetches preserve the `/` separator.
+
+### Tests
+- **0.4.x Patch Cycle Regressions (`loom`)**: Added `test_v04_patch_cycle_regressions` covering `loom owner` invalid-target rejection, `loom install --locked --offline` fallback via `vendor/` with an empty `LOOM_HOME`, `loom bundle verify` (valid and tampered), and `GET /api/v1/packages/@acme/vault-core`.
+
 ## [0.4.3] - 2026-12-26
 
 ### Added

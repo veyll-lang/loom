@@ -96,7 +96,8 @@
   }
 
   async function openDetail(name) {
-    const r = await fetch("/api/v1/packages/" + encodeURIComponent(name));
+    const encoded = name.split("/").map(encodeURIComponent).join("/");
+    const r = await fetch("/api/v1/packages/" + encoded);
     if (!r.ok) return;
     const pkg = await r.json();
     viewList.classList.add("hidden");
