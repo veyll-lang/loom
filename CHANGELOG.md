@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-26
+
+### Added
+- **CLI Audit Log Inspection & OIDC Env Fallback (`loom`)**: Added `loom token audit-logs [--limit <N>] [--json]` and `LOOM_OIDC_JWT` environment variable support on `loom oidc exchange --jwt`.
+
 ## [0.5.3] - 2026-12-26
 
 ### Fixed

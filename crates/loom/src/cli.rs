@@ -459,6 +459,13 @@ pub enum TokenCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect structured registry audit logs
+    AuditLogs {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -476,7 +483,7 @@ pub enum OidcCmd {
     },
     /// Exchange a short-lived OIDC JWT for a scoped Loom bearer token
     Exchange {
-        #[arg(long)]
+        #[arg(long, env = "LOOM_OIDC_JWT")]
         jwt: String,
         #[arg(long)]
         audience: Option<String>,

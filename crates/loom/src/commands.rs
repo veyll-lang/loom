@@ -1595,6 +1595,25 @@ fn cmd_token(
                 println!("▲ Revoked token {} ('{}')", info.id, info.name);
             }
         }
+        TokenCmd::AuditLogs { limit, json } => {
+            let logs = client.list_audit_logs(limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&logs)?);
+            } else {
+                for entry in &logs {
+                    let marker = if entry.outcome == "ok" { "●" } else { "✕" };
+                    println!(
+                        "{} [{}] {} {} -> {} ({})",
+                        marker,
+                        entry.timestamp,
+                        entry.actor,
+                        entry.action,
+                        entry.target,
+                        entry.outcome
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
