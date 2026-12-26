@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-26
+
+### Fixed
+- **Scoped Package Vendoring & Manifest Verification (`loom-storage`)**: Updated `vendor_packages` to create parent scope directories (e.g. `vendor/@org/`) when vendoring scoped `@org/pkg` archives, and updated `verify_vendored` to cross-check `vendor-manifest.json` entries against `veyl.lock`.
+
 ## [0.5.2] - 2026-12-26
 
 ### Added

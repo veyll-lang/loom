@@ -42,7 +42,11 @@ pub fn vendor_packages(
         }
         let bytes = client.download_archive(&pkg.name, &pkg.version, &pkg.checksum)?;
         let filename = format!("{}-{}.vylpkg", pkg.name, pkg.version);
-        std::fs::write(out_dir.join(&filename), &bytes)?;
+        let dest = out_dir.join(&filename);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, &bytes)?;
         archives.insert(
             key.clone(),
             VendoredArchiveInfo {
@@ -69,10 +73,33 @@ pub fn vendor_packages(
 
 /// Verify all vendored `.vylpkg` archives against `lockfile` BLAKE3 checksums.
 pub fn verify_vendored(lockfile: &VeylLockfile, vendor_dir: &Path) -> Result<usize, StorageError> {
+    let manifest_path = vendor_dir.join("vendor-manifest.json");
+    let manifest_opt: Option<VendorManifest> = if manifest_path.is_file() {
+        Some(serde_json::from_str(&std::fs::read_to_string(
+            &manifest_path,
+        )?)?)
+    } else {
+        None
+    };
+
     let mut count = 0usize;
-    for pkg in lockfile.packages.values() {
+    for (key, pkg) in &lockfile.packages {
         if pkg.source.starts_with("path+") {
             continue;
+        }
+        if let Some(m) = &manifest_opt {
+            let Some(entry) = m.archives.get(key) else {
+                return Err(StorageError::InvalidInput(format!(
+                    "vendor-manifest.json missing entry for '{}'",
+                    key
+                )));
+            };
+            if entry.checksum != pkg.checksum || entry.version != pkg.version {
+                return Err(StorageError::InvalidInput(format!(
+                    "vendor-manifest.json mismatch for '{}'",
+                    key
+                )));
+            }
         }
         let filename = format!("{}-{}.vylpkg", pkg.name, pkg.version);
         let path = vendor_dir.join(&filename);
