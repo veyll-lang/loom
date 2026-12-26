@@ -238,10 +238,19 @@ body {
 }
 
 .pkg-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-weight: 600;
   font-size: 15px;
   color: var(--text-primary);
+}
+
+.pkg-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
 }
 
 .pkg-ver {

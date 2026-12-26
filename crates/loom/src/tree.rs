@@ -7,16 +7,27 @@ pub fn render_tree(
     format: TreeFormat,
     show_constraints: bool,
     duplicates_only: bool,
+    workspace_mode: bool,
 ) -> anyhow::Result<String> {
     match format {
         TreeFormat::Json => Ok(serde_json::to_string_pretty(lock)?),
         TreeFormat::Dot => Ok(render_dot(lock, show_constraints)),
         TreeFormat::Mermaid => Ok(render_mermaid(lock, show_constraints)),
-        TreeFormat::Text => Ok(render_text(lock, show_constraints, duplicates_only)),
+        TreeFormat::Text => Ok(render_text(
+            lock,
+            show_constraints,
+            duplicates_only,
+            workspace_mode,
+        )),
     }
 }
 
-fn render_text(lock: &VeylLockfile, show_constraints: bool, duplicates_only: bool) -> String {
+fn render_text(
+    lock: &VeylLockfile,
+    show_constraints: bool,
+    duplicates_only: bool,
+    workspace_mode: bool,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("● {}\n", lock.root_package));
 
@@ -31,23 +42,20 @@ fn render_text(lock: &VeylLockfile, show_constraints: bool, duplicates_only: boo
         }
     }
 
-    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, pkg) in &lock.packages {
-        for dep in &pkg.dependencies {
-            children
-                .entry(name.as_str())
-                .or_default()
-                .push(dep.as_str());
-        }
-    }
-
-    // Roots are packages in lockfile not referenced by another locked package, or all top-level if none
-    let mut roots: Vec<&str> = lock
-        .packages
-        .keys()
-        .map(String::as_str)
-        .filter(|n| !parents.contains_key(*n))
-        .collect();
+    // Roots are workspace members (when workspace_mode) or packages not referenced by another locked package
+    let mut roots: Vec<&str> = if workspace_mode {
+        lock.packages
+            .iter()
+            .filter(|(_, p)| p.source.starts_with("workspace+"))
+            .map(|(k, _)| k.as_str())
+            .collect()
+    } else {
+        lock.packages
+            .keys()
+            .map(String::as_str)
+            .filter(|n| !parents.contains_key(*n))
+            .collect()
+    };
     if roots.is_empty() {
         roots = lock.packages.keys().map(String::as_str).collect();
     }

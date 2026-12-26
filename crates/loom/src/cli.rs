@@ -36,11 +36,13 @@ pub enum Command {
     /// Update dependencies within SemVer and constraint bounds
     Update(UpdateArgs),
     /// Verify that all required_constraints are satisfied and no cycles exist
-    Check(JsonArgs),
+    Check(CheckArgs),
     /// Recompute BLAKE3 checksums for root package and all locked dependencies
     Verify(VerifyArgs),
     /// Render the deterministic dependency DAG
     Tree(TreeArgs),
+    /// Explain why a package or temporal constraint is in veyl.lock
+    Why(WhyArgs),
     /// Build a reproducible canonical .vylpkg archive
     Pack(PackArgs),
     /// Verify, pack, and publish a .vylpkg archive to a Loom registry
@@ -90,12 +92,16 @@ pub struct AddArgs {
     #[arg(long = "require-constraint")]
     pub required_constraints: Vec<String>,
     #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
     pub json: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct RemoveArgs {
     pub name: String,
+    #[arg(long)]
+    pub dry_run: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -117,7 +123,13 @@ pub struct LockArgs {
     #[arg(long)]
     pub check: bool,
     #[arg(long)]
+    pub repair: bool,
+    #[arg(long)]
     pub offline: bool,
+    #[arg(long)]
+    pub workspace: bool,
+    #[arg(short = 'p', long = "package")]
+    pub package: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -132,11 +144,25 @@ pub struct UpdateArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CheckArgs {
+    #[arg(long)]
+    pub workspace: bool,
+    #[arg(short = 'p', long = "package")]
+    pub package: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct VerifyArgs {
     #[arg(long)]
     pub strict: bool,
     #[arg(long)]
     pub offline: bool,
+    #[arg(long)]
+    pub workspace: bool,
+    #[arg(short = 'p', long = "package")]
+    pub package: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -155,14 +181,31 @@ pub struct TreeArgs {
     pub duplicates: bool,
     #[arg(long)]
     pub constraints: bool,
+    #[arg(long)]
+    pub workspace: bool,
     #[arg(long, value_enum, default_value_t = TreeFormat::Text)]
     pub format: TreeFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct WhyArgs {
+    /// Package name to trace in veyl.lock
+    pub target: Option<String>,
+    /// Temporal constraint name to trace (exports & requirements)
+    #[arg(long)]
+    pub constraint: Option<String>,
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct PackArgs {
     #[arg(long)]
     pub out: Option<PathBuf>,
+    #[arg(long)]
+    pub workspace: bool,
+    #[arg(short = 'p', long = "package")]
+    pub package: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -173,6 +216,10 @@ pub struct PublishArgs {
     pub dry_run: bool,
     #[arg(long)]
     pub skip_verify: bool,
+    #[arg(long)]
+    pub workspace: bool,
+    #[arg(short = 'p', long = "package")]
+    pub package: Option<String>,
     /// Optional 32-byte Ed25519 hex secret key for provenance attestation
     #[arg(long, env = "LOOM_SIGN_KEY")]
     pub sign_key: Option<String>,

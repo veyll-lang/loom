@@ -73,7 +73,7 @@
         return '<span class="constraint-chip">' + esc(cName) + '</span>';
       }).join("");
       card.innerHTML =
-        '<div class="pkg-head"><span class="pkg-name">' + esc(pkg.name) + '</span><span class="pkg-ver">v' + esc(pkg.latest_version) + '</span></div>' +
+        '<div class="pkg-head"><span class="pkg-name"><img src="/assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + '</span><span class="pkg-ver">v' + esc(pkg.latest_version) + '</span></div>' +
         '<p class="pkg-desc">' + esc(pkg.description || "No description provided.") + '</p>' +
         '<div class="pkg-meta">' + marker + chips + '</div>';
       card.addEventListener("click", function () { openDetail(pkg.name); });
@@ -118,7 +118,7 @@
 
     detailContent.innerHTML =
       '<div class="detail-card">' +
-      '<div class="pkg-head"><span class="pkg-name">' + esc(pkg.name) + '</span><span class="pkg-ver mono">v' + esc(latest.vers) + ' · ' + pkg.downloads + ' downloads</span></div>' +
+      '<div class="pkg-head"><span class="pkg-name"><img src="/assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + '</span><span class="pkg-ver mono">v' + esc(latest.vers) + ' · ' + pkg.downloads + ' downloads</span></div>' +
       '<p class="pkg-desc">' + esc(pkg.description || "") + '</p>' +
       '<div class="detail-cmd"><span>loom add ' + esc(pkg.name) + '@' + esc(latest.vers) + '</span><span class="mono badge-ok">' + esc(latest.cksum) + '</span></div>' +
       '<h3>Exported Temporal Constraints</h3><ul>' + defs + '</ul>' +

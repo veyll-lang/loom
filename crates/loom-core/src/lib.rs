@@ -10,6 +10,7 @@ pub mod error;
 pub mod index;
 pub mod manifest;
 pub mod pkg;
+pub mod workspace;
 
 pub use attestation::{sign_attestation, verify_attestation, PackageAttestation, SigningKeyPair};
 pub use error::LoomError;
@@ -18,11 +19,13 @@ pub use index::{
     DEFAULT_REGISTRY_URL,
 };
 pub use manifest::{
-    collect_exported_constraints, compute_package_checksum, load_lockfile, load_manifest,
-    scan_vyl_constraints, validate_package_name, write_lockfile, write_manifest, DependencySpec,
-    DetailedDependency, LockedPackage, PackageMeta, VeylLockfile, VeylManifest,
+    collect_exported_constraints, compute_package_checksum, detect_lockfile_conflicts,
+    extract_conflict_hints, load_lockfile, load_manifest, normalize_rel_path, scan_vyl_constraints,
+    validate_package_name, write_lockfile, write_manifest, DependencySpec, DetailedDependency,
+    LockedPackage, PackageMeta, VeylLockfile, VeylManifest,
 };
 pub use pkg::{
     inspect_archive, pack_package, unpack_package, verify_archive_checksum, ArchiveInspection,
     PackedArchive, UnpackReport,
 };
+pub use workspace::{load_workspace, Workspace, WorkspaceConfig, WorkspaceMember};

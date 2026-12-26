@@ -184,6 +184,13 @@ fn handle_request(mut req: Request, storage: &ServerStorage, require_auth: bool)
         ));
         return;
     }
+    if method == Method::Get && path == "/assets/vylpkg-icon.svg" {
+        let _ = req.respond(asset_response(
+            loom_web::VYLPKG_ICON_SVG,
+            "image/svg+xml; charset=utf-8",
+        ));
+        return;
+    }
 
     // Health
     if method == Method::Get && path == "/health" {

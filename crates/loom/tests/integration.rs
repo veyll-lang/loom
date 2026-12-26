@@ -310,6 +310,167 @@ fn test_end_to_end_registry_workflow() {
     .status
     .success());
 
+    // 9. v0.2.0: --dry-run on add and remove leaves veyl.toml and veyl.lock untouched
+    let toml_before = std::fs::read_to_string(app_dir.join("veyl.toml")).unwrap();
+    let lock_before = std::fs::read_to_string(app_dir.join("veyl.lock")).unwrap();
+    let dry_add = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["add", "ledger-core@^1.0", "--dry-run", "--json"],
+    );
+    assert!(dry_add.status.success());
+    assert_eq!(
+        std::fs::read_to_string(app_dir.join("veyl.toml")).unwrap(),
+        toml_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(app_dir.join("veyl.lock")).unwrap(),
+        lock_before
+    );
+
+    let dry_rm = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["remove", "ledger-audit", "--dry-run", "--json"],
+    );
+    assert!(dry_rm.status.success());
+    assert_eq!(
+        std::fs::read_to_string(app_dir.join("veyl.toml")).unwrap(),
+        toml_before
+    );
+
+    // 10. v0.2.0: `loom why` for package & constraint
+    let why_pkg = run_loom(&app_dir, &loom_home, &reg_url, &["why", "ledger-core"]);
+    assert!(why_pkg.status.success());
+    assert!(String::from_utf8_lossy(&why_pkg.stdout).contains("ledger-audit@1.0.0"));
+
+    let why_con = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["why", "--constraint", "AuditTrail", "--json"],
+    );
+    assert!(why_con.status.success());
+    assert!(String::from_utf8_lossy(&why_con.stdout).contains("ledger-audit@1.0.0"));
+
+    // 11. v0.2.0: `loom lock --repair` on git-conflicted veyl.lock
+    let corrupted_lock = format!(
+        "<<<<<<< HEAD\n{}\n=======\ncorrupt\n>>>>>>> branch\n",
+        lock_before
+    );
+    std::fs::write(app_dir.join("veyl.lock"), corrupted_lock).unwrap();
+    let repair_out = run_loom(&app_dir, &loom_home, &reg_url, &["lock", "--repair"]);
+    assert!(
+        repair_out.status.success(),
+        "lock --repair failed: {}",
+        String::from_utf8_lossy(&repair_out.stderr)
+    );
+    assert!(
+        run_loom(&app_dir, &loom_home, &reg_url, &["lock", "--check"])
+            .status
+            .success()
+    );
+
+    // 12. v0.2.0: Multi-package workspace + [patch] override + PubGrub Levenshtein hint
+    let ws_dir = tmp.path().join("ws-root");
+    std::fs::create_dir_all(ws_dir.join("crates/ws-core/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("crates/ws-app/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("local-patch/src")).unwrap();
+
+    std::fs::write(
+        ws_dir.join("local-patch/veyl.toml"),
+        "[package]\nname = \"ledger-core\"\nversion = \"1.2.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("local-patch/src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        ws_dir.join("veyl.toml"),
+        r#"[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+ledger-core = { version = "^1.0", required_constraints = ["NonNeg"] }
+
+[workspace.constraints]
+WsGlobal = "forall t: t >= 0"
+
+[patch.default]
+ledger-core = { path = "local-patch" }
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        ws_dir.join("crates/ws-core/veyl.toml"),
+        "[package]\nname = \"ws-core\"\nversion = \"0.1.0\"\n\n[dependencies]\nledger-core = { workspace = true }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/ws-core/src/lib.vyl"),
+        "state C(t) : Int = 0\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        ws_dir.join("crates/ws-app/veyl.toml"),
+        "[package]\nname = \"ws-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nws-core = { version = \"^0.1\", path = \"../ws-core\" }\nledger-core = { workspace = true }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/ws-app/src/main.vyl"),
+        "state A(t) : Int = 1\n",
+    )
+    .unwrap();
+
+    assert!(
+        run_loom(&ws_dir, &loom_home, &reg_url, &["lock", "--workspace"])
+            .status
+            .success()
+    );
+    assert!(
+        run_loom(&ws_dir, &loom_home, &reg_url, &["check", "--workspace"])
+            .status
+            .success()
+    );
+    assert!(
+        run_loom(&ws_dir, &loom_home, &reg_url, &["verify", "--workspace"])
+            .status
+            .success()
+    );
+
+    let ws_tree = run_loom(
+        &ws_dir,
+        &loom_home,
+        &reg_url,
+        &["tree", "--workspace", "--duplicates"],
+    );
+    assert!(ws_tree.status.success());
+    assert!(String::from_utf8_lossy(&ws_tree.stdout).contains("▲ ledger-core@1.2.0"));
+
+    // Typo constraint triggers Levenshtein hint in PubGrub conflict output
+    let bad_ws_add = run_loom(
+        &ws_dir.join("crates/ws-core"),
+        &loom_home,
+        &reg_url,
+        &[
+            "add",
+            "ledger-core@^1.0",
+            "--require-constraint",
+            "NonNe",
+            "--dry-run",
+        ],
+    );
+    assert!(!bad_ws_add.status.success());
+    let stderr_str = String::from_utf8_lossy(&bad_ws_add.stderr);
+    assert!(stderr_str.contains("Did you mean 'NonNeg'"));
+
     // Silence unused imports warning if any
     let _ = pack_package;
     let _ = sign_attestation;

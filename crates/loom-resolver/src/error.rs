@@ -24,14 +24,52 @@ impl From<ConflictReport> for ResolveError {
     }
 }
 
+/// One step in a minimal PubGrub-style conflict derivation chain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DerivationStep {
+    pub parent: String,
+    pub dependency: String,
+    pub version_req: String,
+    #[serde(default)]
+    pub required_constraints: Vec<String>,
+    pub note: String,
+}
+
 /// Structured conflict explanation with WCAG 2.1 AA geometric marker (`✕`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Error)]
-#[error("{message}")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictReport {
     pub cause: ConflictCause,
     pub package: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derivation_chain: Vec<DerivationStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
 }
+
+impl std::fmt::Display for ConflictReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)?;
+        for step in &self.derivation_chain {
+            let cons = if step.required_constraints.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", step.required_constraints.join(", "))
+            };
+            write!(
+                f,
+                "\n  because {} depends on {} ({}{}): {}",
+                step.parent, step.dependency, step.version_req, cons, step.note
+            )?;
+        }
+        if let Some(hint) = &self.remediation {
+            write!(f, "\n  hint: {}", hint)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ConflictReport {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -82,6 +120,10 @@ pub enum ResolutionWarning {
         chosen_version: String,
         requirers: Vec<String>,
     },
+    PatchedDependency {
+        package: String,
+        source: String,
+    },
 }
 
 impl std::fmt::Display for ResolutionWarning {
@@ -109,6 +151,45 @@ impl std::fmt::Display for ResolutionWarning {
                 chosen_version,
                 requirers.join(", ")
             ),
+            ResolutionWarning::PatchedDependency { package, source } => write!(
+                f,
+                "▲ Dependency '{}' overridden by [patch] ({})",
+                package, source
+            ),
         }
     }
+}
+
+/// Deterministic Levenshtein edit distance for `"did you mean ...?"` remediation hints.
+pub fn levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+
+    for (i, &ca) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b_chars.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
+}
+
+/// Find the closest candidate string within a reasonable edit distance.
+pub fn closest_match<'a>(
+    needle: &str,
+    candidates: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let max_dist = (needle.len() / 2).clamp(2, 4);
+    let mut best: Option<(usize, &'a str)> = None;
+    for cand in candidates {
+        let d = levenshtein(needle, cand);
+        if d <= max_dist && best.is_none_or(|(bd, bstr)| (d, cand) < (bd, bstr)) {
+            best = Some((d, cand));
+        }
+    }
+    best.map(|(_, s)| s)
 }

@@ -52,4 +52,7 @@ pub enum LoomError {
 
     #[error("Attestation verification failed: {0}")]
     AttestationFailed(String),
+
+    #[error("Invalid workspace configuration: {0}")]
+    InvalidWorkspace(String),
 }

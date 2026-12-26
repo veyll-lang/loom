@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Added
+- `loom-core`: Multi-package `[workspace]` support (`members`, `exclude`, `[workspace.dependencies]`, `[workspace.constraints]`, `workspace = true` inheritance, and deterministic Kahn topological member ordering), `[patch]` table parsing, canonical `normalize_rel_path` for cross-platform `path+` sources, and `detect_lockfile_conflicts` / `extract_conflict_hints` for lockfile repair.
+- `loom-resolver`: Unified `resolve_workspace` solver, `[patch.<registry>]` local path and version overrides (`▲ PatchedDependency` warnings), minimal PubGrub-style `DerivationStep` conflict chains with Levenshtein `"did you mean ...?"` and upgrade remediation hints, full `name@version` cycle chains, and `explain_why_package` / `explain_why_constraint`.
+- `loom`: Added `loom why [<pkg>] [--constraint <Name>] [--json]`, `--workspace` and `-p / --package` flags across `lock`/`check`/`verify`/`tree`/`pack`/`publish`, `loom tree --workspace --duplicates`, `--dry-run` for `add` and `remove`, and `loom lock --repair` for recovering from Git-conflicted `veyl.lock` files.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added
@@ -16,5 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/veyll-lang/loom/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/veyll-lang/loom/releases/tag/v0.1.0

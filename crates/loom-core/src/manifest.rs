@@ -14,6 +14,8 @@ pub struct VeylManifest {
     pub dependencies: BTreeMap<String, DependencySpec>,
     #[serde(default)]
     pub constraints: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub patch: BTreeMap<String, BTreeMap<String, DependencySpec>>,
 }
 
 /// Package metadata section `[package]`.
@@ -87,6 +89,12 @@ pub struct DetailedDependency {
     pub required_constraints: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub workspace: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn default_version_req() -> String {
@@ -328,4 +336,99 @@ pub fn collect_exported_constraints(dir: &Path, manifest: &VeylManifest) -> BTre
         exported.insert(key.clone());
     }
     exported
+}
+
+/// Compute a canonical forward-slash relative path from `from` directory to `to` path,
+/// stripping Windows `\\?\` UNC prefixes and normalizing separators for cross-platform `veyl.lock`.
+pub fn normalize_rel_path(from: &Path, to: &Path) -> String {
+    let from_norm = strip_verbatim_prefix(from);
+    let to_norm = strip_verbatim_prefix(to);
+    let from_comps: Vec<std::path::Component<'_>> = from_norm.components().collect();
+    let to_comps: Vec<std::path::Component<'_>> = to_norm.components().collect();
+
+    let mut common = 0usize;
+    while common < from_comps.len()
+        && common < to_comps.len()
+        && from_comps[common] == to_comps[common]
+    {
+        common += 1;
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    for c in &from_comps[common..] {
+        if matches!(c, std::path::Component::Normal(_)) {
+            parts.push("..".to_string());
+        }
+    }
+    for c in &to_comps[common..] {
+        if let std::path::Component::Normal(s) = c {
+            parts.push(s.to_string_lossy().to_string());
+        }
+    }
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn strip_verbatim_prefix(p: &Path) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(stripped)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// Return `true` if `raw` contains Git merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`).
+pub fn detect_lockfile_conflicts(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        line.starts_with("<<<<<<<") || line.starts_with("=======") || line.starts_with(">>>>>>>")
+    })
+}
+
+/// Extract non-conflicting `[packages.<name>]` version pins from a conflicted or partially
+/// corrupted `veyl.lock` string so `loom lock --repair` can preserve compatible pins.
+pub fn extract_conflict_hints(raw: &str) -> BTreeMap<String, String> {
+    let mut hints = BTreeMap::new();
+    let mut in_conflict = false;
+    let mut current_pkg: Option<String> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("<<<<<<<") {
+            in_conflict = true;
+            current_pkg = None;
+            continue;
+        }
+        if trimmed.starts_with(">>>>>>>") {
+            in_conflict = false;
+            current_pkg = None;
+            continue;
+        }
+        if in_conflict || trimmed.starts_with("=======") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("[packages.") {
+            if let Some(name) = rest.strip_suffix(']') {
+                current_pkg = Some(name.trim_matches('"').to_string());
+                continue;
+            }
+        } else if trimmed.starts_with('[') {
+            current_pkg = None;
+            continue;
+        }
+        if let Some(pkg) = &current_pkg {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == "version" {
+                    let ver = v.trim().trim_matches('"').to_string();
+                    if semver::Version::parse(&ver).is_ok() {
+                        hints.insert(pkg.clone(), ver);
+                    }
+                }
+            }
+        }
+    }
+    hints
 }

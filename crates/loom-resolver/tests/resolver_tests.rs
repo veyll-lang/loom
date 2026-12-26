@@ -141,6 +141,7 @@ fn test_yanked_skipped_fresh_and_warned_when_locked() {
         existing_lock: Some(pinned),
         upgrade_targets: None,
         allow_yanked_from_lock: true,
+        ..Default::default()
     };
     let locked_res = resolve_project(dir.path(), &idx, &opts).unwrap();
     assert_eq!(locked_res.lockfile.packages["core"].version, "1.1.0");
@@ -210,8 +211,104 @@ fn test_cycle_detection_in_registry_deps() {
             existing_lock: Some(locked_old),
             upgrade_targets: Some(targets),
             allow_yanked_from_lock: true,
+            ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(upgraded.lockfile.packages["x"].version, "1.1.0");
+}
+
+#[test]
+fn test_workspace_resolution_patch_override_and_why() {
+    use loom_core::load_workspace;
+    use loom_resolver::{explain_why_constraint, explain_why_package, resolve_workspace};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("crates/lib-a/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/app-b/src")).unwrap();
+    std::fs::create_dir_all(root.join("patched-shared/src")).unwrap();
+
+    std::fs::write(
+        root.join("patched-shared/veyl.toml"),
+        "[package]\nname = \"shared\"\nversion = \"1.2.0\"\n\n[constraints]\nNonNeg = \"forall t: X(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("patched-shared/src/lib.vyl"),
+        "state X(t) : Int = 0\nconstraint NonNeg { forall t: X(t) >= 0 }\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        root.join("veyl.toml"),
+        r#"[workspace]
+members = ["crates/*"]
+
+[patch.default]
+shared = { path = "patched-shared" }
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        root.join("crates/lib-a/veyl.toml"),
+        "[package]\nname = \"lib-a\"\nversion = \"1.0.0\"\n\n[dependencies]\nshared = { version = \"^1.0\", required_constraints = [\"NonNeg\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/lib-a/src/lib.vyl"),
+        "state A(t) : Int = 1\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        root.join("crates/app-b/veyl.toml"),
+        "[package]\nname = \"app-b\"\nversion = \"1.0.0\"\n\n[dependencies]\nlib-a = { version = \"^1.0\", path = \"../lib-a\" }\nshared = { version = \"^1.0\", required_constraints = [\"NonNeg\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/app-b/src/main.vyl"),
+        "state B(t) : Int = 2\n",
+    )
+    .unwrap();
+
+    let mut idx = InMemoryIndex::default();
+    idx.add_entry(entry("shared", "1.0.0", vec![], vec!["NonNeg"], false));
+
+    let ws = load_workspace(root).unwrap().unwrap();
+    let res = resolve_workspace(&ws, &idx, &ResolveOptions::default()).unwrap();
+    assert!(res.lockfile.packages["shared"]
+        .source
+        .starts_with("patch+path+"));
+    assert_eq!(res.lockfile.packages["shared"].version, "1.2.0");
+    assert!(res.warnings.iter().any(
+        |w| matches!(w, ResolutionWarning::PatchedDependency { package, .. } if package == "shared")
+    ));
+
+    let why_pkg = explain_why_package(&res.lockfile, "shared");
+    assert_eq!(why_pkg.resolved_version.as_deref(), Some("1.2.0"));
+    assert!(!why_pkg.paths.is_empty());
+
+    let why_con = explain_why_constraint(root, &res.lockfile, "NonNeg").unwrap();
+    assert!(why_con.exporters.iter().any(|e| e == "shared@1.2.0"));
+    assert_eq!(why_con.requirers.len(), 2);
+}
+
+#[test]
+fn test_pubgrub_derivation_and_levenshtein_remediation() {
+    let mut idx = InMemoryIndex::default();
+    idx.add_entry(entry("ledger", "1.0.0", vec![], vec!["NonNeg"], false));
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("veyl.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nledger = { version = \"^1.0\", required_constraints = [\"NonNe\"] }\n",
+    )
+    .unwrap();
+
+    let err = resolve_project(dir.path(), &idx, &ResolveOptions::default()).unwrap_err();
+    let rendered = err.to_string();
+    assert!(rendered.contains("because app@0.1.0 depends on ledger"));
+    assert!(rendered.contains("Did you mean 'NonNeg' instead of 'NonNe'?"));
 }

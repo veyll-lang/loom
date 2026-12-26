@@ -5,8 +5,16 @@ pub mod diff;
 pub mod error;
 pub mod index;
 pub mod solver;
+pub mod why;
 
 pub use diff::{diff_lockfiles, LockDiff, PackageChange};
-pub use error::{ConflictCause, ConflictReport, ResolutionWarning, ResolveError};
+pub use error::{
+    closest_match, levenshtein, ConflictCause, ConflictReport, DerivationStep, ResolutionWarning,
+    ResolveError,
+};
 pub use index::{InMemoryIndex, PackageIndex};
-pub use solver::{resolve_project, ConstraintCheckResult, ResolveOptions, ResolveResult};
+pub use solver::{
+    collect_active_patches, resolve_project, resolve_workspace, ConstraintCheckResult,
+    ResolveOptions, ResolveResult,
+};
+pub use why::{explain_why_constraint, explain_why_package, WhyConstraintReport, WhyPackageReport};

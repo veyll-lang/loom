@@ -49,9 +49,13 @@ Conventional package managers resolve only SemVer version ranges—they have no 
 
 ## Supported File Formats
 
-- <img src="./assets/veyll-manifest-file-icon.svg" width="16" align="absmiddle"> **`veyl.toml`** — Package manifest (`[package]`, `[dependencies]`, `[constraints]`).
-- <img src="./assets/veyll-lock-file-icon.svg" width="16" align="absmiddle"> **`veyl.lock`** — Deterministic BLAKE3 lockfile shared with `veyl`.
-- **`.vylpkg`** — Canonical zstd-compressed, BLAKE3-addressed package archive.
+- <img src="./assets/icons/veyll-manifest-icon.svg" width="16" align="absmiddle"> **`veyl.toml`** — Package manifest (`[package]`, `[dependencies]`, `[constraints]`).
+- <img src="./assets/icons/veyll-lock-icon.svg" width="16" align="absmiddle"> **`veyl.lock`** — Deterministic BLAKE3 lockfile shared with `veyl`.
+- <img src="./assets/icons/veyll-vylpkg-icon.svg" width="16" align="absmiddle"> **`.vylpkg`** — Canonical zstd-compressed, BLAKE3-addressed package archive.
+- <img src="./assets/icons/veyll-loomtoml-icon.svg" width="16" align="absmiddle"> **`loom.toml`** — Loom registry & workspace configuration.
+- <img src="./assets/icons/veyll-vyl-icon.svg" width="16" align="absmiddle"> **`.vyl`** — Veyll temporal source module.
+- <img src="./assets/icons/veyll-vylspec-icon.svg" width="16" align="absmiddle"> **`.vylspec`** — Formal temporal specification module.
+- <img src="./assets/icons/veyll-vyltest-icon.svg" width="16" align="absmiddle"> **`.vyltest`** — Deterministic temporal test suite.
 
 ---
 
@@ -88,16 +92,17 @@ loom serve --bind 127.0.0.1:7420 --data-dir ./loom-data
 | Command | Purpose |
 | :--- | :--- |
 | `loom init [--name=<pkg>] [--lib \| --bin]` | Scaffold `veyl.toml` (`edition = "2026"`) and `src/lib.vyl` or `src/main.vyl`. |
-| `loom add <pkg>[@<req>] [--path=<dir>] [--require-constraint=<Name>...]` | Add dependency, resolve SemVer + temporal constraints, update `veyl.lock`. |
-| `loom remove <pkg>` | Remove dependency from `veyl.toml` and prune `veyl.lock`. |
+| `loom add <pkg>[@<req>] [--path=<dir>] [--require-constraint=<Name>...] [--dry-run]` | Add dependency, resolve SemVer + temporal constraints, update `veyl.lock`. |
+| `loom remove <pkg> [--dry-run]` | Remove dependency from `veyl.toml` and prune `veyl.lock`. |
 | `loom install [--locked \| --frozen] [--offline]` | Materialize verified `.vylpkg` dependencies into `.loom/deps/`. |
-| `loom lock [--check] [--offline] [--json]` | Deterministically resolve `veyl.toml` → `veyl.lock` or verify zero drift. |
+| `loom lock [--check] [--repair] [--workspace] [-p <pkg>] [--offline] [--json]` | Deterministically resolve `veyl.toml` → `veyl.lock`, repair conflicted lockfiles, or verify zero drift. |
 | `loom update [<pkg>] [--dry-run] [--json]` | Upgrade dependencies within SemVer & constraint bounds and show diff. |
-| `loom check [--json]` | Verify `required_constraints ⊆ exported_constraints` and cycle freedom. |
-| `loom verify [--strict] [--json]` | Recompute BLAKE3 checksums for root and all locked dependencies. |
-| `loom tree [--duplicates] [--constraints] [--format text\|dot\|mermaid\|json]` | Render deterministic dependency & constraint DAG. |
-| `loom pack [--out=<file.vylpkg>]` | Build a reproducible canonical `.vylpkg` archive. |
-| `loom publish [--dry-run] [--skip-verify] [--sign-key=<hex>]` | Verify `veyl check --timeline=all`, pack, optionally sign, and publish. |
+| `loom check [--workspace] [-p <pkg>] [--json]` | Verify `required_constraints ⊆ exported_constraints` and cycle freedom. |
+| `loom verify [--strict] [--workspace] [-p <pkg>] [--json]` | Recompute BLAKE3 checksums for root and all locked dependencies. |
+| `loom tree [--workspace] [--duplicates] [--constraints] [--format text\|dot\|mermaid\|json]` | Render deterministic dependency & constraint DAG. |
+| `loom why [<pkg>] [--constraint=<Name>] [--json]` | Trace why a package or temporal constraint is present in `veyl.lock`. |
+| `loom pack [--out=<file.vylpkg>] [--workspace] [-p <pkg>]` | Build a reproducible canonical `.vylpkg` archive. |
+| `loom publish [--dry-run] [--skip-verify] [--workspace] [-p <pkg>] [--sign-key=<hex>]` | Verify `veyl check --timeline=all`, pack, optionally sign, and publish. |
 | `loom yank [--undo] <pkg>@<ver> [--reason=<msg>]` | Mark or unmark a published version as yanked (`▲`). |
 | `loom search [--constraint=<Name>] [--limit=<N>] [--json] <query>` | Search registry packages by name, keyword, or exported constraint. |
 | `loom info [--json] <pkg>[@<ver>]` | Inspect package versions, BLAKE3 checksums, and exported constraints. |

@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
-use crate::error::{ConflictCause, ConflictReport, ResolutionWarning, ResolveError};
+use crate::error::{
+    closest_match, ConflictCause, ConflictReport, DerivationStep, ResolutionWarning, ResolveError,
+};
 use crate::index::PackageIndex;
 use loom_core::{
-    collect_exported_constraints, compute_package_checksum, load_manifest, DependencySpec,
-    IndexEntry, LockedPackage, VeylLockfile,
+    collect_exported_constraints, compute_package_checksum, load_manifest, normalize_rel_path,
+    DependencySpec, IndexEntry, LockedPackage, VeylLockfile, Workspace,
 };
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,8 @@ pub struct ResolveOptions {
     pub existing_lock: Option<VeylLockfile>,
     pub upgrade_targets: Option<BTreeSet<String>>,
     pub allow_yanked_from_lock: bool,
+    pub patches: BTreeMap<String, DependencySpec>,
+    pub patch_base_dir: Option<PathBuf>,
 }
 
 impl Default for ResolveOptions {
@@ -25,6 +29,8 @@ impl Default for ResolveOptions {
             existing_lock: None,
             upgrade_targets: None,
             allow_yanked_from_lock: true,
+            patches: BTreeMap::new(),
+            patch_base_dir: None,
         }
     }
 }
@@ -40,7 +46,7 @@ pub struct ConstraintCheckResult {
     pub satisfied: bool,
 }
 
-/// Result of resolving a Veyll project's dependencies.
+/// Result of resolving a Veyll project's or workspace's dependencies.
 #[derive(Debug, Clone)]
 pub struct ResolveResult {
     pub lockfile: VeylLockfile,
@@ -64,6 +70,29 @@ struct ChosenRegistryPkg {
     requirers: Vec<String>,
 }
 
+/// Flatten `[patch.<registry>]` tables for the active `registry_url` (or `"default"`/`"registry"`).
+pub fn collect_active_patches(
+    patch_tables: &BTreeMap<String, BTreeMap<String, DependencySpec>>,
+    registry_url: &str,
+) -> BTreeMap<String, DependencySpec> {
+    let mut out = BTreeMap::new();
+    let norm_reg = registry_url.trim_end_matches('/');
+    for (table_key, entries) in patch_tables {
+        let tk = table_key.trim_end_matches('/');
+        if tk == "default"
+            || tk == "registry"
+            || tk == "crates-io"
+            || tk == norm_reg
+            || tk == "https://loom.veyll.org"
+        {
+            for (pkg, spec) in entries {
+                out.insert(pkg.clone(), spec.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Resolve `veyl.toml` in `project_dir` against `index`, enforcing both SemVer ranges
 /// and temporal `required_constraints ⊆ exported_constraints`.
 pub fn resolve_project(
@@ -80,41 +109,439 @@ pub fn resolve_project(
         root_manifest.package.name, root_manifest.package.version
     );
 
+    let mut effective_patches = collect_active_patches(&root_manifest.patch, index.source_url());
+    for (k, v) in &options.patches {
+        effective_patches.insert(k.clone(), v.clone());
+    }
+    let patch_base = options
+        .patch_base_dir
+        .clone()
+        .unwrap_or_else(|| canon_root.clone());
+
     let mut path_packages: BTreeMap<String, LockedPackage> = BTreeMap::new();
-    let mut visiting_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut visiting_paths: BTreeSet<(PathBuf, String)> = BTreeSet::new();
     let mut visited_paths: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut registry_roots: Vec<(String, Requirement)> = Vec::new();
     let mut constraint_checks: Vec<ConstraintCheckResult> = Vec::new();
+    let mut warnings: Vec<ResolutionWarning> = Vec::new();
+    let mut patched_recorded: BTreeSet<String> = BTreeSet::new();
 
-    visiting_paths.insert(canon_root.clone());
+    visiting_paths.insert((canon_root.clone(), root_label.clone()));
 
     for (dep_name, dep_spec) in &root_manifest.dependencies {
+        if let Some(patch_spec) = effective_patches.get(dep_name) {
+            if let Some(rel_path) = patch_spec.path() {
+                if patched_recorded.insert(dep_name.clone()) {
+                    warnings.push(ResolutionWarning::PatchedDependency {
+                        package: dep_name.clone(),
+                        source: format!("path+{}", rel_path),
+                    });
+                }
+                resolve_path_dep(
+                    dep_name,
+                    patch_spec,
+                    Some(dep_spec.required_constraints()),
+                    true,
+                    &root_label,
+                    &patch_base,
+                    &canon_root,
+                    &effective_patches,
+                    &patch_base,
+                    &mut visiting_paths,
+                    &mut visited_paths,
+                    &mut path_packages,
+                    &mut registry_roots,
+                    &mut constraint_checks,
+                    &mut warnings,
+                    &mut patched_recorded,
+                )?;
+                continue;
+            }
+        }
+
         if dep_spec.path().is_some() {
             resolve_path_dep(
                 dep_name,
                 dep_spec,
+                None,
+                false,
                 &root_label,
                 &canon_root,
+                &canon_root,
+                &effective_patches,
+                &patch_base,
                 &mut visiting_paths,
                 &mut visited_paths,
                 &mut path_packages,
                 &mut registry_roots,
                 &mut constraint_checks,
+                &mut warnings,
+                &mut patched_recorded,
             )?;
         } else {
-            let req = parse_req(&root_label, dep_name, dep_spec)?;
+            let effective_spec = effective_patches.get(dep_name).unwrap_or(dep_spec);
+            if effective_patches.contains_key(dep_name) && patched_recorded.insert(dep_name.clone())
+            {
+                warnings.push(ResolutionWarning::PatchedDependency {
+                    package: dep_name.clone(),
+                    source: effective_spec.version_req().to_string(),
+                });
+            }
+            let req = parse_req(&root_label, dep_name, effective_spec)?;
             registry_roots.push((dep_name.clone(), req));
         }
     }
 
-    // Solve registry dependency graph deterministically with backtracking.
+    let (chosen, active_reqs) = solve_registry_graph(
+        &root_manifest.package.name,
+        &registry_roots,
+        &effective_patches,
+        &patch_base,
+        &canon_root,
+        index,
+        options,
+        &mut path_packages,
+        &mut visiting_paths,
+        &mut visited_paths,
+        &mut constraint_checks,
+        &mut warnings,
+        &mut patched_recorded,
+    )?;
+
+    finalize_lockfile(
+        root_label,
+        root_checksum,
+        path_packages,
+        chosen,
+        active_reqs,
+        constraint_checks,
+        warnings,
+    )
+}
+
+/// Resolve all members of a multi-package `Workspace` into one unified deterministic `VeylLockfile`.
+pub fn resolve_workspace(
+    ws: &Workspace,
+    index: &dyn PackageIndex,
+    options: &ResolveOptions,
+) -> Result<ResolveResult, ResolveError> {
+    let root_checksum = ws.compute_root_checksum()?;
+    let root_label = if let Some(rp) = &ws.root_package {
+        format!("{}@{}", rp.package.name, rp.package.version)
+    } else {
+        let dir_name = ws
+            .root_dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "workspace".to_string());
+        format!("workspace:{}", dir_name)
+    };
+
+    let mut effective_patches = collect_active_patches(&ws.patch, index.source_url());
+    for (k, v) in &options.patches {
+        effective_patches.insert(k.clone(), v.clone());
+    }
+    let patch_base = options
+        .patch_base_dir
+        .clone()
+        .unwrap_or_else(|| ws.root_dir.clone());
+
+    let mut packages: BTreeMap<String, LockedPackage> = BTreeMap::new();
+    let mut visiting_paths: BTreeSet<(PathBuf, String)> = BTreeSet::new();
+    let mut visited_paths: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut registry_roots: Vec<(String, Requirement)> = Vec::new();
+    let mut constraint_checks: Vec<ConstraintCheckResult> = Vec::new();
+    let mut warnings: Vec<ResolutionWarning> = Vec::new();
+    let mut patched_recorded: BTreeSet<String> = BTreeSet::new();
+
+    // First register every workspace member as a locked package and collect its dependencies.
+    for (m_name, member) in &ws.members {
+        let m_label = format!("{}@{}", member.name, member.version);
+        let cksum = compute_package_checksum(&member.abs_path)?;
+        let exported = collect_exported_constraints(&member.abs_path, &member.manifest);
+        let mut deps: Vec<String> = member.manifest.dependencies.keys().cloned().collect();
+        deps.sort();
+        visited_paths.insert(member.abs_path.clone(), m_name.clone());
+
+        packages.insert(
+            m_name.clone(),
+            LockedPackage {
+                name: member.name.clone(),
+                version: member.version.clone(),
+                source: format!("workspace+{}", member.rel_path),
+                checksum: cksum,
+                exported_constraints: exported.into_iter().collect(),
+                dependencies: deps,
+            },
+        );
+
+        visiting_paths.insert((member.abs_path.clone(), m_label.clone()));
+
+        for (dep_name, dep_spec) in &member.manifest.dependencies {
+            if let Some(target_member) = ws.members.get(dep_name) {
+                // Intra-workspace member edge: validate SemVer & required_constraints
+                let target_exported =
+                    collect_exported_constraints(&target_member.abs_path, &target_member.manifest);
+                let target_exported_vec: Vec<String> = target_exported.iter().cloned().collect();
+                if let Ok(req) = VersionReq::parse(dep_spec.version_req()) {
+                    if let Ok(ver) = Version::parse(&target_member.version) {
+                        if !req.matches(&ver) {
+                            return Err(ConflictReport {
+                                cause: ConflictCause::NoMatchingVersion {
+                                    required_by: m_label.clone(),
+                                    version_req: dep_spec.version_req().to_string(),
+                                    available: vec![target_member.version.clone()],
+                                },
+                                package: dep_name.clone(),
+                                message: format!(
+                                    "Workspace member '{}' has version {} which does not satisfy '{}' required by '{}'",
+                                    dep_name, target_member.version, dep_spec.version_req(), m_label
+                                ),
+                                derivation_chain: vec![DerivationStep {
+                                    parent: m_label,
+                                    dependency: dep_name.clone(),
+                                    version_req: dep_spec.version_req().to_string(),
+                                    required_constraints: dep_spec.required_constraints().to_vec(),
+                                    note: format!("workspace member is pinned at {}", target_member.version),
+                                }],
+                                remediation: Some(format!(
+                                    "Align version requirement in '{}/veyl.toml' with '{}@{}'",
+                                    member.rel_path, dep_name, target_member.version
+                                )),
+                            }
+                            .into());
+                        }
+                    }
+                }
+                let req_c: BTreeSet<String> =
+                    dep_spec.required_constraints().iter().cloned().collect();
+                let missing: BTreeSet<String> =
+                    req_c.difference(&target_exported).cloned().collect();
+                if !missing.is_empty() {
+                    let hint = build_constraint_remediation(
+                        &missing,
+                        &target_exported,
+                        dep_name,
+                        &target_member.version,
+                        &[],
+                    );
+                    return Err(ConflictReport {
+                        cause: ConflictCause::MissingConstraints {
+                            required_by: m_label.clone(),
+                            version: target_member.version.clone(),
+                            missing: missing.clone(),
+                            exported: target_exported.clone(),
+                        },
+                        package: dep_name.clone(),
+                        message: format!(
+                            "Constraint compatibility error: '{}' requires constraint(s) [{}] which are not exported by workspace member '{}' (exports: [{}])",
+                            m_label,
+                            missing.iter().cloned().collect::<Vec<_>>().join(", "),
+                            dep_name,
+                            target_exported_vec.join(", ")
+                        ),
+                        derivation_chain: vec![DerivationStep {
+                            parent: m_label,
+                            dependency: dep_name.clone(),
+                            version_req: dep_spec.version_req().to_string(),
+                            required_constraints: dep_spec.required_constraints().to_vec(),
+                            note: format!("exports [{}]", target_exported_vec.join(", ")),
+                        }],
+                        remediation: hint,
+                    }
+                    .into());
+                }
+                constraint_checks.push(ConstraintCheckResult {
+                    parent: m_label.clone(),
+                    dependency: dep_name.clone(),
+                    resolved_version: target_member.version.clone(),
+                    required_constraints: req_c.into_iter().collect(),
+                    exported_constraints: target_exported_vec,
+                    satisfied: true,
+                });
+                continue;
+            }
+
+            if let Some(patch_spec) = effective_patches.get(dep_name) {
+                if let Some(rel_path) = patch_spec.path() {
+                    if patched_recorded.insert(dep_name.clone()) {
+                        warnings.push(ResolutionWarning::PatchedDependency {
+                            package: dep_name.clone(),
+                            source: format!("path+{}", rel_path),
+                        });
+                    }
+                    resolve_path_dep(
+                        dep_name,
+                        patch_spec,
+                        Some(dep_spec.required_constraints()),
+                        true,
+                        &m_label,
+                        &patch_base,
+                        &ws.root_dir,
+                        &effective_patches,
+                        &patch_base,
+                        &mut visiting_paths,
+                        &mut visited_paths,
+                        &mut packages,
+                        &mut registry_roots,
+                        &mut constraint_checks,
+                        &mut warnings,
+                        &mut patched_recorded,
+                    )?;
+                    continue;
+                }
+            }
+
+            if dep_spec.path().is_some() {
+                resolve_path_dep(
+                    dep_name,
+                    dep_spec,
+                    None,
+                    false,
+                    &m_label,
+                    &member.abs_path,
+                    &ws.root_dir,
+                    &effective_patches,
+                    &patch_base,
+                    &mut visiting_paths,
+                    &mut visited_paths,
+                    &mut packages,
+                    &mut registry_roots,
+                    &mut constraint_checks,
+                    &mut warnings,
+                    &mut patched_recorded,
+                )?;
+            } else {
+                let effective_spec = effective_patches.get(dep_name).unwrap_or(dep_spec);
+                if effective_patches.contains_key(dep_name)
+                    && patched_recorded.insert(dep_name.clone())
+                {
+                    warnings.push(ResolutionWarning::PatchedDependency {
+                        package: dep_name.clone(),
+                        source: effective_spec.version_req().to_string(),
+                    });
+                }
+                let req = parse_req(&m_label, dep_name, effective_spec)?;
+                registry_roots.push((dep_name.clone(), req));
+            }
+        }
+
+        visiting_paths.remove(&(member.abs_path.clone(), m_label));
+    }
+
+    let (chosen, active_reqs) = solve_registry_graph(
+        &root_label,
+        &registry_roots,
+        &effective_patches,
+        &patch_base,
+        &ws.root_dir,
+        index,
+        options,
+        &mut packages,
+        &mut visiting_paths,
+        &mut visited_paths,
+        &mut constraint_checks,
+        &mut warnings,
+        &mut patched_recorded,
+    )?;
+
+    finalize_lockfile(
+        root_label,
+        root_checksum,
+        packages,
+        chosen,
+        active_reqs,
+        constraint_checks,
+        warnings,
+    )
+}
+
+type SolvedRegistryGraph = (
+    BTreeMap<String, ChosenRegistryPkg>,
+    BTreeMap<String, Vec<Requirement>>,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn solve_registry_graph(
+    root_name: &str,
+    registry_roots: &[(String, Requirement)],
+    effective_patches: &BTreeMap<String, DependencySpec>,
+    patch_base: &Path,
+    canon_root: &Path,
+    index: &dyn PackageIndex,
+    options: &ResolveOptions,
+    path_packages: &mut BTreeMap<String, LockedPackage>,
+    visiting_paths: &mut BTreeSet<(PathBuf, String)>,
+    visited_paths: &mut BTreeMap<PathBuf, String>,
+    constraint_checks: &mut Vec<ConstraintCheckResult>,
+    warnings: &mut Vec<ResolutionWarning>,
+    patched_recorded: &mut BTreeSet<String>,
+) -> Result<SolvedRegistryGraph, ResolveError> {
     let mut chosen: BTreeMap<String, ChosenRegistryPkg> = BTreeMap::new();
     let mut active_reqs: BTreeMap<String, Vec<Requirement>> = BTreeMap::new();
-    for (pkg, req) in &registry_roots {
+    for (pkg, req) in registry_roots {
         active_reqs
             .entry(pkg.clone())
             .or_default()
             .push(req.clone());
+    }
+
+    // Apply any transitive `[patch]` path overrides before registry backtracking.
+    let mut queue: Vec<String> = active_reqs.keys().cloned().collect();
+    let mut handled_patched = BTreeSet::new();
+    while let Some(pkg_name) = queue.pop() {
+        if !handled_patched.insert(pkg_name.clone()) {
+            continue;
+        }
+        if let Some(patch_spec) = effective_patches.get(&pkg_name) {
+            if let Some(rel_path) = patch_spec.path() {
+                if patched_recorded.insert(pkg_name.clone()) {
+                    warnings.push(ResolutionWarning::PatchedDependency {
+                        package: pkg_name.clone(),
+                        source: format!("path+{}", rel_path),
+                    });
+                }
+                let combined_req: Vec<String> = active_reqs
+                    .get(&pkg_name)
+                    .map(|rs| {
+                        rs.iter()
+                            .flat_map(|r| r.required_constraints.iter().cloned())
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let parent_lbl = active_reqs
+                    .get(&pkg_name)
+                    .and_then(|rs| rs.first())
+                    .map(|r| r.required_by.as_str())
+                    .unwrap_or(root_name);
+                let mut extra_reg = Vec::new();
+                resolve_path_dep(
+                    &pkg_name,
+                    patch_spec,
+                    Some(&combined_req),
+                    true,
+                    parent_lbl,
+                    patch_base,
+                    canon_root,
+                    effective_patches,
+                    patch_base,
+                    visiting_paths,
+                    visited_paths,
+                    path_packages,
+                    &mut extra_reg,
+                    constraint_checks,
+                    warnings,
+                    patched_recorded,
+                )?;
+                active_reqs.remove(&pkg_name);
+                for (en, er) in extra_reg {
+                    active_reqs.entry(en.clone()).or_default().push(er);
+                    queue.push(en);
+                }
+            }
+        }
     }
 
     let mut last_conflict: Option<ConflictReport> = None;
@@ -123,6 +550,7 @@ pub fn resolve_project(
         &mut chosen,
         index,
         options,
+        effective_patches,
         &mut last_conflict,
     )?;
 
@@ -132,19 +560,28 @@ pub fn resolve_project(
                 cause: ConflictCause::DiamondConflict {
                     requirements: Vec::new(),
                 },
-                package: root_manifest.package.name.clone(),
+                package: root_name.to_string(),
                 message: "Unable to satisfy all version and temporal constraint requirements"
                     .to_string(),
+                derivation_chain: Vec::new(),
+                remediation: None,
             }
         })));
     }
 
-    // Cycle detection across chosen registry packages
     detect_registry_cycles(&chosen)?;
+    Ok((chosen, active_reqs))
+}
 
-    let mut packages = path_packages;
-    let mut warnings = Vec::new();
-
+fn finalize_lockfile(
+    root_label: String,
+    root_checksum: String,
+    mut packages: BTreeMap<String, LockedPackage>,
+    chosen: BTreeMap<String, ChosenRegistryPkg>,
+    active_reqs: BTreeMap<String, Vec<Requirement>>,
+    mut constraint_checks: Vec<ConstraintCheckResult>,
+    mut warnings: Vec<ResolutionWarning>,
+) -> Result<ResolveResult, ResolveError> {
     for (name, pkg) in &chosen {
         if pkg.entry.yanked {
             warnings.push(ResolutionWarning::YankedPackage {
@@ -181,7 +618,6 @@ pub fn resolve_project(
             },
         );
 
-        // Record constraint checks for every edge targeting `name`
         if let Some(reqs) = active_reqs.get(name) {
             for r in reqs {
                 constraint_checks.push(ConstraintCheckResult {
@@ -196,7 +632,6 @@ pub fn resolve_project(
         }
     }
 
-    // Also include transitive constraint checks for registry->registry edges
     for (parent_name, pkg) in &chosen {
         let parent_label = format!("{}@{}", parent_name, pkg.entry.vers);
         for d in &pkg.entry.deps {
@@ -231,13 +666,20 @@ pub fn resolve_project(
 fn resolve_path_dep(
     dep_name: &str,
     spec: &DependencySpec,
+    extra_required_constraints: Option<&[String]>,
+    is_patch: bool,
     parent_label: &str,
     parent_dir: &Path,
-    visiting: &mut BTreeSet<PathBuf>,
+    canon_root: &Path,
+    effective_patches: &BTreeMap<String, DependencySpec>,
+    patch_base: &Path,
+    visiting: &mut BTreeSet<(PathBuf, String)>,
     visited: &mut BTreeMap<PathBuf, String>,
     packages: &mut BTreeMap<String, LockedPackage>,
     registry_roots: &mut Vec<(String, Requirement)>,
     constraint_checks: &mut Vec<ConstraintCheckResult>,
+    warnings: &mut Vec<ResolutionWarning>,
+    patched_recorded: &mut BTreeSet<String>,
 ) -> Result<(), ResolveError> {
     let rel_path = spec.path().expect("path dependency must have path");
     let dep_dir = parent_dir.join(rel_path);
@@ -254,20 +696,31 @@ fn resolve_path_dep(
                 dep_dir.display(),
                 e
             ),
+            derivation_chain: vec![DerivationStep {
+                parent: parent_label.to_string(),
+                dependency: dep_name.to_string(),
+                version_req: spec.version_req().to_string(),
+                required_constraints: spec.required_constraints().to_vec(),
+                note: format!("path '{}' could not be canonicalized", rel_path),
+            }],
+            remediation: Some(format!(
+                "Check that '{}/veyl.toml' exists relative to '{}'",
+                rel_path, parent_label
+            )),
         })
     })?;
 
-    if visiting.contains(&canon_dep) {
+    if let Some((_, existing_lbl)) = visiting.iter().find(|(p, _)| p == &canon_dep) {
+        let mut chain: Vec<String> = visiting.iter().map(|(_, l)| l.clone()).collect();
+        chain.push(existing_lbl.clone());
         return Err(ResolveError::from(ConflictReport {
             cause: ConflictCause::CycleDetected {
-                chain: vec![parent_label.to_string(), dep_name.to_string()],
+                chain: chain.clone(),
             },
             package: dep_name.to_string(),
-            message: format!(
-                "Dependency cycle detected involving '{}' ({})",
-                dep_name,
-                canon_dep.display()
-            ),
+            message: format!("Dependency cycle detected: {}", chain.join(" -> ")),
+            derivation_chain: Vec::new(),
+            remediation: Some("Break the circular dependency between these packages".to_string()),
         }));
     }
 
@@ -275,38 +728,60 @@ fn resolve_path_dep(
         return Ok(());
     }
 
-    visiting.insert(canon_dep.clone());
     let dep_manifest = load_manifest(&canon_dep)?;
+    let dep_label = format!(
+        "{}@{}",
+        dep_manifest.package.name, dep_manifest.package.version
+    );
+    visiting.insert((canon_dep.clone(), dep_label.clone()));
+
     let checksum = compute_package_checksum(&canon_dep)?;
     let exported = collect_exported_constraints(&canon_dep, &dep_manifest);
     let exported_vec: Vec<String> = exported.iter().cloned().collect();
 
-    // Check SemVer compatibility if a non-default version req was specified
-    if let Ok(req) = VersionReq::parse(spec.version_req()) {
-        if let Ok(ver) = Version::parse(&dep_manifest.package.version) {
-            if !req.matches(&ver) {
-                return Err(ResolveError::from(ConflictReport {
-                    cause: ConflictCause::NoMatchingVersion {
-                        required_by: parent_label.to_string(),
-                        version_req: spec.version_req().to_string(),
-                        available: vec![dep_manifest.package.version.clone()],
-                    },
-                    package: dep_name.to_string(),
-                    message: format!(
-                        "Path dependency '{}' at '{}' has version {} which does not satisfy '{}'",
-                        dep_name,
-                        rel_path,
-                        dep_manifest.package.version,
-                        spec.version_req()
-                    ),
-                }));
+    if !is_patch {
+        if let Ok(req) = VersionReq::parse(spec.version_req()) {
+            if let Ok(ver) = Version::parse(&dep_manifest.package.version) {
+                if !req.matches(&ver) {
+                    return Err(ResolveError::from(ConflictReport {
+                        cause: ConflictCause::NoMatchingVersion {
+                            required_by: parent_label.to_string(),
+                            version_req: spec.version_req().to_string(),
+                            available: vec![dep_manifest.package.version.clone()],
+                        },
+                        package: dep_name.to_string(),
+                        message: format!(
+                            "Path dependency '{}' at '{}' has version {} which does not satisfy '{}'",
+                            dep_name, rel_path, dep_manifest.package.version, spec.version_req()
+                        ),
+                        derivation_chain: vec![DerivationStep {
+                            parent: parent_label.to_string(),
+                            dependency: dep_name.to_string(),
+                            version_req: spec.version_req().to_string(),
+                            required_constraints: spec.required_constraints().to_vec(),
+                            note: format!("local path provides {}", dep_manifest.package.version),
+                        }],
+                        remediation: None,
+                    }));
+                }
             }
         }
     }
 
-    let req_constraints: BTreeSet<String> = spec.required_constraints().iter().cloned().collect();
+    let mut req_constraints: BTreeSet<String> =
+        spec.required_constraints().iter().cloned().collect();
+    if let Some(extra) = extra_required_constraints {
+        req_constraints.extend(extra.iter().cloned());
+    }
     let missing: BTreeSet<String> = req_constraints.difference(&exported).cloned().collect();
     if !missing.is_empty() {
+        let hint = build_constraint_remediation(
+            &missing,
+            &exported,
+            dep_name,
+            &dep_manifest.package.version,
+            &[],
+        );
         return Err(ResolveError::from(ConflictReport {
             cause: ConflictCause::MissingConstraints {
                 required_by: parent_label.to_string(),
@@ -322,6 +797,14 @@ fn resolve_path_dep(
                 dep_manifest.package.name,
                 exported_vec.join(", ")
             ),
+            derivation_chain: vec![DerivationStep {
+                parent: parent_label.to_string(),
+                dependency: dep_name.to_string(),
+                version_req: spec.version_req().to_string(),
+                required_constraints: req_constraints.iter().cloned().collect(),
+                note: format!("{} exports [{}]", dep_label, exported_vec.join(", ")),
+            }],
+            remediation: hint,
         }));
     }
 
@@ -334,41 +817,81 @@ fn resolve_path_dep(
         satisfied: true,
     });
 
-    let dep_label = format!(
-        "{}@{}",
-        dep_manifest.package.name, dep_manifest.package.version
-    );
     let mut sub_deps: Vec<String> = dep_manifest.dependencies.keys().cloned().collect();
     sub_deps.sort();
 
     for (sub_name, sub_spec) in &dep_manifest.dependencies {
+        if let Some(patch_spec) = effective_patches.get(sub_name) {
+            if let Some(p_rel) = patch_spec.path() {
+                if patched_recorded.insert(sub_name.clone()) {
+                    warnings.push(ResolutionWarning::PatchedDependency {
+                        package: sub_name.clone(),
+                        source: format!("path+{}", p_rel),
+                    });
+                }
+                resolve_path_dep(
+                    sub_name,
+                    patch_spec,
+                    Some(sub_spec.required_constraints()),
+                    true,
+                    &dep_label,
+                    patch_base,
+                    canon_root,
+                    effective_patches,
+                    patch_base,
+                    visiting,
+                    visited,
+                    packages,
+                    registry_roots,
+                    constraint_checks,
+                    warnings,
+                    patched_recorded,
+                )?;
+                continue;
+            }
+        }
         if sub_spec.path().is_some() {
             resolve_path_dep(
                 sub_name,
                 sub_spec,
+                None,
+                false,
                 &dep_label,
                 &canon_dep,
+                canon_root,
+                effective_patches,
+                patch_base,
                 visiting,
                 visited,
                 packages,
                 registry_roots,
                 constraint_checks,
+                warnings,
+                patched_recorded,
             )?;
         } else {
-            let req = parse_req(&dep_label, sub_name, sub_spec)?;
+            let eff = effective_patches.get(sub_name).unwrap_or(sub_spec);
+            let req = parse_req(&dep_label, sub_name, eff)?;
             registry_roots.push((sub_name.clone(), req));
         }
     }
 
-    visiting.remove(&canon_dep);
-    visited.insert(canon_dep, dep_name.to_string());
+    visiting.remove(&(canon_dep.clone(), dep_label));
+    visited.insert(canon_dep.clone(), dep_name.to_string());
+
+    let norm_path = normalize_rel_path(canon_root, &canon_dep);
+    let source = if is_patch {
+        format!("patch+path+{}", norm_path)
+    } else {
+        format!("path+{}", norm_path)
+    };
 
     packages.insert(
         dep_name.to_string(),
         LockedPackage {
             name: dep_manifest.package.name,
             version: dep_manifest.package.version,
-            source: format!("path+{}", rel_path),
+            source,
             checksum,
             exported_constraints: exported_vec,
             dependencies: sub_deps,
@@ -394,6 +917,8 @@ fn parse_req(
                 "Invalid SemVer requirement '{}' for '{}' in '{}'",
                 req_str, dep_name, required_by
             ),
+            derivation_chain: Vec::new(),
+            remediation: Some("Use a valid SemVer requirement such as '^1.0.0'".to_string()),
         })
     })?;
     Ok(Requirement {
@@ -409,9 +934,9 @@ fn solve_backtrack(
     chosen: &mut BTreeMap<String, ChosenRegistryPkg>,
     index: &dyn PackageIndex,
     options: &ResolveOptions,
+    effective_patches: &BTreeMap<String, DependencySpec>,
     last_conflict: &mut Option<ConflictReport>,
 ) -> Result<bool, ResolveError> {
-    // 1. Check if any already-chosen package is violated by a newly added requirement (diamond check)
     for (pkg_name, reqs) in active_reqs {
         if let Some(existing) = chosen.get(pkg_name) {
             let exported: BTreeSet<String> = existing
@@ -422,6 +947,16 @@ fn solve_backtrack(
                 .collect();
             for r in reqs {
                 if !r.version_req.matches(&existing.parsed_version) {
+                    let chain: Vec<DerivationStep> = reqs
+                        .iter()
+                        .map(|x| DerivationStep {
+                            parent: x.required_by.clone(),
+                            dependency: pkg_name.clone(),
+                            version_req: x.version_req_str.clone(),
+                            required_constraints: x.required_constraints.iter().cloned().collect(),
+                            note: format!("requires SemVer '{}'", x.version_req_str),
+                        })
+                        .collect();
                     *last_conflict = Some(ConflictReport {
                         cause: ConflictCause::DiamondConflict {
                             requirements: reqs
@@ -438,6 +973,11 @@ fn solve_backtrack(
                             r.version_req_str,
                             r.required_by
                         ),
+                        derivation_chain: chain,
+                        remediation: Some(format!(
+                            "Align version requirements for '{}' or add a [patch] override in veyl.toml",
+                            pkg_name
+                        )),
                     });
                     return Ok(false);
                 }
@@ -447,6 +987,14 @@ fn solve_backtrack(
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
+                    let all_entries = index.get_versions(pkg_name).unwrap_or_default();
+                    let hint = build_constraint_remediation(
+                        &missing,
+                        &exported,
+                        pkg_name,
+                        &existing.entry.vers,
+                        &all_entries,
+                    );
                     *last_conflict = Some(ConflictReport {
                         cause: ConflictCause::MissingConstraints {
                             required_by: r.required_by.clone(),
@@ -463,6 +1011,19 @@ fn solve_backtrack(
                             existing.entry.vers,
                             exported.iter().cloned().collect::<Vec<_>>().join(", ")
                         ),
+                        derivation_chain: vec![DerivationStep {
+                            parent: r.required_by.clone(),
+                            dependency: pkg_name.clone(),
+                            version_req: r.version_req_str.clone(),
+                            required_constraints: r.required_constraints.iter().cloned().collect(),
+                            note: format!(
+                                "{}@{} only exports [{}]",
+                                pkg_name,
+                                existing.entry.vers,
+                                exported.iter().cloned().collect::<Vec<_>>().join(", ")
+                            ),
+                        }],
+                        remediation: hint,
                     });
                     return Ok(false);
                 }
@@ -470,7 +1031,6 @@ fn solve_backtrack(
         }
     }
 
-    // 2. Find the next unresolved package in deterministic lexicographical order
     let next_pkg = active_reqs
         .keys()
         .find(|name| !chosen.contains_key(*name))
@@ -491,6 +1051,21 @@ fn solve_backtrack(
                 pkg_name,
                 index.source_url()
             ),
+            derivation_chain: reqs
+                .iter()
+                .map(|r| DerivationStep {
+                    parent: r.required_by.clone(),
+                    dependency: pkg_name.clone(),
+                    version_req: r.version_req_str.clone(),
+                    required_constraints: r.required_constraints.iter().cloned().collect(),
+                    note: "not present in registry index".to_string(),
+                })
+                .collect(),
+            remediation: Some(format!(
+                "Verify the package name or publish '{}' to '{}'",
+                pkg_name,
+                index.source_url()
+            )),
         });
         return Ok(false);
     }
@@ -512,7 +1087,7 @@ fn solve_backtrack(
     let mut saw_non_yanked_match = false;
     let mut last_missing_err: Option<ConflictReport> = None;
 
-    for entry in entries {
+    for entry in &entries {
         let Ok(parsed) = Version::parse(&entry.vers) else {
             continue;
         };
@@ -545,6 +1120,13 @@ fn solve_backtrack(
             }
         }
         if !missing_all.is_empty() {
+            let hint = build_constraint_remediation(
+                &missing_all,
+                &exported,
+                &pkg_name,
+                &entry.vers,
+                &entries,
+            );
             last_missing_err = Some(ConflictReport {
                 cause: ConflictCause::MissingConstraints {
                     required_by: missing_by.clone(),
@@ -561,11 +1143,27 @@ fn solve_backtrack(
                     entry.vers,
                     exported.iter().cloned().collect::<Vec<_>>().join(", ")
                 ),
+                derivation_chain: reqs
+                    .iter()
+                    .map(|r| DerivationStep {
+                        parent: r.required_by.clone(),
+                        dependency: pkg_name.clone(),
+                        version_req: r.version_req_str.clone(),
+                        required_constraints: r.required_constraints.iter().cloned().collect(),
+                        note: format!(
+                            "candidate {}@{} exports [{}]",
+                            pkg_name,
+                            entry.vers,
+                            exported.iter().cloned().collect::<Vec<_>>().join(", ")
+                        ),
+                    })
+                    .collect(),
+                remediation: hint,
             });
             continue;
         }
 
-        candidates.push((is_locked, parsed, entry));
+        candidates.push((is_locked, parsed, entry.clone()));
     }
 
     if candidates.is_empty() {
@@ -582,13 +1180,14 @@ fn solve_backtrack(
                     "All versions of '{}' matching '{}' are yanked",
                     pkg_name, reqs[0].version_req_str
                 ),
+                derivation_chain: Vec::new(),
+                remediation: Some(format!(
+                    "Widen the version requirement for '{}' to a non-yanked release",
+                    pkg_name
+                )),
             });
         } else {
-            let avail: Vec<String> = index
-                .get_versions(&pkg_name)?
-                .into_iter()
-                .map(|e| e.vers)
-                .collect();
+            let avail: Vec<String> = entries.iter().map(|e| e.vers.clone()).collect();
             *last_conflict = Some(ConflictReport {
                 cause: ConflictCause::NoMatchingVersion {
                     required_by: reqs[0].required_by.clone(),
@@ -609,12 +1208,24 @@ fn solve_backtrack(
                         .join(", "),
                     avail.join(", ")
                 ),
+                derivation_chain: reqs
+                    .iter()
+                    .map(|r| DerivationStep {
+                        parent: r.required_by.clone(),
+                        dependency: pkg_name.clone(),
+                        version_req: r.version_req_str.clone(),
+                        required_constraints: r.required_constraints.iter().cloned().collect(),
+                        note: format!("available versions: [{}]", avail.join(", ")),
+                    })
+                    .collect(),
+                remediation: avail.last().map(|latest| {
+                    format!("Try updating '{}' requirement to '^{}'", pkg_name, latest)
+                }),
             });
         }
         return Ok(false);
     }
 
-    // Sort: locked version first, then highest SemVer descending
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
     let requirers: Vec<String> = reqs.iter().map(|r| r.required_by.clone()).collect();
@@ -624,14 +1235,18 @@ fn solve_backtrack(
         let parent_label = format!("{}@{}", pkg_name, entry.vers);
         let mut parse_ok = true;
         for dep in &entry.deps {
-            match VersionReq::parse(&dep.req) {
+            let req_str = effective_patches
+                .get(&dep.name)
+                .map(|p| p.version_req())
+                .unwrap_or(&dep.req);
+            match VersionReq::parse(req_str) {
                 Ok(vreq) => {
                     next_reqs
                         .entry(dep.name.clone())
                         .or_default()
                         .push(Requirement {
                             required_by: parent_label.clone(),
-                            version_req_str: dep.req.clone(),
+                            version_req_str: req_str.to_string(),
                             version_req: vreq,
                             required_constraints: dep
                                 .required_constraints
@@ -644,13 +1259,15 @@ fn solve_backtrack(
                     *last_conflict = Some(ConflictReport {
                         cause: ConflictCause::InvalidVersionReq {
                             required_by: parent_label.clone(),
-                            req: dep.req.clone(),
+                            req: req_str.to_string(),
                         },
                         package: dep.name.clone(),
                         message: format!(
                             "Invalid SemVer requirement '{}' for '{}' in '{}'",
-                            dep.req, dep.name, parent_label
+                            req_str, dep.name, parent_label
                         ),
+                        derivation_chain: Vec::new(),
+                        remediation: None,
                     });
                     parse_ok = false;
                     break;
@@ -671,7 +1288,14 @@ fn solve_backtrack(
             },
         );
 
-        if solve_backtrack(&next_reqs, chosen, index, options, last_conflict)? {
+        if solve_backtrack(
+            &next_reqs,
+            chosen,
+            index,
+            options,
+            effective_patches,
+            last_conflict,
+        )? {
             return Ok(true);
         }
 
@@ -681,10 +1305,48 @@ fn solve_backtrack(
     Ok(false)
 }
 
+fn build_constraint_remediation(
+    missing: &BTreeSet<String>,
+    exported: &BTreeSet<String>,
+    pkg_name: &str,
+    _current_ver: &str,
+    all_entries: &[IndexEntry],
+) -> Option<String> {
+    // 1. Check if a typo matches an exported constraint via Levenshtein
+    if let Some(first_missing) = missing.iter().next() {
+        if let Some(similar) = closest_match(first_missing, exported.iter().map(String::as_str)) {
+            return Some(format!(
+                "Did you mean '{}' instead of '{}'?",
+                similar, first_missing
+            ));
+        }
+    }
+    // 2. Check if another non-yanked version in the registry exports all missing constraints
+    for entry in all_entries.iter().rev() {
+        if entry.yanked {
+            continue;
+        }
+        let e_set: BTreeSet<&str> = entry
+            .exported_constraints
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if missing.iter().all(|m| e_set.contains(m.as_str())) {
+            return Some(format!(
+                "Upgrade '{}' requirement to '>={}' which exports [{}]",
+                pkg_name,
+                entry.vers,
+                missing.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    None
+}
+
 fn detect_registry_cycles(
     chosen: &BTreeMap<String, ChosenRegistryPkg>,
 ) -> Result<(), ResolveError> {
-    let mut state: BTreeMap<&str, u8> = BTreeMap::new(); // 0 = unvisited, 1 = visiting, 2 = done
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
     let mut stack: Vec<String> = Vec::new();
 
     for name in chosen.keys() {
@@ -701,25 +1363,34 @@ fn dfs_cycle<'a>(
     state: &mut BTreeMap<&'a str, u8>,
     stack: &mut Vec<String>,
 ) -> Result<(), ResolveError> {
+    let Some(pkg) = chosen.get(node) else {
+        return Ok(());
+    };
     state.insert(node, 1);
-    stack.push(node.to_string());
+    stack.push(format!("{}@{}", node, pkg.entry.vers));
 
-    if let Some(pkg) = chosen.get(node) {
-        for dep in &pkg.entry.deps {
-            let st = state.get(dep.name.as_str()).copied().unwrap_or(0);
-            if st == 1 {
-                let mut chain = stack.clone();
+    for dep in &pkg.entry.deps {
+        let st = state.get(dep.name.as_str()).copied().unwrap_or(0);
+        if st == 1 {
+            let mut chain = stack.clone();
+            if let Some(dep_pkg) = chosen.get(&dep.name) {
+                chain.push(format!("{}@{}", dep.name, dep_pkg.entry.vers));
+            } else {
                 chain.push(dep.name.clone());
-                return Err(ResolveError::from(ConflictReport {
-                    cause: ConflictCause::CycleDetected {
-                        chain: chain.clone(),
-                    },
-                    package: dep.name.clone(),
-                    message: format!("Dependency cycle detected: {}", chain.join(" -> ")),
-                }));
-            } else if st == 0 {
-                dfs_cycle(&dep.name, chosen, state, stack)?;
             }
+            return Err(ResolveError::from(ConflictReport {
+                cause: ConflictCause::CycleDetected {
+                    chain: chain.clone(),
+                },
+                package: dep.name.clone(),
+                message: format!("Dependency cycle detected: {}", chain.join(" -> ")),
+                derivation_chain: Vec::new(),
+                remediation: Some(
+                    "Remove the circular dependency between these packages".to_string(),
+                ),
+            }));
+        } else if st == 0 {
+            dfs_cycle(&dep.name, chosen, state, stack)?;
         }
     }
 

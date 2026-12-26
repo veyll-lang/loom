@@ -14,7 +14,7 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 | Phase | Status | Focus |
 | :--- | :--- | :--- |
 | **0.1.0** | Completed | Core 6-crate workspace, `veyl.toml`/`veyl.lock` parity, canonical `.vylpkg`, BLAKE3 + Ed25519, SemVer + temporal constraint solver, CLI, `loom-server`, offline `loom-web` |
-| **0.2.0** | Planned | Multi-package workspaces, `[patch]` overrides, PubGrub-style conflict derivation (`loom why`), lockfile repair |
+| **0.2.0** | Completed | Multi-package workspaces, `[patch]` overrides, PubGrub-style conflict derivation (`loom why`), lockfile repair |
 | **0.3.0** | Planned | Semantic temporal contract verification, proof-carrying `.vylpkg` bundles, constraint SemVer compatibility checker (`loom compat`) |
 | **0.4.0** | Planned | Federated multi-registry routing, scoped `@org/pkg` namespaces, incremental `loom mirror` & air-gapped transfer bundles |
 | **0.5.0** | Planned | Production `loom-server` (SQLite WAL + Postgres/S3 backends), scoped RBAC tokens, OIDC Trusted Publishing, Prometheus metrics |
@@ -39,14 +39,14 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] Self-hostable `loom-server` (`loom serve`) + offline zero-CDN `loom-web` portal with Verified Mint (`#34D399`) tokens and `●`/`▲`/`✕` markers
 - [x] Full `loom` CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, DOT/Mermaid, and SARIF/JUnit exports
 
-### 0.2.0 — Multi-Package Workspaces, Patch Overrides & PubGrub Diagnostics
+### 0.2.0 — Multi-Package Workspaces, Patch Overrides & PubGrub Diagnostics (Completed)
 
-- [ ] **Workspaces (`[workspace]`):** Root `veyl.toml` supporting `members`, `exclude`, `[workspace.dependencies]`, `[workspace.constraints]`, shared root `veyl.lock`, and `--workspace` / `-p <pkg>` flags across `lock`, `check`, `verify`, `pack`, and `publish`
-- [ ] **Patch & Override Tables:** `[patch.<registry>]` and local path overrides so teams can test patched dependencies without mutating downstream `veyl.toml` files
-- [ ] **PubGrub Conflict Derivation & `loom why`:** Minimal incompatibility chains explaining *why* a version or constraint was selected or rejected (`loom why <pkg>`, `loom why --constraint <Name>`) with actionable remediation hints
-- [ ] **Workspace Dependency Graph Export:** `loom tree --workspace` and `--duplicates` to spot diamond versions (`▲`) across workspace members
-- [ ] **Dry-Run Mode for Mutating Commands:** `--dry-run` on `add`, `remove`, `update`, and `publish` so CI and maintainers can inspect lockfile and constraint deltas before committing
-- [ ] **Fixes & Hardening:** Canonical relative-path normalization for nested `path+` dependencies across Windows/POSIX, `loom lock --repair` for git merge conflicts in `veyl.lock`, and cycle-chain formatting with full version labels
+- [x] **Workspaces (`[workspace]`):** Root `veyl.toml` supporting `members`, `exclude`, `[workspace.dependencies]`, `[workspace.constraints]`, shared root `veyl.lock`, and `--workspace` / `-p <pkg>` flags across `lock`, `check`, `verify`, `pack`, and `publish`
+- [x] **Patch & Override Tables:** `[patch.<registry>]` and local path overrides so teams can test patched dependencies without mutating downstream `veyl.toml` files
+- [x] **PubGrub Conflict Derivation & `loom why`:** Minimal incompatibility chains explaining *why* a version or constraint was selected or rejected (`loom why <pkg>`, `loom why --constraint <Name>`) with actionable remediation hints
+- [x] **Workspace Dependency Graph Export:** `loom tree --workspace` and `--duplicates` to spot diamond versions (`▲`) across workspace members
+- [x] **Dry-Run Mode for Mutating Commands:** `--dry-run` on `add`, `remove`, `update`, and `publish` so CI and maintainers can inspect lockfile and constraint deltas before committing
+- [x] **Fixes & Hardening:** Canonical relative-path normalization for nested `path+` dependencies across Windows/POSIX, `loom lock --repair` for git merge conflicts in `veyl.lock`, and cycle-chain formatting with full version labels
 
 ### 0.3.0 — Semantic Temporal Contracts & Proof-Carrying `.vylpkg` Bundles
 

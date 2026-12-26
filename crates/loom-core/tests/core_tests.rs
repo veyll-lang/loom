@@ -150,3 +150,110 @@ fn test_sparse_index_prefix() {
     assert_eq!(sparse_index_prefix("abc"), "3/a");
     assert_eq!(sparse_index_prefix("ledger-core"), "le/dg");
 }
+
+#[test]
+fn test_normalize_rel_path_and_conflict_hints() {
+    use loom_core::{detect_lockfile_conflicts, extract_conflict_hints, normalize_rel_path};
+    use std::path::Path;
+
+    let from = Path::new(r"\\?\D:\Projects\veyll-lang\loom\crates\app");
+    let to = Path::new(r"\\?\D:\Projects\veyll-lang\loom\crates\shared");
+    assert_eq!(normalize_rel_path(from, to), "../shared");
+
+    let conflicted = r#"
+version = 1
+root_package = "app@0.1.0"
+root_checksum = "0x1234"
+
+[packages.ledger-core]
+name = "ledger-core"
+version = "1.1.0"
+source = "registry+https://loom.veyll.org"
+checksum = "blake3:abcd"
+
+<<<<<<< HEAD
+[packages.other-pkg]
+version = "1.0.0"
+=======
+[packages.other-pkg]
+version = "1.2.0"
+>>>>>>> feature
+"#;
+    assert!(detect_lockfile_conflicts(conflicted));
+    let hints = extract_conflict_hints(conflicted);
+    assert_eq!(hints.get("ledger-core").map(String::as_str), Some("1.1.0"));
+    assert!(!hints.contains_key("other-pkg"));
+}
+
+#[test]
+fn test_workspace_loading_inheritance_and_topological_order() {
+    use loom_core::load_workspace;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("crates/core-lib/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/app-bin/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/ignored/src")).unwrap();
+
+    std::fs::write(
+        root.join("veyl.toml"),
+        r#"[workspace]
+members = ["crates/*"]
+exclude = ["crates/ignored"]
+
+[workspace.dependencies]
+core-lib = { version = "^1.0.0", path = "crates/core-lib", required_constraints = ["NonNeg"] }
+
+[workspace.constraints]
+WorkspaceInv = "forall t: t >= 0"
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        root.join("crates/core-lib/veyl.toml"),
+        "[package]\nname = \"core-lib\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/core-lib/src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        root.join("crates/app-bin/veyl.toml"),
+        "[package]\nname = \"app-bin\"\nversion = \"1.0.0\"\n\n[dependencies]\ncore-lib = { workspace = true, required_constraints = [\"Extra\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/app-bin/src/main.vyl"),
+        "state Ready(t) : Int = 1\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        root.join("crates/ignored/veyl.toml"),
+        "[package]\nname = \"ignored\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let ws = load_workspace(root).unwrap().expect("expected workspace");
+    assert_eq!(ws.members.len(), 2);
+    assert!(!ws.members.contains_key("ignored"));
+
+    let app = &ws.members["app-bin"];
+    assert_eq!(
+        app.manifest.dependencies["core-lib"].path(),
+        Some("../core-lib")
+    );
+    assert_eq!(
+        app.manifest.dependencies["core-lib"].required_constraints(),
+        &["Extra".to_string(), "NonNeg".to_string()]
+    );
+    assert!(app.manifest.constraints.contains_key("WorkspaceInv"));
+
+    let order = ws.topological_member_order().unwrap();
+    assert_eq!(order[0].name, "core-lib");
+    assert_eq!(order[1].name, "app-bin");
+}

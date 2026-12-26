@@ -1,16 +1,21 @@
 use crate::audit::{format_audit, run_audit};
 use crate::cli::{
-    AddArgs, AuditArgs, CacheArgs, CacheCmd, Cli, Command, InfoArgs, InitArgs, InstallArgs,
-    LockArgs, LoginArgs, PackArgs, PublishArgs, RemoveArgs, SearchArgs, ServeArgs, TreeArgs,
-    UpdateArgs, VendorArgs, VerifyArgs, YankArgs,
+    AddArgs, AuditArgs, CacheArgs, CacheCmd, CheckArgs, Cli, Command, InfoArgs, InitArgs,
+    InstallArgs, LockArgs, LoginArgs, PackArgs, PublishArgs, RemoveArgs, SearchArgs, ServeArgs,
+    TreeArgs, UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
 };
 use crate::tree::render_tree;
 use loom_core::{
-    compute_package_checksum, load_lockfile, load_manifest, pack_package, sign_attestation,
-    validate_package_name, verify_archive_checksum, write_lockfile, write_manifest, DependencySpec,
-    DetailedDependency, PackageMeta, SigningKeyPair, VeylManifest, DEFAULT_REGISTRY_URL,
+    compute_package_checksum, detect_lockfile_conflicts, extract_conflict_hints, load_lockfile,
+    load_manifest, load_workspace, pack_package, sign_attestation, validate_package_name,
+    verify_archive_checksum, write_lockfile, write_manifest, DependencySpec, DetailedDependency,
+    LockedPackage, PackageMeta, SigningKeyPair, VeylLockfile, VeylManifest, Workspace,
+    DEFAULT_REGISTRY_URL,
 };
-use loom_resolver::{diff_lockfiles, resolve_project, PackageChange, ResolveOptions};
+use loom_resolver::{
+    diff_lockfiles, explain_why_constraint, explain_why_package, resolve_project,
+    resolve_workspace, PackageChange, ResolveOptions, ResolveResult,
+};
 use loom_server::{start_server, ServerConfig};
 use loom_storage::{
     remove_token, resolve_token, save_token, vendor_packages, LocalCache, LoomHome, RegistryClient,
@@ -34,9 +39,10 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Install(args) => cmd_install(dir, &reg_url, &home, cache, args),
         Command::Lock(args) => cmd_lock(dir, &reg_url, &home, cache, args),
         Command::Update(args) => cmd_update(dir, &reg_url, &home, cache, args),
-        Command::Check(args) => cmd_check(dir, &reg_url, &home, cache, args.json),
+        Command::Check(args) => cmd_check(dir, &reg_url, &home, cache, args),
         Command::Verify(args) => cmd_verify(dir, &reg_url, &home, cache, args),
         Command::Tree(args) => cmd_tree(dir, args),
+        Command::Why(args) => cmd_why(dir, args),
         Command::Pack(args) => cmd_pack(dir, args),
         Command::Publish(args) => cmd_publish(dir, &reg_url, &home, cache, args),
         Command::Yank(args) => cmd_yank(&reg_url, &home, cache, args),
@@ -54,6 +60,65 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 fn make_client(reg_url: &str, home: &LoomHome, cache: LocalCache, offline: bool) -> RegistryClient {
     let token = resolve_token(home, reg_url);
     RegistryClient::new(reg_url, cache, offline, token)
+}
+
+fn resolve_target(
+    dir: &Path,
+    client: &RegistryClient,
+    options: &ResolveOptions,
+    workspace_flag: bool,
+    package_filter: Option<&str>,
+) -> anyhow::Result<ResolveResult> {
+    if let Some(ws) = load_workspace(dir)? {
+        if let Some(pkg_name) = package_filter {
+            let member = ws
+                .members
+                .get(pkg_name)
+                .ok_or_else(|| anyhow::anyhow!("workspace member '{}' not found", pkg_name))?;
+            return Ok(resolve_project(&member.abs_path, client, options)?);
+        }
+        let _ = workspace_flag;
+        return Ok(resolve_workspace(&ws, client, options)?);
+    }
+    if workspace_flag {
+        anyhow::bail!("--workspace passed, but no [workspace] found in veyl.toml");
+    }
+    if let Some(pkg_name) = package_filter {
+        let m = load_manifest(dir)?;
+        if m.package.name != pkg_name {
+            anyhow::bail!("package '{}' not found in {}", pkg_name, dir.display());
+        }
+    }
+    Ok(resolve_project(dir, client, options)?)
+}
+
+fn resolve_member_dirs(
+    dir: &Path,
+    workspace_flag: bool,
+    package_filter: Option<&str>,
+) -> anyhow::Result<(Option<Workspace>, Vec<std::path::PathBuf>)> {
+    if let Some(ws) = load_workspace(dir)? {
+        if let Some(pkg_name) = package_filter {
+            let member = ws
+                .members
+                .get(pkg_name)
+                .ok_or_else(|| anyhow::anyhow!("workspace member '{}' not found", pkg_name))?;
+            return Ok((Some(ws.clone()), vec![member.abs_path.clone()]));
+        }
+        if workspace_flag || ws.root_package.is_none() {
+            let dirs = ws
+                .topological_member_order()?
+                .into_iter()
+                .map(|m| m.abs_path.clone())
+                .collect();
+            return Ok((Some(ws), dirs));
+        }
+        return Ok((Some(ws), vec![dir.to_path_buf()]));
+    }
+    if workspace_flag {
+        anyhow::bail!("--workspace passed, but no [workspace] found in veyl.toml");
+    }
+    Ok((None, vec![dir.to_path_buf()]))
 }
 
 fn cmd_init(dir: &Path, args: InitArgs) -> anyhow::Result<()> {
@@ -86,6 +151,7 @@ fn cmd_init(dir: &Path, args: InitArgs) -> anyhow::Result<()> {
         },
         dependencies: BTreeMap::new(),
         constraints,
+        patch: BTreeMap::new(),
     };
     write_manifest(dir, &manifest)?;
 
@@ -116,6 +182,7 @@ fn cmd_add(
     cache: LocalCache,
     args: AddArgs,
 ) -> anyhow::Result<()> {
+    let raw_backup = std::fs::read_to_string(dir.join("veyl.toml"))?;
     let mut manifest = load_manifest(dir)?;
     let (pkg_name, ver_req) = match args.spec.split_once('@') {
         Some((n, v)) => (n.to_string(), v.to_string()),
@@ -131,6 +198,7 @@ fn cmd_add(
             path: args.path,
             required_constraints: args.required_constraints,
             registry: None,
+            workspace: false,
         })
     };
     manifest.dependencies.insert(pkg_name.clone(), spec);
@@ -142,15 +210,35 @@ fn cmd_add(
         dir,
         &client,
         &ResolveOptions {
-            existing_lock: existing,
+            existing_lock: existing.clone(),
             upgrade_targets: None,
             allow_yanked_from_lock: true,
+            ..Default::default()
         },
-    )?;
+    );
+
+    if args.dry_run {
+        let _ = std::fs::write(dir.join("veyl.toml"), &raw_backup);
+    }
+    let res = res?;
+
+    if args.dry_run {
+        let diff = diff_lockfiles(existing.as_ref(), &res.lockfile);
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&diff)?);
+        } else {
+            println!(
+                "● [dry-run] Would add '{}' ({} lockfile change(s))",
+                pkg_name,
+                diff.changes.len()
+            );
+        }
+        return Ok(());
+    }
 
     // Download/cache newly added registry package
     if let Some(locked) = res.lockfile.packages.get(&pkg_name) {
-        if !locked.source.starts_with("path+") {
+        if !locked.source.starts_with("path+") && !locked.source.starts_with("patch+path+") {
             client.download_archive(&locked.name, &locked.version, &locked.checksum)?;
         }
     }
@@ -181,6 +269,7 @@ fn cmd_remove(
     cache: LocalCache,
     args: RemoveArgs,
 ) -> anyhow::Result<()> {
+    let raw_backup = std::fs::read_to_string(dir.join("veyl.toml"))?;
     let mut manifest = load_manifest(dir)?;
     if manifest.dependencies.remove(&args.name).is_none() {
         anyhow::bail!("dependency '{}' not found in veyl.toml", args.name);
@@ -188,7 +277,24 @@ fn cmd_remove(
     write_manifest(dir, &manifest)?;
 
     let client = make_client(reg_url, home, cache, false);
+    let existing = load_lockfile(dir).ok();
     let res = resolve_project(dir, &client, &ResolveOptions::default())?;
+
+    if args.dry_run {
+        let _ = std::fs::write(dir.join("veyl.toml"), &raw_backup);
+        let diff = diff_lockfiles(existing.as_ref(), &res.lockfile);
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&diff)?);
+        } else {
+            println!(
+                "● [dry-run] Would remove '{}' ({} lockfile change(s))",
+                args.name,
+                diff.changes.len()
+            );
+        }
+        return Ok(());
+    }
+
     write_lockfile(&dir.join("veyl.lock"), &res.lockfile)?;
 
     if args.json {
@@ -210,14 +316,17 @@ fn cmd_install(
     let lock = if args.locked || args.frozen {
         let existing = load_lockfile(dir)?;
         if args.frozen {
-            let fresh = resolve_project(
+            let fresh = resolve_target(
                 dir,
                 &client,
                 &ResolveOptions {
                     existing_lock: Some(existing.clone()),
                     upgrade_targets: None,
                     allow_yanked_from_lock: true,
+                    ..Default::default()
                 },
+                false,
+                None,
             )?;
             if fresh.lockfile != existing {
                 anyhow::bail!("veyl.lock is out of date (--frozen)");
@@ -226,14 +335,17 @@ fn cmd_install(
         existing
     } else {
         let existing = load_lockfile(dir).ok();
-        let res = resolve_project(
+        let res = resolve_target(
             dir,
             &client,
             &ResolveOptions {
                 existing_lock: existing,
                 upgrade_targets: None,
                 allow_yanked_from_lock: true,
+                ..Default::default()
             },
+            false,
+            None,
         )?;
         write_lockfile(&dir.join("veyl.lock"), &res.lockfile)?;
         res.lockfile
@@ -244,7 +356,10 @@ fn cmd_install(
     let mut materialized = Vec::new();
 
     for pkg in lock.packages.values() {
-        if pkg.source.starts_with("path+") {
+        if pkg.source.starts_with("path+")
+            || pkg.source.starts_with("workspace+")
+            || pkg.source.starts_with("patch+path+")
+        {
             continue;
         }
         let bytes = client.download_archive(&pkg.name, &pkg.version, &pkg.checksum)?;
@@ -280,15 +395,60 @@ fn cmd_lock(
     args: LockArgs,
 ) -> anyhow::Result<()> {
     let client = make_client(reg_url, home, cache, args.offline);
-    let existing = load_lockfile(dir).ok();
-    let res = resolve_project(
+    let lock_path = dir.join("veyl.lock");
+    let mut repaired_from_conflict = false;
+
+    let existing = if args.repair && lock_path.exists() {
+        let raw = std::fs::read_to_string(&lock_path)?;
+        if detect_lockfile_conflicts(&raw) || toml::from_str::<VeylLockfile>(&raw).is_err() {
+            repaired_from_conflict = true;
+            let hints = extract_conflict_hints(&raw);
+            if !args.json {
+                println!(
+                    "▲ Repairing conflicted/corrupted veyl.lock ({} non-conflicting pin hint(s) preserved)...",
+                    hints.len()
+                );
+            }
+            let hint_pkgs: BTreeMap<String, LockedPackage> = hints
+                .into_iter()
+                .map(|(name, version)| {
+                    (
+                        name.clone(),
+                        LockedPackage {
+                            name,
+                            version,
+                            source: String::new(),
+                            checksum: String::new(),
+                            exported_constraints: Vec::new(),
+                            dependencies: Vec::new(),
+                        },
+                    )
+                })
+                .collect();
+            Some(VeylLockfile {
+                version: 1,
+                root_package: String::new(),
+                root_checksum: String::new(),
+                packages: hint_pkgs,
+            })
+        } else {
+            load_lockfile(dir).ok()
+        }
+    } else {
+        load_lockfile(dir).ok()
+    };
+
+    let res = resolve_target(
         dir,
         &client,
         &ResolveOptions {
             existing_lock: existing.clone(),
             upgrade_targets: None,
             allow_yanked_from_lock: true,
+            ..Default::default()
         },
+        args.workspace,
+        args.package.as_deref(),
     )?;
 
     if args.check {
@@ -306,15 +466,21 @@ fn cmd_lock(
         return Ok(());
     }
 
-    write_lockfile(&dir.join("veyl.lock"), &res.lockfile)?;
+    write_lockfile(&lock_path, &res.lockfile)?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&res.lockfile)?);
     } else {
         for w in &res.warnings {
             println!("{}", w);
         }
+        let prefix = if repaired_from_conflict {
+            "● Repaired and locked"
+        } else {
+            "● Locked"
+        };
         println!(
-            "● Locked {} ({} dependencies)",
+            "{} {} ({} dependencies)",
+            prefix,
             res.lockfile.root_package,
             res.lockfile.packages.len()
         );
@@ -335,14 +501,17 @@ fn cmd_update(
     if let Some(p) = &args.package {
         targets.insert(p.clone());
     }
-    let res = resolve_project(
+    let res = resolve_target(
         dir,
         &client,
         &ResolveOptions {
             existing_lock: existing.clone(),
             upgrade_targets: Some(targets),
             allow_yanked_from_lock: false,
+            ..Default::default()
         },
+        false,
+        None,
     )?;
     let diff = diff_lockfiles(existing.as_ref(), &res.lockfile);
     if !args.dry_run {
@@ -379,21 +548,24 @@ fn cmd_check(
     reg_url: &str,
     home: &LoomHome,
     cache: LocalCache,
-    json: bool,
+    args: CheckArgs,
 ) -> anyhow::Result<()> {
     let client = make_client(reg_url, home, cache, false);
     let existing = load_lockfile(dir).ok();
-    let res = resolve_project(
+    let res = resolve_target(
         dir,
         &client,
         &ResolveOptions {
             existing_lock: existing,
             upgrade_targets: None,
             allow_yanked_from_lock: true,
+            ..Default::default()
         },
+        args.workspace,
+        args.package.as_deref(),
     )?;
 
-    if json {
+    if args.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -403,6 +575,9 @@ fn cmd_check(
             }))?
         );
     } else {
+        for w in &res.warnings {
+            println!("{}", w);
+        }
         for c in &res.constraint_checks {
             println!(
                 "● {} -> {}@{} (required: [{}], exported: [{}])",
@@ -430,7 +605,11 @@ fn cmd_verify(
 ) -> anyhow::Result<()> {
     let lock = load_lockfile(dir)?;
     let canon_root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let actual_root = compute_package_checksum(&canon_root)?;
+    let actual_root = if let Some(ws) = load_workspace(dir)? {
+        ws.compute_root_checksum()?
+    } else {
+        compute_package_checksum(&canon_root)?
+    };
     if actual_root != lock.root_checksum {
         anyhow::bail!(
             "root checksum mismatch: expected {}, got {}",
@@ -443,12 +622,22 @@ fn cmd_verify(
     let mut verified_pkgs = 0usize;
 
     for pkg in lock.packages.values() {
-        if let Some(rel) = pkg.source.strip_prefix("path+") {
+        if let Some(filter) = &args.package {
+            if &pkg.name != filter {
+                continue;
+            }
+        }
+        if let Some(rel) = pkg
+            .source
+            .strip_prefix("patch+path+")
+            .or_else(|| pkg.source.strip_prefix("workspace+"))
+            .or_else(|| pkg.source.strip_prefix("path+"))
+        {
             let dep_dir = canon_root.join(rel);
             let actual = compute_package_checksum(&dep_dir)?;
             if actual != pkg.checksum {
                 anyhow::bail!(
-                    "path dependency '{}' checksum mismatch: expected {}, got {}",
+                    "package '{}' checksum mismatch: expected {}, got {}",
                     pkg.name,
                     pkg.checksum,
                     actual
@@ -493,40 +682,115 @@ fn cmd_verify(
 
 fn cmd_tree(dir: &Path, args: TreeArgs) -> anyhow::Result<()> {
     let lock = load_lockfile(dir)?;
-    let rendered = render_tree(&lock, args.format, args.constraints, args.duplicates)?;
+    let ws_mode = args.workspace
+        || lock
+            .packages
+            .values()
+            .any(|p| p.source.starts_with("workspace+"));
+    let rendered = render_tree(
+        &lock,
+        args.format,
+        args.constraints,
+        args.duplicates,
+        ws_mode,
+    )?;
     print!("{}", rendered);
     Ok(())
 }
 
-fn cmd_pack(dir: &Path, args: PackArgs) -> anyhow::Result<()> {
-    let packed = pack_package(dir)?;
-    let out_path = args.out.unwrap_or_else(|| {
-        dir.join(format!(
-            "{}-{}.vylpkg",
-            packed.manifest.package.name, packed.manifest.package.version
-        ))
-    });
-    std::fs::write(&out_path, &packed.bytes)?;
+fn cmd_why(dir: &Path, args: WhyArgs) -> anyhow::Result<()> {
+    let lock = load_lockfile(dir)?;
+    if let Some(constraint) = &args.constraint {
+        let rep = explain_why_constraint(dir, &lock, constraint)?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        } else if rep.exporters.is_empty() && rep.requirers.is_empty() {
+            println!(
+                "▲ No package in veyl.lock exports or requires '{}'.",
+                constraint
+            );
+        } else {
+            println!("● Constraint '{}':", rep.constraint);
+            for exp in &rep.exporters {
+                println!("  ● exported by {}", exp);
+            }
+            for (parent, dep) in &rep.requirers {
+                println!("  ▲ required by {} -> {}", parent, dep);
+            }
+        }
+        return Ok(());
+    }
 
+    let Some(target) = &args.target else {
+        anyhow::bail!("provide a <pkg> name or --constraint <Name>");
+    };
+    let rep = explain_why_package(&lock, target);
     if args.json {
+        println!("{}", serde_json::to_string_pretty(&rep)?);
+    } else if let Some(ver) = &rep.resolved_version {
         println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            "● {}@{} ({})",
+            rep.target,
+            ver,
+            rep.source.as_deref().unwrap_or("unknown")
+        );
+        if !rep.exported_constraints.is_empty() {
+            println!("  constraints: [{}]", rep.exported_constraints.join(", "));
+        }
+        for path in &rep.paths {
+            println!("  ● {}", path.join(" -> "));
+        }
+    } else {
+        println!("✕ Package '{}' is not present in veyl.lock.", target);
+    }
+    Ok(())
+}
+
+fn cmd_pack(dir: &Path, args: PackArgs) -> anyhow::Result<()> {
+    let (_, member_dirs) = resolve_member_dirs(dir, args.workspace, args.package.as_deref())?;
+    let mut packed_items = Vec::new();
+
+    for mdir in &member_dirs {
+        let packed = pack_package(mdir)?;
+        let out_path = if member_dirs.len() == 1 {
+            args.out.clone().unwrap_or_else(|| {
+                mdir.join(format!(
+                    "{}-{}.vylpkg",
+                    packed.manifest.package.name, packed.manifest.package.version
+                ))
+            })
+        } else {
+            mdir.join(format!(
+                "{}-{}.vylpkg",
+                packed.manifest.package.name, packed.manifest.package.version
+            ))
+        };
+        std::fs::write(&out_path, &packed.bytes)?;
+        if args.json {
+            packed_items.push(serde_json::json!({
                 "file": out_path.display().to_string(),
                 "checksum": packed.checksum,
                 "bytes": packed.bytes.len(),
                 "file_count": packed.file_count,
                 "exported_constraints": packed.exported_constraints,
-            }))?
-        );
-    } else {
-        println!(
-            "● Packed {} ({} files, {} bytes, {})",
-            out_path.display(),
-            packed.file_count,
-            packed.bytes.len(),
-            packed.checksum
-        );
+            }));
+        } else {
+            println!(
+                "● Packed {} ({} files, {} bytes, {})",
+                out_path.display(),
+                packed.file_count,
+                packed.bytes.len(),
+                packed.checksum
+            );
+        }
+    }
+
+    if args.json {
+        if packed_items.len() == 1 {
+            println!("{}", serde_json::to_string_pretty(&packed_items[0])?);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&packed_items)?);
+        }
     }
     Ok(())
 }
@@ -538,69 +802,79 @@ fn cmd_publish(
     cache: LocalCache,
     args: PublishArgs,
 ) -> anyhow::Result<()> {
-    let mut veyl_verified = false;
-    if !args.skip_verify {
-        if let Ok(output) = std::process::Command::new("veyl")
-            .args(["check", "--timeline=all"])
-            .current_dir(dir)
-            .output()
-        {
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                anyhow::bail!(
-                    "`veyl check --timeline=all` failed before publish:\n{}",
-                    stderr
-                );
+    let (_, member_dirs) = resolve_member_dirs(dir, args.workspace, args.package.as_deref())?;
+    let client = make_client(reg_url, home, cache, false);
+    let mut results = Vec::new();
+
+    for mdir in &member_dirs {
+        let mut veyl_verified = false;
+        if !args.skip_verify {
+            if let Ok(output) = std::process::Command::new("veyl")
+                .args(["check", "--timeline=all"])
+                .current_dir(mdir)
+                .output()
+            {
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    anyhow::bail!(
+                        "`veyl check --timeline=all` failed before publish:\n{}",
+                        stderr
+                    );
+                }
+                veyl_verified = true;
             }
-            veyl_verified = true;
         }
-    }
 
-    let packed = pack_package(dir)?;
-    let att_json = if let Some(key_hex) = &args.sign_key {
-        let kp = SigningKeyPair::from_hex(key_hex)?;
-        let att = sign_attestation(
-            &kp,
-            &packed.manifest.package.name,
-            &packed.manifest.package.version,
-            &packed.checksum,
-            veyl_verified,
-        );
-        Some(serde_json::to_string(&att)?)
-    } else {
-        None
-    };
+        let packed = pack_package(mdir)?;
+        let att_json = if let Some(key_hex) = &args.sign_key {
+            let kp = SigningKeyPair::from_hex(key_hex)?;
+            let att = sign_attestation(
+                &kp,
+                &packed.manifest.package.name,
+                &packed.manifest.package.version,
+                &packed.checksum,
+                veyl_verified,
+            );
+            Some(serde_json::to_string(&att)?)
+        } else {
+            None
+        };
 
-    if args.dry_run {
-        if args.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
+        if args.dry_run {
+            if args.json {
+                results.push(serde_json::json!({
                     "dry_run": true,
                     "package": packed.manifest.package.name,
                     "version": packed.manifest.package.version,
                     "checksum": packed.checksum,
                     "veyl_verified": veyl_verified,
-                }))?
-            );
+                }));
+            } else {
+                println!(
+                    "● [dry-run] Ready to publish {}@{} ({})",
+                    packed.manifest.package.name, packed.manifest.package.version, packed.checksum
+                );
+            }
+            continue;
+        }
+
+        let entry = client.publish_archive(&packed.bytes, att_json.as_deref())?;
+        if args.json {
+            results.push(serde_json::to_value(&entry)?);
         } else {
             println!(
-                "● [dry-run] Ready to publish {}@{} ({})",
-                packed.manifest.package.name, packed.manifest.package.version, packed.checksum
+                "● Published {}@{} to {} ({})",
+                entry.name, entry.vers, reg_url, entry.cksum
             );
         }
-        return Ok(());
     }
 
-    let client = make_client(reg_url, home, cache, false);
-    let entry = client.publish_archive(&packed.bytes, att_json.as_deref())?;
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&entry)?);
-    } else {
-        println!(
-            "● Published {}@{} to {} ({})",
-            entry.name, entry.vers, reg_url, entry.cksum
-        );
+        if results.len() == 1 {
+            println!("{}", serde_json::to_string_pretty(&results[0])?);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&results)?);
+        }
     }
     Ok(())
 }
