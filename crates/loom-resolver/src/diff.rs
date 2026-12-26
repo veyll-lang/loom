@@ -14,6 +14,43 @@ impl LockDiff {
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }
+
+    /// Concise single-line summary of added, removed, and updated packages plus constraint deltas.
+    pub fn summary_line(&self) -> String {
+        if self.changes.is_empty() {
+            return "● 0 lockfile changes".to_string();
+        }
+        let mut added = 0usize;
+        let mut removed = 0usize;
+        let mut updated = 0usize;
+        let mut added_c = 0usize;
+        let mut removed_c = 0usize;
+        for ch in &self.changes {
+            match ch {
+                PackageChange::Added {
+                    exported_constraints,
+                    ..
+                } => {
+                    added += 1;
+                    added_c += exported_constraints.len();
+                }
+                PackageChange::Removed { .. } => removed += 1,
+                PackageChange::Updated {
+                    added_constraints,
+                    removed_constraints,
+                    ..
+                } => {
+                    updated += 1;
+                    added_c += added_constraints.len();
+                    removed_c += removed_constraints.len();
+                }
+            }
+        }
+        format!(
+            "● {} added, {} updated, {} removed (+{} / -{} constraints)",
+            added, updated, removed, added_c, removed_c
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

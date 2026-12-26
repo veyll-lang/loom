@@ -71,6 +71,13 @@ impl std::fmt::Display for ConflictReport {
 
 impl std::error::Error for ConflictReport {}
 
+impl ConflictReport {
+    /// Concise single-line summary of the conflict with `✕` marker.
+    pub fn summary_line(&self) -> String {
+        format!("✕ {} ({})", self.package, self.message)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConflictCause {

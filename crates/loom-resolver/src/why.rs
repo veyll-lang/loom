@@ -144,6 +144,24 @@ pub fn explain_why_constraint(
         }
     }
 
+    // Also surface any locked package whose dependency exports `constraint`
+    // (skipping edges already recorded as direct constraint requirements).
+    for pkg in lock.packages.values() {
+        let parent_lbl = format!("{}@{}", pkg.name, pkg.version);
+        for dep in &pkg.dependencies {
+            if requirers.contains_key(&(parent_lbl.clone(), dep.clone())) {
+                continue;
+            }
+            if let Some(dep_pkg) = lock.packages.get(dep) {
+                if dep_pkg.exported_constraints.iter().any(|c| c == constraint) {
+                    requirers
+                        .entry((parent_lbl.clone(), format!("{} (transitive)", dep)))
+                        .or_insert(());
+                }
+            }
+        }
+    }
+
     Ok(WhyConstraintReport {
         constraint: constraint.to_string(),
         exporters,

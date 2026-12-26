@@ -311,4 +311,21 @@ fn test_pubgrub_derivation_and_levenshtein_remediation() {
     let rendered = err.to_string();
     assert!(rendered.contains("because app@0.1.0 depends on ledger"));
     assert!(rendered.contains("Did you mean 'NonNeg' instead of 'NonNe'?"));
+    if let ResolveError::Conflict(rep) = &err {
+        assert!(rep.summary_line().starts_with("✕ ledger "));
+    } else {
+        panic!("expected Conflict");
+    }
+
+    // LockDiff::summary_line check
+    let diff = diff_lockfiles(
+        None,
+        &loom_core::VeylLockfile {
+            version: 1,
+            root_package: "app@0.1.0".to_string(),
+            root_checksum: "0x00".to_string(),
+            packages: BTreeMap::new(),
+        },
+    );
+    assert_eq!(diff.summary_line(), "● 0 lockfile changes");
 }

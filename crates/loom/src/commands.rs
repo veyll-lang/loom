@@ -228,9 +228,9 @@ fn cmd_add(
             println!("{}", serde_json::to_string_pretty(&diff)?);
         } else {
             println!(
-                "● [dry-run] Would add '{}' ({} lockfile change(s))",
+                "● [dry-run] Would add '{}': {}",
                 pkg_name,
-                diff.changes.len()
+                diff.summary_line()
             );
         }
         return Ok(());
@@ -287,9 +287,9 @@ fn cmd_remove(
             println!("{}", serde_json::to_string_pretty(&diff)?);
         } else {
             println!(
-                "● [dry-run] Would remove '{}' ({} lockfile change(s))",
+                "● [dry-run] Would remove '{}': {}",
                 args.name,
-                diff.changes.len()
+                diff.summary_line()
             );
         }
         return Ok(());
@@ -539,6 +539,7 @@ fn cmd_update(
                 } => println!("● Updated {}: {} -> {}", name, old_version, new_version),
             }
         }
+        println!("{}", diff.summary_line());
     }
     Ok(())
 }
