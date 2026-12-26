@@ -45,7 +45,10 @@ pub use pkg::{
     MAX_ARCHIVE_FILES, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 pub use proof::{ConstraintProofRecord, ProofBundle, ProofStatus, TraceProofSummary};
-pub use sbom::{generate_cyclonedx_1_5, generate_spdx_2_3, SbomFormat};
+pub use sbom::{
+    generate_cyclonedx_1_5, generate_cyclonedx_1_5_with_timestamp, generate_spdx_2_3,
+    generate_spdx_2_3_with_timestamp, SbomFormat,
+};
 pub use tlog::{
     build_consistency_proof, build_inclusion_proof, compute_leaf_hash, merkle_root,
     verify_consistency_proof, verify_inclusion_proof, ConsistencyProof, InclusionProof,

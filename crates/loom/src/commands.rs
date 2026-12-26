@@ -1310,9 +1310,14 @@ fn cmd_audit(
 fn cmd_sbom(dir: &Path, args: SbomArgs) -> anyhow::Result<()> {
     let lock = load_lockfile(dir)?;
     let manifest = load_manifest(dir).ok();
+    let ts = args.deterministic.then_some("1970-01-01T00:00:00Z");
     let doc = match args.format {
-        SbomFormatArg::Cyclonedx => loom_core::generate_cyclonedx_1_5(manifest.as_ref(), &lock),
-        SbomFormatArg::Spdx => loom_core::generate_spdx_2_3(manifest.as_ref(), &lock),
+        SbomFormatArg::Cyclonedx => {
+            loom_core::generate_cyclonedx_1_5_with_timestamp(manifest.as_ref(), &lock, ts)
+        }
+        SbomFormatArg::Spdx => {
+            loom_core::generate_spdx_2_3_with_timestamp(manifest.as_ref(), &lock, ts)
+        }
     };
     let json = serde_json::to_string_pretty(&doc)?;
     if let Some(out) = args.out {

@@ -340,6 +340,8 @@ pub struct SbomArgs {
     pub format: SbomFormatArg,
     #[arg(long)]
     pub out: Option<PathBuf>,
+    #[arg(long)]
+    pub deterministic: bool,
 }
 
 #[derive(Debug, Args)]

@@ -568,4 +568,22 @@ fn test_multisig_key_revocation_signed_advisory_and_sboms() {
     let spdx = generate_spdx_2_3(None, &lock);
     assert_eq!(spdx["spdxVersion"], "SPDX-2.3");
     assert_eq!(spdx["packages"][1]["name"], "ledger-core");
+
+    let cdx_a =
+        loom_core::generate_cyclonedx_1_5_with_timestamp(None, &lock, Some("1970-01-01T00:00:00Z"));
+    let cdx_b =
+        loom_core::generate_cyclonedx_1_5_with_timestamp(None, &lock, Some("1970-01-01T00:00:00Z"));
+    assert_eq!(
+        serde_json::to_string(&cdx_a).unwrap(),
+        serde_json::to_string(&cdx_b).unwrap()
+    );
+
+    let spdx_a =
+        loom_core::generate_spdx_2_3_with_timestamp(None, &lock, Some("1970-01-01T00:00:00Z"));
+    let spdx_b =
+        loom_core::generate_spdx_2_3_with_timestamp(None, &lock, Some("1970-01-01T00:00:00Z"));
+    assert_eq!(
+        serde_json::to_string(&spdx_a).unwrap(),
+        serde_json::to_string(&spdx_b).unwrap()
+    );
 }

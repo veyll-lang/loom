@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+### Added
+- **Reproducible SBOM Timestamps (`loom-core`, `loom`)**: Added `generate_cyclonedx_1_5_with_timestamp`, `generate_spdx_2_3_with_timestamp`, and `loom sbom --deterministic` (pinning `1970-01-01T00:00:00Z`) for bit-for-bit reproducible SBOM exports.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

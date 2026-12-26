@@ -25,7 +25,18 @@ pub fn generate_cyclonedx_1_5(
     manifest: Option<&VeylManifest>,
     lock: &VeylLockfile,
 ) -> serde_json::Value {
-    let timestamp = utc_now_rfc3339();
+    generate_cyclonedx_1_5_with_timestamp(manifest, lock, None)
+}
+
+/// Generate a CycloneDX 1.5 JSON SBOM with an explicit UTC timestamp for bit-for-bit reproducibility.
+pub fn generate_cyclonedx_1_5_with_timestamp(
+    manifest: Option<&VeylManifest>,
+    lock: &VeylLockfile,
+    timestamp_utc: Option<&str>,
+) -> serde_json::Value {
+    let timestamp = timestamp_utc
+        .map(str::to_string)
+        .unwrap_or_else(utc_now_rfc3339);
     let (root_name, root_version) = match manifest {
         Some(m) => (m.package.name.clone(), m.package.version.clone()),
         None => match lock.root_package.rsplit_once('@') {
@@ -132,7 +143,18 @@ pub fn generate_spdx_2_3(
     manifest: Option<&VeylManifest>,
     lock: &VeylLockfile,
 ) -> serde_json::Value {
-    let timestamp = utc_now_rfc3339();
+    generate_spdx_2_3_with_timestamp(manifest, lock, None)
+}
+
+/// Generate an SPDX 2.3 JSON SBOM with an explicit UTC timestamp for bit-for-bit reproducibility.
+pub fn generate_spdx_2_3_with_timestamp(
+    manifest: Option<&VeylManifest>,
+    lock: &VeylLockfile,
+    timestamp_utc: Option<&str>,
+) -> serde_json::Value {
+    let timestamp = timestamp_utc
+        .map(str::to_string)
+        .unwrap_or_else(utc_now_rfc3339);
     let (root_name, root_version) = match manifest {
         Some(m) => (m.package.name.clone(), m.package.version.clone()),
         None => match lock.root_package.rsplit_once('@') {
