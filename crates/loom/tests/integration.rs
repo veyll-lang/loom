@@ -775,3 +775,70 @@ fn test_v03_semantic_contracts_proofs_and_compat() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v03_patch_cycle_regressions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // Publish proven 1.0.0 and unproven 1.1.0
+    let p_dir = tmp.path().join("reg-pkg");
+    std::fs::create_dir_all(p_dir.join("src")).unwrap();
+    std::fs::write(
+        p_dir.join("veyl.toml"),
+        "[package]\nname = \"reg-pkg\"\nversion = \"1.0.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &p_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--allow-unproven"]
+    )
+    .status
+    .success());
+
+    // Cache stats reports >= 1 proof receipt
+    let stats_out = run_loom(&p_dir, &loom_home, &reg_url, &["cache", "stats", "--json"]);
+    assert!(stats_out.status.success());
+    let stats_json: serde_json::Value = serde_json::from_slice(&stats_out.stdout).unwrap();
+    assert!(stats_json["proof_count"].as_u64().unwrap_or(0) >= 1);
+
+    // Search API reports proof_verified: true
+    let search_json: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/packages?q=reg-pkg", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    assert_eq!(search_json["packages"][0]["proof_verified"], true);
+
+    // `loom compat --json` works cleanly
+    let compat_out = run_loom(
+        &p_dir,
+        &loom_home,
+        &reg_url,
+        &["compat", "reg-pkg@1.0.0", "reg-pkg@1.0.0", "--json"],
+    );
+    assert!(compat_out.status.success());
+    let compat_json: serde_json::Value = serde_json::from_slice(&compat_out.stdout).unwrap();
+    assert_eq!(compat_json["overall"], "preserving");
+
+    server.shutdown();
+}

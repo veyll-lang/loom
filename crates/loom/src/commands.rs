@@ -796,10 +796,7 @@ fn cmd_compat(
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!(
-            "{} ({} -> {}; minimum SemVer bump: {})",
-            report.overall, args.old, args.new, report.required_bump
-        );
+        println!("{} ({} -> {})", report.summary_line(), args.old, args.new);
         for item in &report.items {
             println!("  {} {}: {}", item.level, item.constraint, item.detail);
         }

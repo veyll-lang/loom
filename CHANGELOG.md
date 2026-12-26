@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-26
+
+### Added
+- `loom-web`: Displayed `● Proof` verification badges on package cards (`pkg.proof_verified`) and version history rows (`v.proof_receipt_hash`).
+- `loom` & `tests`: Wired `CompatReport::summary_line()` into `loom compat` and added `test_v03_patch_cycle_regressions` verifying `proof_count`, `proof_verified`, and `loom compat --json`.
+
 ## [0.3.3] - 2026-12-26
 
 ### Added
@@ -74,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/veyll-lang/loom/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/veyll-lang/loom/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/veyll-lang/loom/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/veyll-lang/loom/compare/v0.3.0...v0.3.1

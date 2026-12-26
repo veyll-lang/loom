@@ -72,10 +72,11 @@
       const chips = (pkg.exported_constraints || []).map(function (cName) {
         return '<span class="constraint-chip">' + esc(cName) + '</span>';
       }).join("");
+      const proofBadge = pkg.proof_verified ? '<span class="badge-ok mono">● Proof</span>' : '';
       card.innerHTML =
         '<div class="pkg-head"><span class="pkg-name"><img src="/assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + '</span><span class="pkg-ver">v' + esc(pkg.latest_version) + '</span></div>' +
         '<p class="pkg-desc">' + esc(pkg.description || "No description provided.") + '</p>' +
-        '<div class="pkg-meta">' + marker + chips + '</div>';
+        '<div class="pkg-meta">' + marker + proofBadge + chips + '</div>';
       card.addEventListener("click", function () { openDetail(pkg.name); });
       pkgList.appendChild(card);
     }
@@ -107,7 +108,12 @@
       const st = v.yanked
         ? '<span class="badge-warn">▲ Yanked</span>'
         : '<span class="badge-ok">● Published</span>';
-      const prov = v.attestation ? '<span class="badge-ok mono">● Ed25519</span>' : '<span class="muted mono">—</span>';
+      const provParts = [];
+      if (v.attestation) provParts.push('● Ed25519');
+      if (v.proof_receipt_hash) provParts.push('● Proof');
+      const prov = provParts.length
+        ? '<span class="badge-ok mono">' + provParts.join(' · ') + '</span>'
+        : '<span class="muted mono">—</span>';
       return '<tr><td class="mono">' + esc(v.vers) + '</td><td>' + st + '</td><td class="mono">' + esc(v.cksum.slice(0, 22)) + '…</td><td>' + prov + '</td><td class="mono">' + esc(v.published_at) + '</td></tr>';
     }).join("");
 
