@@ -43,6 +43,8 @@ pub enum Command {
     Tree(TreeArgs),
     /// Explain why a package or temporal constraint is in veyl.lock
     Why(WhyArgs),
+    /// Compare temporal contract compatibility between two versions or directories
+    Compat(CompatArgs),
     /// Build a reproducible canonical .vylpkg archive
     Pack(PackArgs),
     /// Verify, pack, and publish a .vylpkg archive to a Loom registry
@@ -158,6 +160,10 @@ pub struct VerifyArgs {
     #[arg(long)]
     pub strict: bool,
     #[arg(long)]
+    pub proofs: bool,
+    #[arg(long)]
+    pub allow_unproven: bool,
+    #[arg(long)]
     pub offline: bool,
     #[arg(long)]
     pub workspace: bool,
@@ -199,9 +205,21 @@ pub struct WhyArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CompatArgs {
+    /// Baseline version (<pkg>@<ver> or local path)
+    pub old: String,
+    /// Candidate version (<pkg>@<ver> or local path)
+    pub new: String,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct PackArgs {
     #[arg(long)]
     pub out: Option<PathBuf>,
+    #[arg(long)]
+    pub with_proofs: bool,
     #[arg(long)]
     pub workspace: bool,
     #[arg(short = 'p', long = "package")]
@@ -216,6 +234,10 @@ pub struct PublishArgs {
     pub dry_run: bool,
     #[arg(long)]
     pub skip_verify: bool,
+    #[arg(long)]
+    pub check_semver: bool,
+    #[arg(long)]
+    pub allow_unproven: bool,
     #[arg(long)]
     pub workspace: bool,
     #[arg(short = 'p', long = "package")]

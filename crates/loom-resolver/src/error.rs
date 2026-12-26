@@ -93,6 +93,12 @@ pub enum ConflictCause {
         missing: BTreeSet<String>,
         exported: BTreeSet<String>,
     },
+    IncompatibleContract {
+        required_by: String,
+        version: String,
+        constraint: String,
+        reason: String,
+    },
     DiamondConflict {
         requirements: Vec<String>,
     },

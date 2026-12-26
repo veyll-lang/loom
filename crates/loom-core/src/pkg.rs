@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 
+use crate::contracts::{
+    extract_constraint_blocks, parse_constraint_signature, validate_vyl_constraint_syntax,
+    ConstraintSignature,
+};
 use crate::error::LoomError;
 use crate::manifest::{
     extract_constraints_from_source, is_ignored_dir, load_manifest, VeylManifest,
 };
+use crate::proof::ProofBundle;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::path::{Component, Path};
@@ -36,6 +41,8 @@ pub struct PackedArchive {
     pub checksum: String,
     pub manifest: VeylManifest,
     pub exported_constraints: BTreeSet<String>,
+    pub contract_signatures: BTreeMap<String, ConstraintSignature>,
+    pub proof_bundle: Option<ProofBundle>,
     pub file_count: usize,
 }
 
@@ -53,6 +60,8 @@ pub struct ArchiveInspection {
     pub checksum: String,
     pub manifest: VeylManifest,
     pub exported_constraints: BTreeSet<String>,
+    pub contract_signatures: BTreeMap<String, ConstraintSignature>,
+    pub proof_bundle: Option<ProofBundle>,
     pub files: BTreeSet<String>,
 }
 
@@ -93,13 +102,23 @@ fn normalize_crlf(bytes: Vec<u8>, rel: &str) -> Vec<u8> {
 /// Pack `project_dir` into a canonical, bit-for-bit deterministic `.vylpkg` (`tar.zst`) archive.
 ///
 /// Rules:
+/// - Validates `.vyl` and `[constraints]` syntax strictly before packing.
 /// - Excludes `.git`, `target`, `.veyll-cache`, `.loom`, `vendor`, `loom-data`, and `*.vylpkg`.
 /// - Paths sorted lexicographically with `/` separators.
 /// - Text files normalized to LF line endings.
 /// - Fixed metadata (`mtime = 0`, `uid = 0`, `gid = 0`, `mode = 0644` or `0755` for `.sh`).
 /// - Compressed with zstd level 3.
 pub fn pack_package(project_dir: &Path) -> Result<PackedArchive, LoomError> {
+    pack_package_with_proofs(project_dir, None)
+}
+
+/// Pack `project_dir` into a canonical `.vylpkg` archive, optionally embedding `META/proofs.json`.
+pub fn pack_package_with_proofs(
+    project_dir: &Path,
+    proofs: Option<&ProofBundle>,
+) -> Result<PackedArchive, LoomError> {
     let manifest = load_manifest(project_dir)?;
+    let contract_signatures = validate_vyl_constraint_syntax(project_dir)?;
     let mut entries_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut exported_constraints: BTreeSet<String> = manifest.constraints.keys().cloned().collect();
 
@@ -133,6 +152,12 @@ pub fn pack_package(project_dir: &Path) -> Result<PackedArchive, LoomError> {
         entries_map.insert(rel_str, normalized);
     }
 
+    if let Some(bundle) = proofs {
+        bundle.verify_integrity()?;
+        let json = serde_json::to_string_pretty(bundle)?.replace("\r\n", "\n");
+        entries_map.insert("META/proofs.json".to_string(), json.into_bytes());
+    }
+
     let mut tar_buf = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut tar_buf);
@@ -161,6 +186,8 @@ pub fn pack_package(project_dir: &Path) -> Result<PackedArchive, LoomError> {
         checksum,
         manifest,
         exported_constraints,
+        contract_signatures,
+        proof_bundle: proofs.cloned(),
         file_count: entries_map.len(),
     })
 }
@@ -254,6 +281,8 @@ pub fn inspect_archive(bytes: &[u8]) -> Result<ArchiveInspection, LoomError> {
     let mut files = BTreeSet::new();
     let mut manifest_opt: Option<VeylManifest> = None;
     let mut exported_constraints = BTreeSet::new();
+    let mut contract_signatures = BTreeMap::new();
+    let mut proof_bundle: Option<ProofBundle> = None;
 
     for (idx, entry_res) in archive.entries()?.enumerate() {
         if idx >= MAX_ARCHIVE_FILES {
@@ -283,13 +312,27 @@ pub fn inspect_archive(bytes: &[u8]) -> Result<ArchiveInspection, LoomError> {
                 path: "veyl.toml".to_string(),
                 source,
             })?;
-            for c in m.constraints.keys() {
+            for (c, expr) in &m.constraints {
                 exported_constraints.insert(c.clone());
+                if let Ok(sig) = parse_constraint_signature(c, expr) {
+                    contract_signatures.entry(c.clone()).or_insert(sig);
+                }
             }
             manifest_opt = Some(m);
+        } else if rel_str == "META/proofs.json" {
+            let bundle: ProofBundle = serde_json::from_slice(&content)?;
+            bundle.verify_integrity()?;
+            proof_bundle = Some(bundle);
         } else if rel_str.ends_with(".vyl") {
             if let Ok(src) = std::str::from_utf8(&content) {
                 extract_constraints_from_source(src, &mut exported_constraints);
+                if let Ok(blocks) = extract_constraint_blocks(src) {
+                    for (c_name, c_body) in blocks {
+                        if let Ok(sig) = parse_constraint_signature(&c_name, &c_body) {
+                            contract_signatures.insert(c_name, sig);
+                        }
+                    }
+                }
             }
         }
     }
@@ -302,6 +345,8 @@ pub fn inspect_archive(bytes: &[u8]) -> Result<ArchiveInspection, LoomError> {
         checksum,
         manifest,
         exported_constraints,
+        contract_signatures,
+        proof_bundle,
         files,
     })
 }

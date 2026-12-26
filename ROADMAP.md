@@ -15,7 +15,7 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 | :--- | :--- | :--- |
 | **0.1.0** | Completed | Core 6-crate workspace, `veyl.toml`/`veyl.lock` parity, canonical `.vylpkg`, BLAKE3 + Ed25519, SemVer + temporal constraint solver, CLI, `loom-server`, offline `loom-web` |
 | **0.2.0** | Completed | Multi-package workspaces, `[patch]` overrides, PubGrub-style conflict derivation (`loom why`), lockfile repair |
-| **0.3.0** | Planned | Semantic temporal contract verification, proof-carrying `.vylpkg` bundles, constraint SemVer compatibility checker (`loom compat`) |
+| **0.3.0** | Completed | Semantic temporal contract verification, proof-carrying `.vylpkg` bundles, constraint SemVer compatibility checker (`loom compat`) |
 | **0.4.0** | Planned | Federated multi-registry routing, scoped `@org/pkg` namespaces, incremental `loom mirror` & air-gapped transfer bundles |
 | **0.5.0** | Planned | Production `loom-server` (SQLite WAL + Postgres/S3 backends), scoped RBAC tokens, OIDC Trusted Publishing, Prometheus metrics |
 | **0.6.0** | Planned | Zero-trust supply chain: append-only Merkle transparency log (`loom-tlog`), Sigstore/Cosign + threshold multi-sig, CycloneDX/SPDX SBOMs |
@@ -48,14 +48,14 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Dry-Run Mode for Mutating Commands:** `--dry-run` on `add`, `remove`, `update`, and `publish` so CI and maintainers can inspect lockfile and constraint deltas before committing
 - [x] **Fixes & Hardening:** Canonical relative-path normalization for nested `path+` dependencies across Windows/POSIX, `loom lock --repair` for git merge conflicts in `veyl.lock`, and cycle-chain formatting with full version labels
 
-### 0.3.0 — Semantic Temporal Contracts & Proof-Carrying `.vylpkg` Bundles
+### 0.3.0 — Semantic Temporal Contracts & Proof-Carrying `.vylpkg` Bundles (Completed)
 
-- [ ] **Semantic Contract Checking:** Upgrade beyond constraint-name matching to parse and compare normalized constraint signatures (state types, quantifier domains, `requires`/`ensures` polarity) so incompatible redefinitions of an identically named constraint fail resolution
-- [ ] **Proof-Carrying Archives:** Embed `veyl check --verify` SMT proof receipts and `.vyltrace` verification summaries into `.vylpkg` (`META/proofs.json`) and validate them on `loom publish` and `loom verify --proofs`
-- [ ] **Proof Caching by Contract Hash:** Skip re-running `veyl check --verify` when a dependency's normalized constraint signature and proof receipt hash match `~/.loom/cache`
-- [ ] **Graceful Partial-Proof Mode (`--allow-unproven`):** Let teams adopt proof-carrying packages incrementally with explicit `▲` warnings before enforcing strict verification in CI
-- [ ] **Constraint SemVer Compatibility (`loom compat`):** Compare two versions (`loom compat pkg@1.0.0 pkg@1.1.0`) to classify changes as constraint-preserving (`●`), strengthening (`▲`), or breaking (`✕`), with `loom publish --check-semver` gating accidental breaking changes
-- [ ] **Fixes & Hardening:** Strict validation of `.vyl` constraint syntax during `loom pack`, and deterministic sorting of `[constraints]` expressions in sparse index metadata
+- [x] **Semantic Contract Checking:** Upgrade beyond constraint-name matching to parse and compare normalized constraint signatures (state types, quantifier domains, `requires`/`ensures` polarity) so incompatible redefinitions of an identically named constraint fail resolution
+- [x] **Proof-Carrying Archives:** Embed `veyl check --verify` SMT proof receipts and `.vyltrace` verification summaries into `.vylpkg` (`META/proofs.json`) and validate them on `loom publish` and `loom verify --proofs`
+- [x] **Proof Caching by Contract Hash:** Skip re-running `veyl check --verify` when a dependency's normalized constraint signature and proof receipt hash match `~/.loom/cache`
+- [x] **Graceful Partial-Proof Mode (`--allow-unproven`):** Let teams adopt proof-carrying packages incrementally with explicit `▲` warnings before enforcing strict verification in CI
+- [x] **Constraint SemVer Compatibility (`loom compat`):** Compare two versions (`loom compat pkg@1.0.0 pkg@1.1.0`) to classify changes as constraint-preserving (`●`), strengthening (`▲`), or breaking (`✕`), with `loom publish --check-semver` gating accidental breaking changes
+- [x] **Fixes & Hardening:** Strict validation of `.vyl` constraint syntax during `loom pack`, and deterministic sorting of `[constraints]` expressions in sparse index metadata
 
 ### 0.4.0 — Federated Registries, Scoped Namespaces & Air-Gapped Mirroring
 

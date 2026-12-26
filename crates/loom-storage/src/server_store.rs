@@ -211,6 +211,10 @@ impl ServerStorage {
         let blob = self.blob_path(&inspection.checksum);
         atomic_write(&blob, archive_bytes)?;
 
+        if let Some(bundle) = &inspection.proof_bundle {
+            bundle.verify_integrity()?;
+        }
+
         let deps: Vec<IndexDep> = inspection
             .manifest
             .dependencies
@@ -219,8 +223,24 @@ impl ServerStorage {
                 name: dname.clone(),
                 req: dspec.version_req().to_string(),
                 required_constraints: dspec.required_constraints().to_vec(),
+                required_constraint_sigs: dspec
+                    .required_constraint_sigs()
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect();
+
+        let contract_hashes: BTreeMap<String, String> = inspection
+            .contract_signatures
+            .iter()
+            .map(|(k, sig)| (k.clone(), sig.contract_hash.clone()))
+            .collect();
+        let mut constraint_defs = inspection.manifest.constraints.clone();
+        for (k, sig) in &inspection.contract_signatures {
+            constraint_defs
+                .entry(k.clone())
+                .or_insert_with(|| sig.canonical_expr.clone());
+        }
 
         let entry = IndexEntry {
             name: name.clone(),
@@ -228,7 +248,9 @@ impl ServerStorage {
             deps,
             cksum: inspection.checksum,
             exported_constraints: inspection.exported_constraints.into_iter().collect(),
-            constraint_defs: inspection.manifest.constraints.clone(),
+            constraint_defs,
+            contract_hashes,
+            proof_receipt_hash: inspection.proof_bundle.map(|b| b.receipt_hash),
             yanked: false,
             yanked_reason: None,
             published_at: utc_now_rfc3339(),

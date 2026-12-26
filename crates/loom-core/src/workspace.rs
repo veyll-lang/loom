@@ -239,6 +239,10 @@ fn apply_workspace_inheritance(
             version: ws_spec.version_req().to_string(),
             path: adjusted_path,
             required_constraints: combined_reqs.into_iter().collect(),
+            required_constraint_sigs: ws_spec
+                .required_constraint_sigs()
+                .cloned()
+                .unwrap_or_default(),
             registry: ws_spec.registry().map(str::to_string),
             workspace: false,
         });

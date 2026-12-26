@@ -77,6 +77,16 @@ impl DependencySpec {
             DependencySpec::Detailed(d) => d.registry.as_deref(),
         }
     }
+
+    pub fn required_constraint_sigs(&self) -> Option<&BTreeMap<String, String>> {
+        match self {
+            DependencySpec::Version(_) => None,
+            DependencySpec::Detailed(d) if !d.required_constraint_sigs.is_empty() => {
+                Some(&d.required_constraint_sigs)
+            }
+            DependencySpec::Detailed(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,6 +97,8 @@ pub struct DetailedDependency {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_constraint_sigs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]

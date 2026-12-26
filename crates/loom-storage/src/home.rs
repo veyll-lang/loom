@@ -52,6 +52,10 @@ impl LoomHome {
         self.cache_dir().join("index")
     }
 
+    pub fn proofs_dir(&self) -> PathBuf {
+        self.cache_dir().join("proofs")
+    }
+
     pub fn credentials_path(&self) -> PathBuf {
         self.root.join("credentials.toml")
     }
@@ -60,6 +64,7 @@ impl LoomHome {
         std::fs::create_dir_all(self.blobs_dir())?;
         std::fs::create_dir_all(self.src_dir())?;
         std::fs::create_dir_all(self.index_dir())?;
+        std::fs::create_dir_all(self.proofs_dir())?;
         Ok(())
     }
 }

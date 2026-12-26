@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- `loom-core`: Added semantic temporal contract parsing & comparison (`contracts.rs`: `ConstraintSignature`, `parse_constraint_signature`, `validate_vyl_constraint_syntax`, `signatures_compatible`, `compare_contracts`, `compute_contract_bundle_hash`) and proof-carrying archive receipts (`proof.rs`: `ProofBundle`, `ProofStatus`, `META/proofs.json` embedding in `pack_package_with_proofs` and verification in `inspect_archive`).
+- `loom-storage`: Added `~/.loom/cache/proofs/` caching keyed by `contract_bundle_hash` (`put_proof_bundle`, `get_proof_bundle`) and `ServerStorage` indexing of `contract_hashes`, `proof_receipt_hash`, and `required_constraint_sigs`.
+- `loom-resolver`: Added semantic contract signature enforcement (`required_constraint_sigs`) with `ConflictCause::IncompatibleContract` backtracking diagnostics.
+- `loom`: Added `loom compat <old> <new> [--json]`, `loom verify --proofs [--allow-unproven]`, `loom pack --with-proofs`, and `loom publish --check-semver [--allow-unproven]` with contract-hash proof caching.
+
 ## [0.2.5] - 2026-12-26
 
 ### Added
@@ -51,7 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `loom-web` & `loom-server`: Self-hostable sparse index and REST registry server with offline zero-CDN web portal using Veyll Verified Mint (`#34D399`) tokens and WCAG 2.1 AA markers (`●`, `▲`, `✕`).
 - `loom`: Full CLI (`init`, `add`, `remove`, `install`, `lock`, `update`, `check`, `verify`, `tree`, `pack`, `publish`, `yank`, `search`, `info`, `audit`, `vendor`, `cache`, `login`, `logout`, `serve`) with `--json`, SARIF v2.1.0, JUnit XML, DOT, and Mermaid exports.
 
-[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/veyll-lang/loom/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/veyll-lang/loom/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/veyll-lang/loom/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/veyll-lang/loom/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/veyll-lang/loom/compare/v0.2.2...v0.2.3

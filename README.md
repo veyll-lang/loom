@@ -98,11 +98,12 @@ loom serve --bind 127.0.0.1:7420 --data-dir ./loom-data
 | `loom lock [--check] [--repair] [--workspace] [-p <pkg>] [--offline] [--json]` | Deterministically resolve `veyl.toml` → `veyl.lock`, repair conflicted lockfiles, or verify zero drift. |
 | `loom update [<pkg>] [--dry-run] [--json]` | Upgrade dependencies within SemVer & constraint bounds and show diff. |
 | `loom check [--workspace] [-p <pkg>] [--json]` | Verify `required_constraints ⊆ exported_constraints` and cycle freedom. |
-| `loom verify [--strict] [--workspace] [-p <pkg>] [--json]` | Recompute BLAKE3 checksums for root and all locked dependencies. |
+| `loom verify [--strict] [--proofs] [--allow-unproven] [--workspace] [-p <pkg>] [--json]` | Recompute BLAKE3 checksums and verify `META/proofs.json` receipts. |
 | `loom tree [--workspace] [--duplicates] [--constraints] [--format text\|dot\|mermaid\|json]` | Render deterministic dependency & constraint DAG. |
 | `loom why [<pkg>] [--constraint=<Name>] [--json]` | Trace why a package or temporal constraint is present in `veyl.lock`. |
-| `loom pack [--out=<file.vylpkg>] [--workspace] [-p <pkg>]` | Build a reproducible canonical `.vylpkg` archive. |
-| `loom publish [--dry-run] [--skip-verify] [--workspace] [-p <pkg>] [--sign-key=<hex>]` | Verify `veyl check --timeline=all`, pack, optionally sign, and publish. |
+| `loom compat <old> <new> [--json]` | Classify temporal contract compatibility (`●`/`▲`/`✕`) and required SemVer bump. |
+| `loom pack [--out=<file.vylpkg>] [--with-proofs] [--workspace] [-p <pkg>]` | Build a reproducible canonical `.vylpkg` archive. |
+| `loom publish [--dry-run] [--skip-verify] [--check-semver] [--allow-unproven] [--workspace] [-p <pkg>] [--sign-key=<hex>]` | Verify `veyl check --timeline=all`, pack, optionally sign, and publish. |
 | `loom yank [--undo] <pkg>@<ver> [--reason=<msg>]` | Mark or unmark a published version as yanked (`▲`). |
 | `loom search [--constraint=<Name>] [--limit=<N>] [--json] <query>` | Search registry packages by name, keyword, or exported constraint. |
 | `loom info [--json] <pkg>[@<ver>]` | Inspect package versions, BLAKE3 checksums, and exported constraints. |

@@ -55,4 +55,10 @@ pub enum LoomError {
 
     #[error("Invalid workspace configuration: {0}")]
     InvalidWorkspace(String),
+
+    #[error("Invalid temporal constraint contract: {0}")]
+    InvalidContract(String),
+
+    #[error("Proof verification failed: {0}")]
+    ProofVerificationFailed(String),
 }

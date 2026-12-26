@@ -14,6 +14,8 @@ pub struct IndexDep {
     pub req: String,
     #[serde(default)]
     pub required_constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_constraint_sigs: BTreeMap<String, String>,
 }
 
 /// One NDJSON line in `/index/<prefix>/<name>` representing a single published version.
@@ -28,6 +30,10 @@ pub struct IndexEntry {
     pub exported_constraints: Vec<String>,
     #[serde(default)]
     pub constraint_defs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contract_hashes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_receipt_hash: Option<String>,
     #[serde(default)]
     pub yanked: bool,
     #[serde(default)]

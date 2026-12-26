@@ -286,6 +286,7 @@ pub invariant PublicMonotonic { forall t: X(t + 1) >= X(t) }
             version: "^1.0".to_string(),
             path: None,
             required_constraints: vec!["Zed".to_string(), "Alpha".to_string(), "Zed".to_string()],
+            required_constraint_sigs: BTreeMap::new(),
             registry: None,
             workspace: false,
         }),
@@ -312,4 +313,83 @@ pub invariant PublicMonotonic { forall t: X(t + 1) >= X(t) }
         m.dependencies["dep-a"].required_constraints(),
         &["Alpha".to_string(), "Zed".to_string()]
     );
+}
+
+#[test]
+fn test_semantic_contracts_compat_and_proof_carrying_archive() {
+    use loom_core::{
+        compare_contracts, compute_contract_bundle_hash, pack_package_with_proofs,
+        parse_constraint_signature, CompatLevel, ConstraintProofRecord, ProofBundle, ProofStatus,
+        SemverBump,
+    };
+
+    // Strict syntax check rejects unbalanced parentheses
+    assert!(parse_constraint_signature("Bad", "forall t: Bal(t >= 0").is_err());
+
+    let s_v1 = parse_constraint_signature("NonNeg", "forall t: Bal(t) >= 0").unwrap();
+    let s_v2_stronger = parse_constraint_signature("NonNeg", "forall t: Bal(t) >= 10").unwrap();
+    let s_v2_broken = parse_constraint_signature("NonNeg", "forall t: Bal(t) <= 0").unwrap();
+    let s_extra = parse_constraint_signature("Bounded", "forall t: Bal(t) <= 1000").unwrap();
+
+    let mut old = BTreeMap::new();
+    old.insert("NonNeg".to_string(), s_v1.clone());
+
+    let mut new_strengthened = BTreeMap::new();
+    new_strengthened.insert("NonNeg".to_string(), s_v2_stronger);
+    new_strengthened.insert("Bounded".to_string(), s_extra);
+    let rep_str = compare_contracts(&old, &new_strengthened);
+    assert_eq!(rep_str.overall, CompatLevel::Strengthening);
+    assert_eq!(rep_str.required_bump, SemverBump::Minor);
+
+    let mut new_broken = BTreeMap::new();
+    new_broken.insert("NonNeg".to_string(), s_v2_broken);
+    let rep_brk = compare_contracts(&old, &new_broken);
+    assert_eq!(rep_brk.overall, CompatLevel::Breaking);
+    assert_eq!(rep_brk.required_bump, SemverBump::Major);
+
+    // Proof-carrying .vylpkg roundtrip + tamper detection
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("veyl.toml"),
+        "[package]\nname = \"proof-pkg\"\nversion = \"1.0.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n",
+    )
+    .unwrap();
+
+    let bundle_hash = compute_contract_bundle_hash(&old);
+    let mut files = BTreeMap::new();
+    files.insert("src/lib.vyl".to_string(), "blake3:abcd".to_string());
+    let mut crecs = BTreeMap::new();
+    crecs.insert(
+        "NonNeg".to_string(),
+        ConstraintProofRecord {
+            contract_hash: s_v1.contract_hash.clone(),
+            status: ProofStatus::Verified,
+            summary: "verified".to_string(),
+        },
+    );
+    let mut bundle = ProofBundle::new(
+        "proof-pkg",
+        "1.0.0",
+        bundle_hash,
+        Some("1.0.0".to_string()),
+        ProofStatus::Verified,
+        files,
+        crecs,
+        None,
+    );
+    assert!(bundle.verify_integrity().is_ok());
+
+    let packed = pack_package_with_proofs(dir.path(), Some(&bundle)).unwrap();
+    let inspected = inspect_archive(&packed.bytes).unwrap();
+    assert!(inspected.proof_bundle.is_some());
+    assert!(inspected.contract_signatures.contains_key("NonNeg"));
+
+    bundle.status = ProofStatus::Unproven;
+    assert!(bundle.verify_integrity().is_err());
 }

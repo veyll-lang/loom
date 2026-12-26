@@ -6,13 +6,20 @@
 //! verification, Ed25519 provenance attestations, and sparse index schemas.
 
 pub mod attestation;
+pub mod contracts;
 pub mod error;
 pub mod index;
 pub mod manifest;
 pub mod pkg;
+pub mod proof;
 pub mod workspace;
 
 pub use attestation::{sign_attestation, verify_attestation, PackageAttestation, SigningKeyPair};
+pub use contracts::{
+    compare_contracts, compute_contract_bundle_hash, extract_constraint_blocks,
+    parse_constraint_signature, signatures_compatible, validate_vyl_constraint_syntax, CompatItem,
+    CompatLevel, CompatReport, ConstraintSignature, ContractPolarity, QuantifierKind, SemverBump,
+};
 pub use error::LoomError;
 pub use index::{
     sparse_index_prefix, utc_now_rfc3339, Advisory, AdvisorySeverity, IndexDep, IndexEntry,
@@ -25,7 +32,9 @@ pub use manifest::{
     DetailedDependency, LockedPackage, PackageMeta, VeylLockfile, VeylManifest,
 };
 pub use pkg::{
-    inspect_archive, pack_package, unpack_package, verify_archive_checksum, ArchiveInspection,
-    PackedArchive, UnpackReport, MAX_ARCHIVE_FILES, MAX_UNPACKED_ARCHIVE_BYTES,
+    inspect_archive, pack_package, pack_package_with_proofs, unpack_package,
+    verify_archive_checksum, ArchiveInspection, PackedArchive, UnpackReport, MAX_ARCHIVE_FILES,
+    MAX_UNPACKED_ARCHIVE_BYTES,
 };
+pub use proof::{ConstraintProofRecord, ProofBundle, ProofStatus, TraceProofSummary};
 pub use workspace::{load_workspace, Workspace, WorkspaceConfig, WorkspaceMember};

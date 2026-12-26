@@ -594,3 +594,184 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
         }
     }
 }
+
+#[test]
+fn test_v03_semantic_contracts_proofs_and_compat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Create a valid .vyl package and pack with --with-proofs (1st run + 2nd run cache hit)
+    let pkg_dir = tmp.path().join("vault-contract");
+    std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    std::fs::write(
+        pkg_dir.join("veyl.toml"),
+        "[package]\nname = \"vault-contract\"\nversion = \"1.0.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 100\nconstraint NonNeg { forall t: Bal(t) >= 0 }\n",
+    )
+    .unwrap();
+
+    let pack1 = run_loom(&pkg_dir, &loom_home, &reg_url, &["pack", "--with-proofs"]);
+    assert!(
+        pack1.status.success(),
+        "pack --with-proofs failed: {}",
+        String::from_utf8_lossy(&pack1.stderr)
+    );
+    let pack2 = run_loom(&pkg_dir, &loom_home, &reg_url, &["pack", "--with-proofs"]);
+    assert!(pack2.status.success());
+    assert!(String::from_utf8_lossy(&pack2.stdout).contains("Reused cached proof receipt"));
+
+    // Publish 1.0.0 (proof-carrying)
+    assert!(run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--allow-unproven"]
+    )
+    .status
+    .success());
+
+    // 2. Publish 1.1.0 with an extra constraint (Strengthening -> allowed as minor)
+    std::fs::write(
+        pkg_dir.join("veyl.toml"),
+        "[package]\nname = \"vault-contract\"\nversion = \"1.1.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) >= 0\"\nBounded = \"forall t: Bal(t) <= 10000\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 100\nconstraint NonNeg { forall t: Bal(t) >= 0 }\nconstraint Bounded { forall t: Bal(t) <= 10000 }\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--check-semver", "--allow-unproven"]
+    )
+    .status
+    .success());
+
+    // 3. Attempting to publish a Breaking change (flipped polarity <= 0) as 1.2.0 must fail --check-semver
+    std::fs::write(
+        pkg_dir.join("veyl.toml"),
+        "[package]\nname = \"vault-contract\"\nversion = \"1.2.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) <= 0\"\nBounded = \"forall t: Bal(t) <= 10000\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 0\nconstraint NonNeg { forall t: Bal(t) <= 0 }\nconstraint Bounded { forall t: Bal(t) <= 10000 }\n",
+    )
+    .unwrap();
+    let bad_pub = run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--check-semver", "--skip-verify"],
+    );
+    assert!(!bad_pub.status.success());
+    assert!(String::from_utf8_lossy(&bad_pub.stderr).contains("Breaking"));
+
+    // Publishing the breaking change as 2.0.0 succeeds
+    std::fs::write(
+        pkg_dir.join("veyl.toml"),
+        "[package]\nname = \"vault-contract\"\nversion = \"2.0.0\"\n\n[constraints]\nNonNeg = \"forall t: Bal(t) <= 0\"\nBounded = \"forall t: Bal(t) <= 10000\"\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--check-semver", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // 4. `loom compat` compares 1.0.0 -> 1.1.0 (Strengthening) and 1.0.0 -> 2.0.0 (Breaking)
+    let compat_str = run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["compat", "vault-contract@1.0.0", "vault-contract@1.1.0"],
+    );
+    assert!(compat_str.status.success());
+    assert!(String::from_utf8_lossy(&compat_str.stdout).contains("Strengthening"));
+
+    let compat_brk = run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["compat", "vault-contract@1.0.0", "vault-contract@2.0.0"],
+    );
+    assert!(compat_brk.status.success());
+    assert!(String::from_utf8_lossy(&compat_brk.stdout).contains("Breaking"));
+
+    // 5. `loom verify --proofs` passes on 1.1.0 (proven), fails on unproven 2.0.0 without --allow-unproven
+    let app_dir = tmp.path().join("consumer-app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"consumer-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nvault-contract = \"=1.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state A(t) : Int = 0\n").unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+    assert!(
+        run_loom(&app_dir, &loom_home, &reg_url, &["verify", "--proofs"])
+            .status
+            .success()
+    );
+
+    // Switch consumer to unproven 2.0.0
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"consumer-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nvault-contract = \"=2.0.0\"\n",
+    )
+    .unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+    assert!(
+        !run_loom(&app_dir, &loom_home, &reg_url, &["verify", "--proofs"])
+            .status
+            .success()
+    );
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["verify", "--proofs", "--allow-unproven"]
+    )
+    .status
+    .success());
+
+    // 6. Strict constraint syntax validation rejects unbalanced parentheses during `loom pack`
+    let bad_syntax = tmp.path().join("bad-syntax");
+    std::fs::create_dir_all(bad_syntax.join("src")).unwrap();
+    std::fs::write(
+        bad_syntax.join("veyl.toml"),
+        "[package]\nname = \"bad-syntax\"\nversion = \"0.1.0\"\n\n[constraints]\nBroken = \"forall t: Bal(t >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(bad_syntax.join("src/lib.vyl"), "state Bal(t) : Int = 0\n").unwrap();
+    assert!(!run_loom(&bad_syntax, &loom_home, &reg_url, &["pack"])
+        .status
+        .success());
+
+    server.shutdown();
+}

@@ -23,11 +23,14 @@ fn entry(
                 name: n.to_string(),
                 req: r.to_string(),
                 required_constraints: c.into_iter().map(str::to_string).collect(),
+                required_constraint_sigs: BTreeMap::new(),
             })
             .collect(),
         cksum: format!("blake3:{}", "a".repeat(64)),
         exported_constraints: constraints.into_iter().map(str::to_string).collect(),
         constraint_defs: BTreeMap::new(),
+        contract_hashes: BTreeMap::new(),
+        proof_receipt_hash: None,
         yanked,
         yanked_reason: if yanked {
             Some("soundness regression".to_string())
@@ -328,4 +331,36 @@ fn test_pubgrub_derivation_and_levenshtein_remediation() {
         },
     );
     assert_eq!(diff.summary_line(), "● 0 lockfile changes");
+}
+
+#[test]
+fn test_semantic_contract_signature_backtracking() {
+    let mut e10 = entry("ledger", "1.0.0", vec![], vec!["NonNeg"], false);
+    e10.constraint_defs
+        .insert("NonNeg".to_string(), "forall t: Bal(t) >= 0".to_string());
+
+    // 1.1.0 flips polarity of NonNeg (<= 0) -> solver must reject 1.1.0 and pick 1.0.0!
+    let mut e11 = entry("ledger", "1.1.0", vec![], vec!["NonNeg"], false);
+    e11.constraint_defs
+        .insert("NonNeg".to_string(), "forall t: Bal(t) <= 0".to_string());
+
+    let mut idx = InMemoryIndex::default();
+    idx.add_entry(e10);
+    idx.add_entry(e11);
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("veyl.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+ledger = { version = "^1.0", required_constraints = ["NonNeg"], required_constraint_sigs = { NonNeg = "forall t: Bal(t) >= 0" } }
+"#,
+    )
+    .unwrap();
+
+    let res = resolve_project(dir.path(), &idx, &ResolveOptions::default()).unwrap();
+    assert_eq!(res.lockfile.packages["ledger"].version, "1.0.0");
 }

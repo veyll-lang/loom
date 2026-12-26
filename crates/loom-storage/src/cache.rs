@@ -4,6 +4,7 @@ use crate::error::StorageError;
 use crate::home::LoomHome;
 use loom_core::{
     sparse_index_prefix, unpack_package, verify_archive_checksum, IndexEntry, LoomError,
+    ProofBundle,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -121,6 +122,37 @@ impl LocalCache {
             }
         }
         Ok(Some(out))
+    }
+
+    /// Cache a verified `ProofBundle` keyed by its `contract_bundle_hash`.
+    pub fn put_proof_bundle(&self, bundle: &ProofBundle) -> Result<(), StorageError> {
+        bundle.verify_integrity()?;
+        self.home.ensure_dirs()?;
+        let hex_part = bundle
+            .contract_bundle_hash
+            .strip_prefix("blake3:")
+            .unwrap_or(&bundle.contract_bundle_hash);
+        let path = self.home.proofs_dir().join(format!("{}.json", hex_part));
+        let json = serde_json::to_string_pretty(bundle)?;
+        atomic_write_file(&path, json.as_bytes())
+    }
+
+    /// Load a cached `ProofBundle` by `contract_bundle_hash`, verifying its receipt integrity.
+    pub fn get_proof_bundle(
+        &self,
+        contract_bundle_hash: &str,
+    ) -> Result<Option<ProofBundle>, StorageError> {
+        let hex_part = contract_bundle_hash
+            .strip_prefix("blake3:")
+            .unwrap_or(contract_bundle_hash);
+        let path = self.home.proofs_dir().join(format!("{}.json", hex_part));
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        let bundle: ProofBundle = serde_json::from_str(&raw)?;
+        bundle.verify_integrity()?;
+        Ok(Some(bundle))
     }
 
     pub fn stats(&self) -> Result<CacheStats, StorageError> {

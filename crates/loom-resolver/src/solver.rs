@@ -6,7 +6,8 @@ use crate::error::{
 use crate::index::PackageIndex;
 use loom_core::{
     collect_exported_constraints, compute_package_checksum, load_manifest, normalize_rel_path,
-    DependencySpec, IndexEntry, LockedPackage, VeylLockfile, Workspace,
+    parse_constraint_signature, signatures_compatible, DependencySpec, IndexEntry, LockedPackage,
+    VeylLockfile, Workspace,
 };
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,7 @@ struct Requirement {
     version_req_str: String,
     version_req: VersionReq,
     required_constraints: BTreeSet<String>,
+    required_constraint_sigs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -926,6 +928,7 @@ fn parse_req(
         version_req_str: req_str.to_string(),
         version_req,
         required_constraints: spec.required_constraints().iter().cloned().collect(),
+        required_constraint_sigs: spec.required_constraint_sigs().cloned().unwrap_or_default(),
     })
 }
 
@@ -1163,6 +1166,11 @@ fn solve_backtrack(
             continue;
         }
 
+        if let Some(incompat) = check_semantic_sigs(reqs, &pkg_name, entry) {
+            last_missing_err = Some(incompat);
+            continue;
+        }
+
         candidates.push((is_locked, parsed, entry.clone()));
     }
 
@@ -1253,6 +1261,7 @@ fn solve_backtrack(
                                 .iter()
                                 .cloned()
                                 .collect(),
+                            required_constraint_sigs: dep.required_constraint_sigs.clone(),
                         });
                 }
                 Err(_) => {
@@ -1397,4 +1406,65 @@ fn dfs_cycle<'a>(
     stack.pop();
     state.insert(node, 2);
     Ok(())
+}
+
+fn check_semantic_sigs(
+    reqs: &[Requirement],
+    pkg_name: &str,
+    entry: &IndexEntry,
+) -> Option<ConflictReport> {
+    for r in reqs {
+        for (c_name, req_expr) in &r.required_constraint_sigs {
+            let Ok(req_sig) = parse_constraint_signature(c_name, req_expr) else {
+                continue;
+            };
+            let Some(exp_expr) = entry.constraint_defs.get(c_name) else {
+                return Some(ConflictReport {
+                    cause: ConflictCause::IncompatibleContract {
+                        required_by: r.required_by.clone(),
+                        version: entry.vers.clone(),
+                        constraint: c_name.clone(),
+                        reason: "missing semantic constraint definition in index".to_string(),
+                    },
+                    package: pkg_name.to_string(),
+                    message: format!(
+                        "Semantic contract error: '{}@{}' does not publish a definition for '{}'",
+                        pkg_name, entry.vers, c_name
+                    ),
+                    derivation_chain: Vec::new(),
+                    remediation: None,
+                });
+            };
+            let Ok(exp_sig) = parse_constraint_signature(c_name, exp_expr) else {
+                continue;
+            };
+            if let Err(reason) = signatures_compatible(&req_sig, &exp_sig) {
+                return Some(ConflictReport {
+                    cause: ConflictCause::IncompatibleContract {
+                        required_by: r.required_by.clone(),
+                        version: entry.vers.clone(),
+                        constraint: c_name.clone(),
+                        reason: reason.clone(),
+                    },
+                    package: pkg_name.to_string(),
+                    message: format!(
+                        "Semantic contract conflict for '{}@{}': {}",
+                        pkg_name, entry.vers, reason
+                    ),
+                    derivation_chain: vec![DerivationStep {
+                        parent: r.required_by.clone(),
+                        dependency: pkg_name.to_string(),
+                        version_req: r.version_req_str.clone(),
+                        required_constraints: vec![format!("{}: {}", c_name, req_expr)],
+                        note: format!("candidate exports {}: {}", c_name, exp_expr),
+                    }],
+                    remediation: Some(format!(
+                        "Pin a version of '{}' whose '{}' definition satisfies '{}'",
+                        pkg_name, c_name, req_expr
+                    )),
+                });
+            }
+        }
+    }
+    None
 }

@@ -1,15 +1,18 @@
 use crate::audit::{format_audit, run_audit};
 use crate::cli::{
-    AddArgs, AuditArgs, CacheArgs, CacheCmd, CheckArgs, Cli, Command, InfoArgs, InitArgs,
-    InstallArgs, LockArgs, LoginArgs, PackArgs, PublishArgs, RemoveArgs, SearchArgs, ServeArgs,
-    TreeArgs, UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
+    AddArgs, AuditArgs, CacheArgs, CacheCmd, CheckArgs, Cli, Command, CompatArgs, InfoArgs,
+    InitArgs, InstallArgs, LockArgs, LoginArgs, PackArgs, PublishArgs, RemoveArgs, SearchArgs,
+    ServeArgs, TreeArgs, UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
 };
 use crate::tree::render_tree;
 use loom_core::{
-    compute_package_checksum, detect_lockfile_conflicts, extract_conflict_hints, load_lockfile,
-    load_manifest, load_workspace, pack_package, sign_attestation, validate_package_name,
-    verify_archive_checksum, write_lockfile, write_manifest, DependencySpec, DetailedDependency,
-    LockedPackage, PackageMeta, SigningKeyPair, VeylLockfile, VeylManifest, Workspace,
+    compare_contracts, compute_contract_bundle_hash, compute_package_checksum,
+    detect_lockfile_conflicts, extract_conflict_hints, inspect_archive, load_lockfile,
+    load_manifest, load_workspace, pack_package_with_proofs, parse_constraint_signature,
+    sign_attestation, validate_package_name, validate_vyl_constraint_syntax,
+    verify_archive_checksum, write_lockfile, write_manifest, CompatLevel, ConstraintProofRecord,
+    ConstraintSignature, DependencySpec, DetailedDependency, LockedPackage, PackageMeta,
+    ProofBundle, ProofStatus, SemverBump, SigningKeyPair, VeylLockfile, VeylManifest, Workspace,
     DEFAULT_REGISTRY_URL,
 };
 use loom_resolver::{
@@ -43,7 +46,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Verify(args) => cmd_verify(dir, &reg_url, &home, cache, args),
         Command::Tree(args) => cmd_tree(dir, args),
         Command::Why(args) => cmd_why(dir, args),
-        Command::Pack(args) => cmd_pack(dir, args),
+        Command::Compat(args) => cmd_compat(&reg_url, &home, cache, args),
+        Command::Pack(args) => cmd_pack(dir, cache, args),
         Command::Publish(args) => cmd_publish(dir, &reg_url, &home, cache, args),
         Command::Yank(args) => cmd_yank(&reg_url, &home, cache, args),
         Command::Search(args) => cmd_search(&reg_url, &home, cache, args),
@@ -197,6 +201,7 @@ fn cmd_add(
             version: ver_req,
             path: args.path,
             required_constraints: args.required_constraints,
+            required_constraint_sigs: BTreeMap::new(),
             registry: None,
             workspace: false,
         })
@@ -659,6 +664,36 @@ fn cmd_verify(
                 client.download_archive(&pkg.name, &pkg.version, &pkg.checksum)?
             };
             verify_archive_checksum(&bytes, &pkg.checksum)?;
+            if args.proofs {
+                let inspection = inspect_archive(&bytes)?;
+                match inspection.proof_bundle {
+                    Some(bundle) => {
+                        bundle.verify_integrity()?;
+                        if bundle.status != ProofStatus::Verified && !args.allow_unproven {
+                            anyhow::bail!(
+                                "package {}@{} has {:?} proof status (pass --allow-unproven to allow)",
+                                pkg.name,
+                                pkg.version,
+                                bundle.status
+                            );
+                        }
+                    }
+                    None => {
+                        if args.allow_unproven {
+                            eprintln!(
+                                "▲ {}@{} has no META/proofs.json bundle (allowed via --allow-unproven)",
+                                pkg.name, pkg.version
+                            );
+                        } else {
+                            anyhow::bail!(
+                                "proof verification failed: {}@{} has no META/proofs.json bundle",
+                                pkg.name,
+                                pkg.version
+                            );
+                        }
+                    }
+                }
+            }
             verified_pkgs += 1;
         }
     }
@@ -747,12 +782,198 @@ fn cmd_why(dir: &Path, args: WhyArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cmd_pack(dir: &Path, args: PackArgs) -> anyhow::Result<()> {
+fn cmd_compat(
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: CompatArgs,
+) -> anyhow::Result<()> {
+    let client = make_client(reg_url, home, cache, false);
+    let old_sigs = load_target_contracts(&args.old, &client)?;
+    let new_sigs = load_target_contracts(&args.new, &client)?;
+    let report = compare_contracts(&old_sigs, &new_sigs);
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "{} ({} -> {}; minimum SemVer bump: {})",
+            report.overall, args.old, args.new, report.required_bump
+        );
+        for item in &report.items {
+            println!("  {} {}: {}", item.level, item.constraint, item.detail);
+        }
+    }
+    Ok(())
+}
+
+fn load_target_contracts(
+    target: &str,
+    client: &RegistryClient,
+) -> anyhow::Result<BTreeMap<String, ConstraintSignature>> {
+    let path = Path::new(target);
+    if path.exists() && path.is_dir() {
+        return Ok(validate_vyl_constraint_syntax(path)?);
+    }
+    let Some((name, ver)) = target.split_once('@') else {
+        anyhow::bail!(
+            "target '{}' must be an existing directory or <pkg>@<version>",
+            target
+        );
+    };
+    let entries = client.fetch_index(name)?;
+    let Some(entry) = entries.iter().find(|e| e.vers == ver) else {
+        anyhow::bail!("version '{}@{}' not found in registry", name, ver);
+    };
+    let mut sigs = BTreeMap::new();
+    for (c_name, expr) in &entry.constraint_defs {
+        if let Ok(sig) = parse_constraint_signature(c_name, expr) {
+            sigs.insert(c_name.clone(), sig);
+        }
+    }
+    Ok(sigs)
+}
+
+fn find_veyl_binary() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("VEYL_BIN") {
+        let pb = std::path::PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let exe = if cfg!(windows) { "veyl.exe" } else { "veyl" };
+        let candidate = std::path::PathBuf::from(home)
+            .join(".veyll")
+            .join("bin")
+            .join(exe);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    Some(std::path::PathBuf::from("veyl"))
+}
+
+fn collect_vyl_file_hashes(dir: &Path) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let src_dir = dir.join("src");
+    if src_dir.exists() {
+        for entry in std::fs::read_dir(&src_dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("vyl") {
+                if let (Ok(rel), Ok(bytes)) = (p.strip_prefix(dir), std::fs::read(&p)) {
+                    files.insert(
+                        rel.to_string_lossy().replace('\\', "/"),
+                        format!("blake3:{}", hex::encode(blake3::hash(&bytes).as_bytes())),
+                    );
+                }
+            }
+        }
+    }
+    files
+}
+
+fn build_or_load_proof_bundle(
+    dir: &Path,
+    cache: &LocalCache,
+    skip_verify: bool,
+    allow_unproven: bool,
+) -> anyhow::Result<(ProofBundle, bool)> {
+    let manifest = load_manifest(dir)?;
+    let sigs = validate_vyl_constraint_syntax(dir)?;
+    let bundle_hash = compute_contract_bundle_hash(&sigs);
+    let checked_files = collect_vyl_file_hashes(dir);
+
+    if let Ok(Some(cached)) = cache.get_proof_bundle(&bundle_hash) {
+        if cached.checked_files == checked_files
+            && (cached.status == ProofStatus::Verified || allow_unproven)
+        {
+            return Ok((cached, true));
+        }
+    }
+
+    let mut status = ProofStatus::Unproven;
+    let mut veyl_version = None;
+
+    if !skip_verify {
+        if let Some(veyl_bin) = find_veyl_binary() {
+            let entry_file = if dir.join("src/lib.vyl").is_file() {
+                Some("src/lib.vyl".to_string())
+            } else if dir.join("src/main.vyl").is_file() {
+                Some("src/main.vyl".to_string())
+            } else {
+                checked_files.keys().next().cloned()
+            };
+            if let Some(file_arg) = entry_file {
+                if let Ok(output) = std::process::Command::new(&veyl_bin)
+                    .args(["check", "--timeline=all", &file_arg])
+                    .current_dir(dir)
+                    .output()
+                {
+                    if !output.status.success() {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        anyhow::bail!("`veyl check --timeline=all` failed:\n{}", stderr);
+                    }
+                    status = ProofStatus::Verified;
+                    veyl_version = std::process::Command::new(&veyl_bin)
+                        .arg("--version")
+                        .output()
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+                }
+            }
+        }
+    }
+
+    if status != ProofStatus::Verified && !allow_unproven && !skip_verify {
+        // If veyl binary was not found, treat as Partial unless allow_unproven is false
+        status = ProofStatus::Partial;
+    }
+
+    let mut constraints = BTreeMap::new();
+    for (name, sig) in &sigs {
+        constraints.insert(
+            name.clone(),
+            ConstraintProofRecord {
+                contract_hash: sig.contract_hash.clone(),
+                status,
+                summary: sig.canonical_expr.clone(),
+            },
+        );
+    }
+
+    let bundle = ProofBundle::new(
+        &manifest.package.name,
+        &manifest.package.version,
+        bundle_hash,
+        veyl_version,
+        status,
+        checked_files,
+        constraints,
+        None,
+    );
+    let _ = cache.put_proof_bundle(&bundle);
+    Ok((bundle, false))
+}
+
+fn cmd_pack(dir: &Path, cache: LocalCache, args: PackArgs) -> anyhow::Result<()> {
     let (_, member_dirs) = resolve_member_dirs(dir, args.workspace, args.package.as_deref())?;
     let mut packed_items = Vec::new();
 
     for mdir in &member_dirs {
-        let packed = pack_package(mdir)?;
+        let proof_opt = if args.with_proofs {
+            let (bundle, cache_hit) = build_or_load_proof_bundle(mdir, &cache, false, true)?;
+            if !args.json && cache_hit {
+                println!(
+                    "● Reused cached proof receipt ({}) for {}",
+                    bundle.contract_bundle_hash, bundle.package
+                );
+            }
+            Some(bundle)
+        } else {
+            None
+        };
+        let packed = pack_package_with_proofs(mdir, proof_opt.as_ref())?;
         let out_path = if member_dirs.len() == 1 {
             args.out.clone().unwrap_or_else(|| {
                 mdir.join(format!(
@@ -774,6 +995,7 @@ fn cmd_pack(dir: &Path, args: PackArgs) -> anyhow::Result<()> {
                 "bytes": packed.bytes.len(),
                 "file_count": packed.file_count,
                 "exported_constraints": packed.exported_constraints,
+                "proof_receipt": packed.proof_bundle.as_ref().map(|b| &b.receipt_hash),
             }));
         } else {
             println!(
@@ -804,29 +1026,65 @@ fn cmd_publish(
     args: PublishArgs,
 ) -> anyhow::Result<()> {
     let (_, member_dirs) = resolve_member_dirs(dir, args.workspace, args.package.as_deref())?;
-    let client = make_client(reg_url, home, cache, false);
+    let client = make_client(reg_url, home, cache.clone(), false);
     let mut results = Vec::new();
 
     for mdir in &member_dirs {
-        let mut veyl_verified = false;
-        if !args.skip_verify {
-            if let Ok(output) = std::process::Command::new("veyl")
-                .args(["check", "--timeline=all"])
-                .current_dir(mdir)
-                .output()
-            {
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    anyhow::bail!(
-                        "`veyl check --timeline=all` failed before publish:\n{}",
-                        stderr
-                    );
+        let manifest = load_manifest(mdir)?;
+        let new_sigs = validate_vyl_constraint_syntax(mdir)?;
+
+        if args.check_semver {
+            if let Ok(entries) = client.fetch_index(&manifest.package.name) {
+                if let Some(latest) = entries.last() {
+                    let mut old_sigs = BTreeMap::new();
+                    for (c_name, expr) in &latest.constraint_defs {
+                        if let Ok(sig) = parse_constraint_signature(c_name, expr) {
+                            old_sigs.insert(c_name.clone(), sig);
+                        }
+                    }
+                    let report = compare_contracts(&old_sigs, &new_sigs);
+                    let old_v = semver::Version::parse(&latest.vers)?;
+                    let new_v = semver::Version::parse(&manifest.package.version)?;
+                    if report.overall == CompatLevel::Breaking {
+                        let ok = if old_v.major == 0 {
+                            new_v.major > old_v.major || new_v.minor > old_v.minor
+                        } else {
+                            new_v.major > old_v.major
+                        };
+                        if !ok {
+                            anyhow::bail!(
+                                "SemVer check failed ({} -> {}): {} contract change requires a {} bump",
+                                latest.vers,
+                                manifest.package.version,
+                                report.overall,
+                                report.required_bump
+                            );
+                        }
+                    } else if report.required_bump == SemverBump::Minor
+                        && new_v.major == old_v.major
+                        && new_v.minor == old_v.minor
+                    {
+                        anyhow::bail!(
+                            "SemVer check failed ({} -> {}): {} contract change requires at least a minor bump",
+                            latest.vers,
+                            manifest.package.version,
+                            report.overall
+                        );
+                    }
                 }
-                veyl_verified = true;
             }
         }
 
-        let packed = pack_package(mdir)?;
+        let (bundle, _) =
+            build_or_load_proof_bundle(mdir, &cache, args.skip_verify, args.allow_unproven)?;
+        let veyl_verified = bundle.status == ProofStatus::Verified;
+        let proof_opt = if args.skip_verify && !args.allow_unproven {
+            None
+        } else {
+            Some(bundle)
+        };
+
+        let packed = pack_package_with_proofs(mdir, proof_opt.as_ref())?;
         let att_json = if let Some(key_hex) = &args.sign_key {
             let kp = SigningKeyPair::from_hex(key_hex)?;
             let att = sign_attestation(
