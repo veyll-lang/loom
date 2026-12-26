@@ -1472,3 +1472,138 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
         assert!(snap.is_file());
     }
 }
+
+#[test]
+fn test_v05_patch_cycle_regressions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Advisory SemVer validation: malformed rejected with 400, valid accepted with 200
+    let bad_adv =
+        ureq::post(&format!("{}/api/v1/advisories", reg_url)).send_json(serde_json::json!({
+            "id": "LOOM-BAD-1",
+            "package": "@acme/vault-core",
+            "affected_versions": "not-semver!!",
+            "severity": "high",
+            "title": "Bad",
+            "description": "Bad semver",
+            "published_at": "2026-12-26T00:00:00Z",
+        }));
+    match bad_adv {
+        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 400),
+        other => panic!("expected 400 for bad advisory semver, got {:?}", other),
+    }
+
+    let ok_adv = ureq::post(&format!("{}/api/v1/advisories", reg_url))
+        .send_json(serde_json::json!({
+            "id": "LOOM-OK-1",
+            "package": "@acme/vault-core",
+            "affected_versions": "<1.0.0",
+            "severity": "low",
+            "title": "Historical note",
+            "description": "Fixed in 1.0.0",
+            "published_at": "2026-12-26T00:00:00Z",
+        }))
+        .unwrap();
+    assert_eq!(ok_adv.status(), 200);
+
+    // 2. Publish @acme/vault-core@1.0.0, verify ETag + security headers + 304 If-None-Match
+    let scoped_dir = tmp.path().join("scoped-pkg");
+    std::fs::create_dir_all(scoped_dir.join("src")).unwrap();
+    std::fs::write(
+        scoped_dir.join("veyl.toml"),
+        "[package]\nname = \"@acme/vault-core\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(scoped_dir.join("src/lib.vyl"), "state V(t) : Int = 0\n").unwrap();
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let dl1 = ureq::get(&format!(
+        "{}/api/v1/packages/@acme/vault-core/1.0.0/download",
+        reg_url
+    ))
+    .call()
+    .unwrap();
+    assert_eq!(dl1.status(), 200);
+    assert_eq!(dl1.header("X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(dl1.header("X-Frame-Options"), Some("DENY"));
+    let etag = dl1.header("ETag").unwrap().to_string();
+    assert!(etag.starts_with("\"blake3:"));
+
+    let dl2 = ureq::get(&format!(
+        "{}/api/v1/packages/@acme/vault-core/1.0.0/download",
+        reg_url
+    ))
+    .set("If-None-Match", &etag)
+    .call()
+    .unwrap();
+    assert_eq!(dl2.status(), 304);
+
+    // 3. Scoped @acme/vault-core `loom vendor` + `loom install --locked --offline` with empty LOOM_HOME
+    let app_dir = tmp.path().join("scoped-consumer");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"scoped-consumer\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"@acme/vault-core\" = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state M(t) : Int = 1\n").unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["vendor"])
+        .status
+        .success());
+    assert!(app_dir
+        .join("vendor/@acme/vault-core-1.0.0.vylpkg")
+        .is_file());
+
+    let empty_home = tmp.path().join("empty-home");
+    let offline_inst = run_loom(
+        &app_dir,
+        &empty_home,
+        &reg_url,
+        &["install", "--locked", "--offline"],
+    );
+    assert!(
+        offline_inst.status.success(),
+        "scoped vendor offline install failed: {}",
+        String::from_utf8_lossy(&offline_inst.stderr)
+    );
+
+    // 4. `loom token audit-logs --limit 10 --json` returns structured audit entries
+    let audit_out = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["token", "audit-logs", "--limit", "10", "--json"],
+    );
+    assert!(audit_out.status.success());
+    let logs: serde_json::Value = serde_json::from_slice(&audit_out.stdout).unwrap();
+    let arr = logs.as_array().unwrap();
+    assert!(!arr.is_empty());
+    assert!(arr.iter().any(|e| e["action"] == "package.publish"));
+
+    server.shutdown();
+}

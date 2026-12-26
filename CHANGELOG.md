@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-26
+
+### Tests
+- **0.5.x Patch Cycle Regressions (`loom`)**: Added `test_v05_patch_cycle_regressions` covering advisory SemVer rejection/acceptance (`400`/`200`), conditional `ETag`/`304` archive downloads with HTTP security headers, scoped `@acme/vault-core` vendoring and `--offline` install fallback, and `loom token audit-logs --json`.
+
 ## [0.5.4] - 2026-12-26
 
 ### Added
