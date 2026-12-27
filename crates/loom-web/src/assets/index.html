@@ -47,6 +47,7 @@
         <button class="btn-ghost" id="advisories-btn" type="button">Advisories</button>
         <button class="btn-ghost" id="settings-nav-btn" type="button">Settings</button>
         <button class="btn-ghost hidden" id="open-auth-btn" type="button">Sign In</button>
+        <button class="btn-mint hidden" id="open-signup-btn" type="button">Create Account</button>
 
         <div class="loom-dropdown hidden" id="account-dropdown" data-dropdown="account">
           <button type="button" class="loom-dropdown-trigger btn-ghost" id="account-menu-btn" aria-haspopup="listbox" aria-expanded="false">
@@ -280,29 +281,78 @@
     <div class="drawer-head">
       <div>
         <h2 id="auth-modal-title">Sign In</h2>
-        <p class="muted mono">Google OAuth · Scoped API Tokens</p>
+        <p class="muted mono">Google OAuth · Email / Handle · API Tokens</p>
       </div>
       <button type="button" class="btn-ghost" id="close-auth-btn" aria-label="Close sign in dialog">✕</button>
     </div>
     <div class="auth-body">
-      <div class="glass-inner auth-box">
-        <h3>Google OAuth 2.0</h3>
-        <p class="muted" id="google-auth-note">Authenticate with your verified Google account via OAuth 2.0 + PKCE.</p>
-        <button type="button" class="btn-google" id="google-signin-btn">
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
-            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
-            <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
-            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
-          </svg>
-          <span>Continue with Google</span>
-        </button>
+      <div class="segmented-bar" id="auth-mode-bar" role="group" aria-label="Authentication Mode">
+        <button type="button" class="seg-btn active" data-auth-mode="signin">Sign In</button>
+        <button type="button" class="seg-btn" data-auth-mode="signup">Create Account</button>
+        <button type="button" class="seg-btn" data-auth-mode="token">API Token</button>
       </div>
 
-      <div class="glass-inner auth-box">
-        <h3>API Token</h3>
-        <input type="password" id="token-signin-input" class="search-input mono" placeholder="loom_tok_...">
-        <button type="button" class="btn-ghost" id="token-signin-btn">Sign In with Token</button>
+      <div id="auth-panel-signin">
+        <div class="glass-inner auth-box">
+          <h3>Google OAuth 2.0</h3>
+          <p class="muted" id="google-auth-note">Authenticate with your verified Google account via OAuth 2.0 + PKCE.</p>
+          <button type="button" class="btn-google" id="google-signin-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+              <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+        </div>
+
+        <div class="glass-inner auth-box" style="margin-top:12px">
+          <h3>Email or Handle</h3>
+          <input type="text" id="signin-identifier" class="search-input mono" placeholder="handle or email@domain.org" autocomplete="username">
+          <input type="password" id="signin-password" class="search-input mono" placeholder="Password" autocomplete="current-password" style="margin-top:8px">
+          <div class="drawer-actions" style="margin-top:10px">
+            <button type="button" class="btn-mint" id="password-signin-btn">Sign In</button>
+            <button type="button" class="btn-ghost" id="switch-to-signup-btn">New here? Create Account</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="auth-panel-signup" class="hidden">
+        <div class="glass-inner auth-box">
+          <h3>Quick Sign Up with Google</h3>
+          <p class="muted" id="google-signup-note">Create a verified developer profile automatically using Google OAuth 2.0.</p>
+          <button type="button" class="btn-google" id="google-signup-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+              <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+            </svg>
+            <span>Sign up with Google</span>
+          </button>
+        </div>
+
+        <div class="glass-inner auth-box" style="margin-top:12px">
+          <h3>Create Account</h3>
+          <input type="text" id="signup-handle" class="search-input mono" placeholder="Handle (e.g. aayush-dev)" autocomplete="username">
+          <input type="text" id="signup-name" class="search-input" placeholder="Display name (optional)" autocomplete="name" style="margin-top:8px">
+          <input type="email" id="signup-email" class="search-input mono" placeholder="you@domain.org" autocomplete="email" style="margin-top:8px">
+          <input type="password" id="signup-password" class="search-input mono" placeholder="Password (min 8 chars)" autocomplete="new-password" style="margin-top:8px">
+          <input type="password" id="signup-password-confirm" class="search-input mono" placeholder="Confirm password" autocomplete="new-password" style="margin-top:8px">
+          <div class="drawer-actions" style="margin-top:10px">
+            <button type="button" class="btn-mint" id="create-account-btn">Create Account</button>
+            <button type="button" class="btn-ghost" id="switch-to-signin-btn">Already registered? Sign In</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="auth-panel-token" class="hidden">
+        <div class="glass-inner auth-box">
+          <h3>API Token</h3>
+          <input type="password" id="token-signin-input" class="search-input mono" placeholder="loom_tok_...">
+          <button type="button" class="btn-ghost" id="token-signin-btn" style="margin-top:10px">Sign In with Token</button>
+        </div>
       </div>
       <div id="auth-error" class="badge-err mono hidden"></div>
     </div>

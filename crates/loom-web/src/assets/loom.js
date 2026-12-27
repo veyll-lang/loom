@@ -34,6 +34,7 @@
 
   // Auth & account elements
   const openAuthBtn = document.getElementById("open-auth-btn");
+  const openSignupBtn = document.getElementById("open-signup-btn");
   const closeAuthBtn = document.getElementById("close-auth-btn");
   const authModal = document.getElementById("auth-modal");
   const authBackdrop = document.getElementById("auth-backdrop");
@@ -381,16 +382,19 @@
   function updateAuthUi() {
     if (!isPublicRegistryMode) {
       openAuthBtn.classList.add("hidden");
+      if (openSignupBtn) openSignupBtn.classList.add("hidden");
       accountDropdown.classList.add("hidden");
       return;
     }
     if (currentUser) {
       openAuthBtn.classList.add("hidden");
+      if (openSignupBtn) openSignupBtn.classList.add("hidden");
       accountDropdown.classList.remove("hidden");
       accountAvatar.textContent = currentUser.avatar_initials || "VL";
       accountHandle.textContent = currentUser.handle;
     } else {
       openAuthBtn.classList.remove("hidden");
+      if (openSignupBtn) openSignupBtn.classList.remove("hidden");
       accountDropdown.classList.add("hidden");
     }
   }
@@ -491,14 +495,33 @@
     }
   }
 
-  function openAuthModal() {
+  function setAuthMode(mode) {
+    const m = mode === "signup" || mode === "token" ? mode : "signin";
     authError.classList.add("hidden");
-    const noteEl = document.getElementById("google-auth-note");
-    if (noteEl) {
-      noteEl.textContent = authConfig.google_enabled
-        ? "Authenticate with your verified Google account via OAuth 2.0 + PKCE."
-        : "Google OAuth requires LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET on loom-server.";
+    const titleEl = document.getElementById("auth-modal-title");
+    if (titleEl) {
+      titleEl.textContent = m === "signup" ? "Create Account" : m === "token" ? "API Token" : "Sign In";
     }
+    document.querySelectorAll("#auth-mode-bar .seg-btn").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-auth-mode") === m);
+    });
+    const pSignIn = document.getElementById("auth-panel-signin");
+    const pSignUp = document.getElementById("auth-panel-signup");
+    const pToken = document.getElementById("auth-panel-token");
+    if (pSignIn) pSignIn.classList.toggle("hidden", m !== "signin");
+    if (pSignUp) pSignUp.classList.toggle("hidden", m !== "signup");
+    if (pToken) pToken.classList.toggle("hidden", m !== "token");
+  }
+
+  function openAuthModal(mode) {
+    setAuthMode(mode || "signin");
+    const noteText = authConfig.google_enabled
+      ? "Authenticate with your verified Google account via OAuth 2.0 + PKCE."
+      : "Google OAuth requires LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET on loom-server.";
+    const noteEl = document.getElementById("google-auth-note");
+    if (noteEl) noteEl.textContent = noteText;
+    const signupNoteEl = document.getElementById("google-signup-note");
+    if (signupNoteEl && !authConfig.google_enabled) signupNoteEl.textContent = noteText;
     authBackdrop.classList.remove("hidden");
     authModal.classList.remove("hidden");
   }
@@ -508,11 +531,19 @@
     authModal.classList.add("hidden");
   }
 
-  openAuthBtn.addEventListener("click", openAuthModal);
+  openAuthBtn.addEventListener("click", function () { openAuthModal("signin"); });
+  if (openSignupBtn) openSignupBtn.addEventListener("click", function () { openAuthModal("signup"); });
   closeAuthBtn.addEventListener("click", closeAuthModal);
   authBackdrop.addEventListener("click", closeAuthModal);
+  document.querySelectorAll("#auth-mode-bar .seg-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () { setAuthMode(btn.getAttribute("data-auth-mode")); });
+  });
+  const swSignUp = document.getElementById("switch-to-signup-btn");
+  if (swSignUp) swSignUp.addEventListener("click", function () { setAuthMode("signup"); });
+  const swSignIn = document.getElementById("switch-to-signin-btn");
+  if (swSignIn) swSignIn.addEventListener("click", function () { setAuthMode("signin"); });
 
-  document.getElementById("google-signin-btn").addEventListener("click", async function () {
+  async function startGoogleOAuth() {
     if (!authConfig.google_enabled || !authConfig.google_client_id || !authConfig.google_auth_url) {
       authError.textContent = "✕ Google OAuth is not configured on this server (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET).";
       authError.classList.remove("hidden");
@@ -535,6 +566,74 @@
       code_challenge_method: "S256"
     });
     window.location.assign(authConfig.google_auth_url + "?" + qs.toString());
+  }
+
+  document.getElementById("google-signin-btn").addEventListener("click", startGoogleOAuth);
+  const googleSignupBtn = document.getElementById("google-signup-btn");
+  if (googleSignupBtn) googleSignupBtn.addEventListener("click", startGoogleOAuth);
+
+  document.getElementById("password-signin-btn").addEventListener("click", async function () {
+    const identifier = document.getElementById("signin-identifier").value.trim();
+    const password = document.getElementById("signin-password").value;
+    authError.classList.add("hidden");
+    try {
+      const res = await fetch(apiUrl("/api/v1/auth/login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: identifier, password: password })
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        authError.textContent = "✕ " + (body.error || "Sign in failed");
+        authError.classList.remove("hidden");
+        return;
+      }
+      authToken = body.token;
+      currentUser = body.user;
+      localStorage.setItem("loom_auth_token", authToken);
+      updateAuthUi();
+      closeAuthModal();
+      showToast("● Signed in as @" + currentUser.handle);
+    } catch (_) {
+      authError.textContent = "✕ Unable to reach Loom registry server";
+      authError.classList.remove("hidden");
+    }
+  });
+
+  document.getElementById("create-account-btn").addEventListener("click", async function () {
+    const handle = document.getElementById("signup-handle").value.trim();
+    const name = document.getElementById("signup-name").value.trim();
+    const email = document.getElementById("signup-email").value.trim();
+    const password = document.getElementById("signup-password").value;
+    const confirmPw = document.getElementById("signup-password-confirm").value;
+    authError.classList.add("hidden");
+    if (password !== confirmPw) {
+      authError.textContent = "✕ Passwords do not match";
+      authError.classList.remove("hidden");
+      return;
+    }
+    try {
+      const res = await fetch(apiUrl("/api/v1/auth/register"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ handle: handle, name: name, email: email, password: password })
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        authError.textContent = "✕ " + (body.error || "Account creation failed");
+        authError.classList.remove("hidden");
+        return;
+      }
+      authToken = body.token;
+      currentUser = body.user;
+      localStorage.setItem("loom_auth_token", authToken);
+      updateAuthUi();
+      closeAuthModal();
+      showToast("● Welcome @" + currentUser.handle + " — account created");
+    } catch (_) {
+      authError.textContent = "✕ Unable to reach Loom registry server";
+      authError.classList.remove("hidden");
+    }
   });
 
   document.getElementById("token-signin-btn").addEventListener("click", async function () {
