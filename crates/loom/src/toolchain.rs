@@ -334,7 +334,7 @@ pub fn cmd_uninstall(
 
     for f in &existing_files {
         if f.exists() {
-            remove_path(f)?;
+            remove_path(f, Some(&bin_dir))?;
         }
     }
     if remove_cache && cache_dir.exists() {
@@ -353,11 +353,58 @@ pub fn cmd_uninstall(
     Ok(())
 }
 
-fn remove_path(p: &Path) -> anyhow::Result<()> {
+fn remove_path(p: &Path, bin_dir: Option<&Path>) -> anyhow::Result<()> {
     if p.is_dir() {
         std::fs::remove_dir_all(p)?;
-    } else {
-        std::fs::remove_file(p)?;
+        return Ok(());
     }
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && is_current_exe(p) => {
+            schedule_windows_self_delete(p, bin_dir)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(windows)]
+fn is_current_exe(p: &Path) -> bool {
+    let Ok(cur) = std::env::current_exe() else {
+        return false;
+    };
+    match (std::fs::canonicalize(&cur), std::fs::canonicalize(p)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => cur == p,
+    }
+}
+
+#[cfg(windows)]
+fn schedule_windows_self_delete(p: &Path, bin_dir: Option<&Path>) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let staged = p.with_extension(format!("exe.uninstall.{}", std::process::id()));
+    let target = if std::fs::rename(p, &staged).is_ok() {
+        staged
+    } else {
+        p.to_path_buf()
+    };
+
+    let mut script = format!(
+        "ping -n 2 127.0.0.1 >nul & del /f /q \"{}\"",
+        target.display()
+    );
+    if let Some(dir) = bin_dir {
+        script.push_str(&format!(" & rmdir \"{}\" 2>nul", dir.display()));
+    }
+
+    std::process::Command::new("cmd.exe")
+        .args(["/C", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
     Ok(())
 }
