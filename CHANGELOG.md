@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-26
+
+### Tests
+- **0.7.x Patch Cycle Regressions (`loom`)**: Added `test_v07_patch_cycle_regressions` covering scoped `@acme/portal-lib` `/dependents`, `/graph`, `/docs`, and same-version `/diff` fast-path, constraint expression substring search, and deterministic `(constraint, package)` sorting in `/api/v1/constraints`.
+
 ## [0.7.2] - 2026-12-26
 
 ### Fixed

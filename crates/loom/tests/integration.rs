@@ -2123,3 +2123,109 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v07_patch_cycle_regressions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // Publish @acme/portal-lib@1.0.0 with two constraints (AlphaInv, ZetaInv)
+    let scoped_dir = tmp.path().join("portal-lib");
+    std::fs::create_dir_all(scoped_dir.join("src")).unwrap();
+    std::fs::write(
+        scoped_dir.join("veyl.toml"),
+        "[package]\nname = \"@acme/portal-lib\"\nversion = \"1.0.0\"\n\n[constraints]\nZetaInv = \"forall t: Bal(t) >= 0\"\nAlphaInv = \"forall t: Bal(t) <= 500\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scoped_dir.join("src/lib.vyl"),
+        "state Bal(t) : Int = 10\nconstraint ZetaInv { forall t: Bal(t) >= 0 }\nconstraint AlphaInv { forall t: Bal(t) <= 500 }\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &scoped_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // 1. Scoped portal routes work cleanly and same-version diff returns empty file_diffs
+    let deps_res: serde_json::Value = ureq::get(&format!(
+        "{}/api/v1/packages/@acme/portal-lib/dependents",
+        reg_url
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert!(deps_res.as_array().unwrap().is_empty());
+
+    let graph_res: serde_json::Value = ureq::get(&format!(
+        "{}/api/v1/packages/@acme/portal-lib/1.0.0/graph",
+        reg_url
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert_eq!(graph_res["root"], "@acme/portal-lib@1.0.0");
+
+    let docs_res: serde_json::Value = ureq::get(&format!(
+        "{}/api/v1/packages/@acme/portal-lib/1.0.0/docs",
+        reg_url
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert_eq!(docs_res["package"], "@acme/portal-lib");
+
+    let same_diff: serde_json::Value = ureq::get(&format!(
+        "{}/api/v1/packages/@acme/portal-lib/diff?from=1.0.0&to=1.0.0",
+        reg_url
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert_eq!(same_diff["compat"]["overall"], "preserving");
+    assert!(same_diff["file_diffs"].as_array().unwrap().is_empty());
+
+    // 2. Search matches constraint expression substring `Bal(t)`
+    let search_res: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/packages?constraint=Bal(t)", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    assert_eq!(search_res["total"], 1);
+
+    // 3. Constraint index returns entries sorted deterministically by (constraint, package)
+    let con_res: serde_json::Value = ureq::get(&format!("{}/api/v1/constraints", reg_url))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let arr = con_res.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["constraint"], "AlphaInv");
+    assert_eq!(arr[1]["constraint"], "ZetaInv");
+
+    server.shutdown();
+}
