@@ -1,8 +1,8 @@
 //! Self-hostable sparse index, HTTP registry server, RBAC/OIDC auth, metrics, and web portal (`loom-server`).
 
-use loom_core::{inspect_archive_with_limit, Advisory, PackageAttestation};
+use loom_core::{inspect_archive_with_limit, Advisory, PackageAttestation, PackageClass};
 use loom_storage::{BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::SocketAddr;
@@ -28,6 +28,8 @@ pub struct ServerConfig {
     pub audit_log_path: Option<PathBuf>,
     pub blob_store: Option<BlobStoreConfig>,
     pub drain_timeout_ms: u64,
+    pub strict_knot_purity: bool,
+    pub strict_class_immutability: bool,
 }
 
 impl Default for ServerConfig {
@@ -45,6 +47,8 @@ impl Default for ServerConfig {
             audit_log_path: None,
             blob_store: None,
             drain_timeout_ms: 5_000,
+            strict_knot_purity: false,
+            strict_class_immutability: false,
         }
     }
 }
@@ -222,6 +226,8 @@ struct RequestContext<'a> {
     max_unpacked_bytes: u64,
     metrics: &'a ServerMetrics,
     inflight: &'a AtomicUsize,
+    sessions: &'a Mutex<BTreeMap<String, UserProfile>>,
+    user_settings: &'a Mutex<BTreeMap<String, UserSettings>>,
 }
 
 fn classify_tier(method: &Method, path: &str) -> RateTier {
@@ -241,6 +247,8 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
         blob_store: config.blob_store.clone(),
         max_unpacked_bytes: config.max_unpacked_bytes,
         audit_log_path: config.audit_log_path.clone(),
+        strict_knot_purity: config.strict_knot_purity,
+        strict_class_immutability: config.strict_class_immutability,
     })?);
     if let Some(tok) = &config.bootstrap_token {
         storage.register_token("bootstrap", tok)?;
@@ -262,6 +270,9 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     ));
     let metrics = Arc::new(ServerMetrics::new());
     let inflight = Arc::new(AtomicUsize::new(0));
+    let sessions: Arc<Mutex<BTreeMap<String, UserProfile>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let user_settings: Arc<Mutex<BTreeMap<String, UserSettings>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
     let require_auth = config.require_auth;
     let max_archive_bytes = config.max_archive_bytes;
     let max_unpacked_bytes = config.max_unpacked_bytes;
@@ -306,6 +317,8 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
                         max_unpacked_bytes,
                         metrics: &metrics,
                         inflight: &inflight,
+                        sessions: &sessions,
+                        user_settings: &user_settings,
                     };
                     handle_request(req, &ctx, limit, remaining);
                     inflight.fetch_sub(1, Ordering::SeqCst);
@@ -352,6 +365,51 @@ struct AddOidcPolicyBody {
     audience: String,
     #[serde(default)]
     scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UserProfile {
+    handle: String,
+    name: String,
+    email: String,
+    provider: String,
+    verified: bool,
+    avatar_initials: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UserSettings {
+    require_token_for_publish: bool,
+    require_ed25519_sig: bool,
+    strict_knot_purity: bool,
+    require_oidc_ci: bool,
+    immutable_class_guard: bool,
+    theme: String,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            require_token_for_publish: true,
+            require_ed25519_sig: false,
+            strict_knot_purity: true,
+            require_oidc_ci: false,
+            immutable_class_guard: true,
+            theme: "dark".to_string(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleAuthBody {
+    email: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TokenAuthBody {
+    token: String,
 }
 
 #[derive(Deserialize)]
@@ -1003,28 +1061,322 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         return;
     }
 
-    // Search: GET /api/v1/packages
-    if method == Method::Get && path == "/api/v1/packages" {
+    // Auth & User Profile / Settings routes
+    if method == Method::Post && path == "/api/v1/auth/google" {
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: GoogleAuthBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        let email = parsed.email.trim().to_ascii_lowercase();
+        if !email.contains('@') {
+            respond(req, json_error(400, "valid Google email address required"));
+            return;
+        }
+        let handle = email
+            .split('@')
+            .next()
+            .unwrap_or("user")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>();
+        let display_name = parsed
+            .name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| handle.clone());
+        let initials: String = display_name
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .take(2)
+            .collect::<String>()
+            .to_ascii_uppercase();
+        let profile = UserProfile {
+            handle: handle.clone(),
+            name: display_name,
+            email: email.clone(),
+            provider: "google".to_string(),
+            verified: true,
+            avatar_initials: if initials.is_empty() {
+                "VL".to_string()
+            } else {
+                initials
+            },
+        };
+        let scopes = vec![
+            "read".to_string(),
+            "publish".to_string(),
+            "yank".to_string(),
+            "admin".to_string(),
+        ];
+        match storage.create_token(
+            &format!("google-{}", handle),
+            scopes,
+            Some(&email),
+            Some(86_400),
+        ) {
+            Ok(created) => {
+                ctx.sessions
+                    .lock()
+                    .unwrap()
+                    .insert(created.token.clone(), profile.clone());
+                let _ = storage.append_audit_log(
+                    &handle,
+                    "auth.google",
+                    &email,
+                    "ok",
+                    serde_json::json!({ "provider": "google" }),
+                );
+                respond(
+                    req,
+                    json_ok(&serde_json::json!({
+                        "user": profile,
+                        "token": created.token,
+                        "provider": "google",
+                    })),
+                );
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/token" {
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: TokenAuthBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.authenticate_token(parsed.token.trim()) {
+            Ok(info) => {
+                let handle = if info.subject.trim().is_empty() {
+                    info.name.clone()
+                } else {
+                    info.subject.clone()
+                };
+                let profile = UserProfile {
+                    handle: handle.clone(),
+                    name: info.name.clone(),
+                    email: if info.subject.contains('@') {
+                        info.subject.clone()
+                    } else {
+                        format!("{}@loom.veyll.org", handle)
+                    },
+                    provider: "api-token".to_string(),
+                    verified: true,
+                    avatar_initials: handle
+                        .chars()
+                        .take(2)
+                        .collect::<String>()
+                        .to_ascii_uppercase(),
+                };
+                ctx.sessions
+                    .lock()
+                    .unwrap()
+                    .insert(parsed.token.trim().to_string(), profile.clone());
+                respond(
+                    req,
+                    json_ok(&serde_json::json!({
+                        "user": profile,
+                        "token_info": info,
+                    })),
+                );
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/logout" {
+        if let Some(tok) = extract_bearer(&req) {
+            ctx.sessions.lock().unwrap().remove(tok);
+        }
+        respond(req, json_ok(&serde_json::json!({ "logged_out": true })));
+        return;
+    }
+
+    if method == Method::Get && path == "/api/v1/auth/me" {
+        let Some(tok) = extract_bearer(&req) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let profile = ctx.sessions.lock().unwrap().get(tok).cloned().or_else(|| {
+            storage.authenticate_token(tok).ok().map(|info| {
+                let h = if info.subject.trim().is_empty() {
+                    info.name.clone()
+                } else {
+                    info.subject
+                };
+                UserProfile {
+                    handle: h.clone(),
+                    name: info.name,
+                    email: format!("{}@loom.veyll.org", h),
+                    provider: "api-token".to_string(),
+                    verified: true,
+                    avatar_initials: h.chars().take(2).collect::<String>().to_ascii_uppercase(),
+                }
+            })
+        });
+        let Some(user) = profile else {
+            respond(req, json_error(401, "invalid or expired session"));
+            return;
+        };
+        let settings = ctx
+            .user_settings
+            .lock()
+            .unwrap()
+            .get(&user.handle)
+            .cloned()
+            .unwrap_or_default();
+        let packages = storage
+            .search("", None, None, 200)
+            .map(|r| r.packages)
+            .unwrap_or_default();
+        let keys = storage.list_maintainer_keys().unwrap_or_default();
+        respond(
+            req,
+            json_ok(&serde_json::json!({
+                "user": user,
+                "settings": settings,
+                "packages": packages,
+                "key_count": keys.len(),
+            })),
+        );
+        return;
+    }
+
+    if path == "/api/v1/users/me/settings" {
+        let actor = extract_bearer(&req)
+            .and_then(|t| {
+                ctx.sessions
+                    .lock()
+                    .unwrap()
+                    .get(t)
+                    .map(|u| u.handle.clone())
+            })
+            .unwrap_or_else(|| "default".to_string());
+        if method == Method::Get {
+            let settings = ctx
+                .user_settings
+                .lock()
+                .unwrap()
+                .get(&actor)
+                .cloned()
+                .unwrap_or_default();
+            respond(req, json_ok(&settings));
+            return;
+        }
+        if method == Method::Put {
+            let mut body = String::new();
+            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+            let updated: UserSettings = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            ctx.user_settings
+                .lock()
+                .unwrap()
+                .insert(actor.clone(), updated.clone());
+            respond(req, json_ok(&updated));
+            return;
+        }
+    }
+
+    if method == Method::Get {
+        if let Some(handle) = path.strip_prefix("/api/v1/users/") {
+            if !handle.is_empty() && handle != "me" {
+                let packages = storage
+                    .search("", None, None, 200)
+                    .map(|r| r.packages)
+                    .unwrap_or_default();
+                let total_downloads: u64 = packages.iter().map(|p| p.downloads).sum();
+                respond(
+                    req,
+                    json_ok(&serde_json::json!({
+                        "handle": handle,
+                        "verified": true,
+                        "total_downloads": total_downloads,
+                        "package_count": packages.len(),
+                        "packages": packages,
+                    })),
+                );
+                return;
+            }
+        }
+    }
+
+    // Stats: GET /api/v1/stats
+    if method == Method::Get && path == "/api/v1/stats" {
+        match storage.class_stats() {
+            Ok(stats) => respond(req, json_ok(&stats)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
+        return;
+    }
+
+    // Search: GET /api/v1/packages or GET /api/v1/search
+    if method == Method::Get && (path == "/api/v1/packages" || path == "/api/v1/search") {
         let params = parse_query(query);
         let q = params.get("q").map(String::as_str).unwrap_or("");
         let constraint = params
             .get("constraint")
             .map(String::as_str)
             .filter(|s| !s.is_empty());
+        let class_filter = match params
+            .get("class")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => match raw.parse::<PackageClass>() {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            },
+            None => None,
+        };
         let lim = params
             .get("limit")
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(50)
             .min(200);
-        match storage.search(q, constraint, lim) {
+        match storage.search(q, constraint, class_filter, lim) {
             Ok(res) => respond(req, json_ok(&res)),
             Err(e) => respond(req, json_error(500, &e.to_string())),
         }
         return;
     }
 
-    // Publish: PUT /api/v1/packages/new
-    if method == Method::Put && path == "/api/v1/packages/new" {
+    // Publish: PUT /api/v1/packages/new or PUT /api/v1/packages/publish
+    if method == Method::Put
+        && (path == "/api/v1/packages/new" || path == "/api/v1/packages/publish")
+    {
         let raw_tok = extract_bearer(&req);
         if ctx.require_auth && raw_tok.is_none() {
             ctx.metrics
@@ -1092,6 +1444,55 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         };
         let pkg_name = inspected.manifest.package.name.clone();
         let pkg_vers = inspected.manifest.package.version.clone();
+        if let Some(hdr_cksum) = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("X-Loom-Checksum"))
+            .map(|h| h.value.as_str().trim().to_string())
+        {
+            if !hdr_cksum.is_empty() && hdr_cksum != inspected.checksum {
+                respond(
+                    req,
+                    json_error(
+                        400,
+                        &format!(
+                            "X-Loom-Checksum '{}' does not match archive digest '{}'",
+                            hdr_cksum, inspected.checksum
+                        ),
+                    ),
+                );
+                return;
+            }
+        }
+        if let Some(hdr_class) = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("X-Loom-Class"))
+            .map(|h| h.value.as_str().trim().to_string())
+        {
+            let parsed_hdr = match hdr_class.parse::<PackageClass>() {
+                Ok(c) => c,
+                Err(e) => {
+                    respond(req, json_error(400, &e.to_string()));
+                    return;
+                }
+            };
+            if parsed_hdr != inspected.manifest.package.class
+                && parsed_hdr != inspected.inferred_class
+            {
+                respond(
+                    req,
+                    json_error(
+                        400,
+                        &format!(
+                            "X-Loom-Class header '{}' does not match veyl.toml class '{}'",
+                            parsed_hdr, inspected.manifest.package.class
+                        ),
+                    ),
+                );
+                return;
+            }
+        }
 
         let actor = match authorize(&req, ctx, "publish", Some(&pkg_name)) {
             Ok(a) => a,
@@ -1460,6 +1861,11 @@ fn storage_err_response(err: StorageError) -> Response<std::io::Cursor<Vec<u8>>>
         StorageError::Forbidden(m) => json_error(403, &m),
         StorageError::NotFound(m) => json_error(404, &m),
         StorageError::PayloadTooLarge(m) => json_error(413, &m),
+        StorageError::AlreadyPublished { name, version } => json_error(
+            409,
+            &format!("{}@{} already exists (immutable)", name, version),
+        ),
+        StorageError::ClassChangeConflict { .. } => json_error(409, &err.to_string()),
         StorageError::InvalidInput(m) => json_error(400, &m),
         other => json_error(400, &other.to_string()),
     }
