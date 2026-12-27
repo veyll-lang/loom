@@ -358,6 +358,10 @@ fn account_to_profile(account: &UserAccount) -> UserProfile {
         email: account.email.clone(),
         provider: account.provider.clone(),
         verified: account.verified,
+        bio: account.bio.clone(),
+        website: account.website.clone(),
+        totp_enabled: account.totp_enabled,
+        has_password: account.has_password,
         avatar_initials: if initials.is_empty() {
             account
                 .handle
@@ -371,14 +375,23 @@ fn account_to_profile(account: &UserAccount) -> UserProfile {
     }
 }
 
+fn extract_user_agent(req: &Request) -> String {
+    req.headers()
+        .iter()
+        .find(|h| h.field.equiv("User-Agent"))
+        .map(|h| h.value.as_str().trim().to_string())
+        .unwrap_or_default()
+}
+
 fn issue_user_session_response(
     ctx: &RequestContext<'_>,
     account: &UserAccount,
     audit_action: &str,
+    user_agent: &str,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     match ctx
         .storage
-        .create_user_session(&account.handle, 30 * 86_400)
+        .create_user_session_with_agent(&account.handle, 30 * 86_400, user_agent)
     {
         Ok((token, persisted)) => {
             let profile = account_to_profile(&persisted);
@@ -403,19 +416,42 @@ fn issue_user_session_response(
     }
 }
 
+fn issue_login_or_2fa(
+    ctx: &RequestContext<'_>,
+    account: &UserAccount,
+    audit_action: &str,
+    user_agent: &str,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    if account.totp_enabled {
+        return match ctx.storage.create_2fa_challenge(&account.handle) {
+            Ok(challenge_token) => json_ok(&serde_json::json!({
+                "requires_2fa": true,
+                "challenge_token": challenge_token,
+                "handle": account.handle,
+            })),
+            Err(e) => storage_err_response(e),
+        };
+    }
+    issue_user_session_response(ctx, account, audit_action, user_agent)
+}
+
 fn issue_google_session(
     ctx: &RequestContext<'_>,
     email: String,
     name: Option<String>,
+    user_agent: &str,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     match ctx.storage.upsert_google_user(&email, name.as_deref()) {
-        Ok(account) => issue_user_session_response(ctx, &account, "auth.google"),
+        Ok(account) => issue_login_or_2fa(ctx, &account, "auth.google", user_agent),
         Err(e) => storage_err_response(e),
     }
 }
 
 fn classify_tier(method: &Method, path: &str) -> RateTier {
-    if path.starts_with("/api/v1/tokens") || path.starts_with("/api/v1/oidc") {
+    if path.starts_with("/api/v1/tokens")
+        || path.starts_with("/api/v1/oidc")
+        || path.starts_with("/api/v1/auth/")
+    {
         return RateTier::Auth;
     }
     match method {
@@ -566,6 +602,14 @@ struct UserProfile {
     email: String,
     provider: String,
     verified: bool,
+    #[serde(default)]
+    bio: String,
+    #[serde(default)]
+    website: String,
+    #[serde(default)]
+    totp_enabled: bool,
+    #[serde(default)]
+    has_password: bool,
     avatar_initials: String,
 }
 
@@ -625,6 +669,34 @@ struct LoginUserBody {
 }
 
 #[derive(Deserialize)]
+struct UpdateProfileBody {
+    handle: String,
+    name: String,
+    #[serde(default)]
+    bio: String,
+    #[serde(default)]
+    website: String,
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordBody {
+    #[serde(default)]
+    current_password: Option<String>,
+    new_password: String,
+}
+
+#[derive(Deserialize)]
+struct TwoFactorCodeBody {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct TwoFactorVerifyBody {
+    challenge_token: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct RegisterJwkBody {
     kid: String,
     alg: String,
@@ -644,6 +716,16 @@ fn with_rate_headers<R: Read>(mut resp: Response<R>, limit: u32, remaining: u32)
     let cto = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
     let xfo = Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap();
     let ref_pol = Header::from_bytes(&b"Referrer-Policy"[..], &b"no-referrer"[..]).unwrap();
+    let hsts = Header::from_bytes(
+        &b"Strict-Transport-Security"[..],
+        &b"max-age=31536000; includeSubDomains"[..],
+    )
+    .unwrap();
+    let perm = Header::from_bytes(
+        &b"Permissions-Policy"[..],
+        &b"camera=(), microphone=(), geolocation=()"[..],
+    )
+    .unwrap();
     let csp = Header::from_bytes(
         &b"Content-Security-Policy"[..],
         &b"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"[..],
@@ -653,6 +735,8 @@ fn with_rate_headers<R: Read>(mut resp: Response<R>, limit: u32, remaining: u32)
         .with_header(cto)
         .with_header(xfo)
         .with_header(ref_pol)
+        .with_header(hsts)
+        .with_header(perm)
         .with_header(csp);
     if limit > 0 {
         let lim_hdr =
@@ -1378,6 +1462,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     }
 
     if method == Method::Post && path == "/api/v1/auth/register" {
+        let ua = extract_user_agent(&req);
         let mut body = String::new();
         if let Err(e) = req.as_reader().read_to_string(&mut body) {
             respond(req, json_error(400, &e.to_string()));
@@ -1398,7 +1483,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         ) {
             Ok(account) => respond(
                 req,
-                issue_user_session_response(ctx, &account, "auth.register"),
+                issue_user_session_response(ctx, &account, "auth.register", &ua),
             ),
             Err(e) => respond(req, storage_err_response(e)),
         }
@@ -1406,6 +1491,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     }
 
     if method == Method::Post && path == "/api/v1/auth/login" {
+        let ua = extract_user_agent(&req);
         let mut body = String::new();
         if let Err(e) = req.as_reader().read_to_string(&mut body) {
             respond(req, json_error(400, &e.to_string()));
@@ -1419,9 +1505,30 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             }
         };
         match storage.authenticate_user_password(&parsed.identifier, &parsed.password) {
+            Ok(account) => respond(req, issue_login_or_2fa(ctx, &account, "auth.login", &ua)),
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/2fa/verify" {
+        let ua = extract_user_agent(&req);
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: TwoFactorVerifyBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.verify_2fa_challenge(&parsed.challenge_token, &parsed.code) {
             Ok(account) => respond(
                 req,
-                issue_user_session_response(ctx, &account, "auth.login"),
+                issue_user_session_response(ctx, &account, "auth.2fa", &ua),
             ),
             Err(e) => respond(req, storage_err_response(e)),
         }
@@ -1429,13 +1536,11 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     }
 
     if method == Method::Post && path == "/api/v1/auth/google" {
+        let ua = extract_user_agent(&req);
         let Some(client_id) = ctx.google_client_id else {
             respond(
                 req,
-                json_error(
-                    503,
-                    "Google OAuth is not configured (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET)",
-                ),
+                json_error(503, "Google Sign-In is not configured on this server"),
             );
             return;
         };
@@ -1452,22 +1557,20 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             }
         };
         match verify_google_id_token(&parsed.id_token, client_id) {
-            Ok((email, name)) => respond(req, issue_google_session(ctx, email, name)),
+            Ok((email, name)) => respond(req, issue_google_session(ctx, email, name, &ua)),
             Err(msg) => respond(req, json_error(401, &msg)),
         }
         return;
     }
 
     if method == Method::Post && path == "/api/v1/auth/google/callback" {
+        let ua = extract_user_agent(&req);
         let (Some(client_id), Some(client_secret)) =
             (ctx.google_client_id, ctx.google_client_secret)
         else {
             respond(
                 req,
-                json_error(
-                    503,
-                    "Google OAuth is not configured (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET)",
-                ),
+                json_error(503, "Google Sign-In is not configured on this server"),
             );
             return;
         };
@@ -1502,7 +1605,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             Err(e) => {
                 respond(
                     req,
-                    json_error(401, &format!("Google OAuth exchange failed: {}", e)),
+                    json_error(401, &format!("Google sign-in exchange failed: {}", e)),
                 );
                 return;
             }
@@ -1515,7 +1618,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             return;
         };
         match verify_google_id_token(id_token, client_id) {
-            Ok((email, name)) => respond(req, issue_google_session(ctx, email, name)),
+            Ok((email, name)) => respond(req, issue_google_session(ctx, email, name, &ua)),
             Err(msg) => respond(req, json_error(401, &msg)),
         }
         return;
@@ -1551,6 +1654,10 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     },
                     provider: "api-token".to_string(),
                     verified: true,
+                    bio: String::new(),
+                    website: String::new(),
+                    totp_enabled: false,
+                    has_password: false,
                     avatar_initials: handle
                         .chars()
                         .take(2)
@@ -1606,6 +1713,10 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                         email: format!("{}@loom.veyll.org", h),
                         provider: "api-token".to_string(),
                         verified: true,
+                        bio: String::new(),
+                        website: String::new(),
+                        totp_enabled: false,
+                        has_password: false,
                         avatar_initials: h.chars().take(2).collect::<String>().to_ascii_uppercase(),
                     }
                 })
@@ -1632,6 +1743,236 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 "key_count": keys.len(),
             })),
         );
+        return;
+    }
+
+    if method == Method::Patch && path == "/api/v1/users/me/profile" {
+        let Some(tok) = extract_bearer(&req).map(str::to_string) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(&tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: UpdateProfileBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.update_user_profile(
+            &current.handle,
+            &parsed.handle,
+            &parsed.name,
+            &parsed.bio,
+            &parsed.website,
+        ) {
+            Ok(updated) => {
+                let profile = account_to_profile(&updated);
+                ctx.sessions.lock().unwrap().insert(tok, profile.clone());
+                let _ = storage.append_audit_log(
+                    &updated.handle,
+                    "user.profile_update",
+                    &current.handle,
+                    "ok",
+                    serde_json::json!({ "new_handle": updated.handle }),
+                );
+                respond(req, json_ok(&serde_json::json!({ "user": profile })));
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/password" {
+        let Some(tok) = extract_bearer(&req).map(str::to_string) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(&tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: ChangePasswordBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.change_user_password(
+            &current.handle,
+            parsed.current_password.as_deref(),
+            &parsed.new_password,
+            Some(&tok),
+        ) {
+            Ok(()) => {
+                let _ = storage.append_audit_log(
+                    &current.handle,
+                    "auth.password_change",
+                    &current.handle,
+                    "ok",
+                    serde_json::json!({}),
+                );
+                respond(req, json_ok(&serde_json::json!({ "updated": true })));
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/2fa/setup" {
+        let Some(tok) = extract_bearer(&req) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        match storage.begin_totp_setup(&current.handle) {
+            Ok((secret, otpauth_uri)) => respond(
+                req,
+                json_ok(&serde_json::json!({
+                    "secret": secret,
+                    "otpauth_uri": otpauth_uri,
+                })),
+            ),
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/2fa/enable" {
+        let Some(tok) = extract_bearer(&req) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: TwoFactorCodeBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.enable_totp(&current.handle, &parsed.code) {
+            Ok(recovery_codes) => {
+                let _ = storage.append_audit_log(
+                    &current.handle,
+                    "auth.2fa_enable",
+                    &current.handle,
+                    "ok",
+                    serde_json::json!({}),
+                );
+                respond(
+                    req,
+                    json_ok(&serde_json::json!({
+                        "enabled": true,
+                        "recovery_codes": recovery_codes,
+                    })),
+                );
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/2fa/disable" {
+        let Some(tok) = extract_bearer(&req) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: TwoFactorCodeBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.disable_totp(&current.handle, &parsed.code) {
+            Ok(()) => {
+                let _ = storage.append_audit_log(
+                    &current.handle,
+                    "auth.2fa_disable",
+                    &current.handle,
+                    "ok",
+                    serde_json::json!({}),
+                );
+                respond(req, json_ok(&serde_json::json!({ "enabled": false })));
+            }
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Get && path == "/api/v1/auth/sessions" {
+        let Some(tok) = extract_bearer(&req) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        match storage.list_user_sessions(&current.handle, Some(tok)) {
+            Ok(list) => respond(req, json_ok(&list)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/sessions/revoke-all" {
+        let Some(tok) = extract_bearer(&req) else {
+            respond(req, json_error(401, "authentication required"));
+            return;
+        };
+        let Ok(current) = storage.authenticate_user_session(tok) else {
+            respond(req, json_error(401, "valid account session required"));
+            return;
+        };
+        match storage.revoke_other_user_sessions(&current.handle, tok) {
+            Ok(revoked) => {
+                let _ = storage.append_audit_log(
+                    &current.handle,
+                    "auth.sessions_revoke_other",
+                    &current.handle,
+                    "ok",
+                    serde_json::json!({ "revoked": revoked }),
+                );
+                respond(req, json_ok(&serde_json::json!({ "revoked": revoked })));
+            }
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
         return;
     }
 
@@ -1689,7 +2030,10 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     json_ok(&serde_json::json!({
                         "handle": account.as_ref().map(|a| a.handle.as_str()).unwrap_or(handle),
                         "name": account.as_ref().map(|a| a.name.as_str()).unwrap_or(handle),
+                        "bio": account.as_ref().map(|a| a.bio.as_str()).unwrap_or(""),
+                        "website": account.as_ref().map(|a| a.website.as_str()).unwrap_or(""),
                         "verified": account.as_ref().map(|a| a.verified).unwrap_or(false),
+                        "totp_enabled": account.as_ref().map(|a| a.totp_enabled).unwrap_or(false),
                         "total_downloads": total_downloads,
                         "package_count": packages.len(),
                         "packages": packages,
@@ -2542,7 +2886,7 @@ fn with_cors_headers(
             ("Access-Control-Allow-Origin", origin),
             (
                 "Access-Control-Allow-Methods",
-                "GET, POST, PUT, DELETE, OPTIONS",
+                "GET, POST, PUT, PATCH, DELETE, OPTIONS",
             ),
             (
                 "Access-Control-Allow-Headers",
