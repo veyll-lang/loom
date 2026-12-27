@@ -156,9 +156,18 @@ fn test_normalize_rel_path_and_conflict_hints() {
     use loom_core::{detect_lockfile_conflicts, extract_conflict_hints, normalize_rel_path};
     use std::path::Path;
 
-    let from = Path::new(r"\\?\D:\Projects\veyll-lang\loom\crates\app");
-    let to = Path::new(r"\\?\D:\Projects\veyll-lang\loom\crates\shared");
-    assert_eq!(normalize_rel_path(from, to), "../shared");
+    #[cfg(windows)]
+    {
+        let from = Path::new(r"\\?\D:\Projects\veyll-lang\loom\crates\app");
+        let to = Path::new(r"\\?\D:\Projects\veyll-lang\loom\crates\shared");
+        assert_eq!(normalize_rel_path(from, to), "../shared");
+    }
+    #[cfg(not(windows))]
+    {
+        let from = Path::new("/workspace/loom/crates/app");
+        let to = Path::new("/workspace/loom/crates/shared");
+        assert_eq!(normalize_rel_path(from, to), "../shared");
+    }
 
     let conflicted = r#"
 version = 1
