@@ -34,8 +34,8 @@
 
   // Auth & account elements
   const openAuthBtn = document.getElementById("open-auth-btn");
-  const openSignupBtn = document.getElementById("open-signup-btn");
   const closeAuthBtn = document.getElementById("close-auth-btn");
+  let pending2faChallenge = "";
   const authModal = document.getElementById("auth-modal");
   const authBackdrop = document.getElementById("auth-backdrop");
   const authError = document.getElementById("auth-error");
@@ -382,19 +382,16 @@
   function updateAuthUi() {
     if (!isPublicRegistryMode) {
       openAuthBtn.classList.add("hidden");
-      if (openSignupBtn) openSignupBtn.classList.add("hidden");
       accountDropdown.classList.add("hidden");
       return;
     }
     if (currentUser) {
       openAuthBtn.classList.add("hidden");
-      if (openSignupBtn) openSignupBtn.classList.add("hidden");
       accountDropdown.classList.remove("hidden");
       accountAvatar.textContent = currentUser.avatar_initials || "VL";
       accountHandle.textContent = currentUser.handle;
     } else {
       openAuthBtn.classList.remove("hidden");
-      if (openSignupBtn) openSignupBtn.classList.remove("hidden");
       accountDropdown.classList.add("hidden");
     }
   }
@@ -479,14 +476,20 @@
           });
           if (cbRes.ok) {
             const cbBody = await cbRes.json();
-            authToken = cbBody.token;
-            currentUser = cbBody.user;
-            localStorage.setItem("loom_auth_token", authToken);
-            updateAuthUi();
-            showToast("● Signed in via Google as " + currentUser.handle);
+            if (cbBody.requires_2fa) {
+              pending2faChallenge = cbBody.challenge_token || "";
+              openAuthModal("2fa");
+              showToast("▲ Enter your 2FA code to finish signing in");
+            } else {
+              authToken = cbBody.token;
+              currentUser = cbBody.user;
+              localStorage.setItem("loom_auth_token", authToken);
+              updateAuthUi();
+              showToast("● Signed in as @" + currentUser.handle);
+            }
           } else {
             const errBody = await cbRes.json().catch(function () { return {}; });
-            showToast("✕ " + (errBody.error || "Google OAuth callback failed"));
+            showToast("✕ " + (errBody.error || "Sign-in callback failed"));
           }
         } catch (_) {
           showToast("✕ Google OAuth callback network error");
@@ -496,32 +499,32 @@
   }
 
   function setAuthMode(mode) {
-    const m = mode === "signup" || mode === "token" ? mode : "signin";
+    const m = mode === "signup" || mode === "token" || mode === "2fa" ? mode : "signin";
     authError.classList.add("hidden");
     const titleEl = document.getElementById("auth-modal-title");
     if (titleEl) {
-      titleEl.textContent = m === "signup" ? "Create Account" : m === "token" ? "API Token" : "Sign In";
+      titleEl.textContent =
+        m === "signup" ? "Create Account" :
+        m === "token" ? "API Token" :
+        m === "2fa" ? "Two-Factor Verification" : "Sign In";
     }
+    const modeBar = document.getElementById("auth-mode-bar");
+    if (modeBar) modeBar.classList.toggle("hidden", m === "2fa");
     document.querySelectorAll("#auth-mode-bar .seg-btn").forEach(function (b) {
       b.classList.toggle("active", b.getAttribute("data-auth-mode") === m);
     });
     const pSignIn = document.getElementById("auth-panel-signin");
     const pSignUp = document.getElementById("auth-panel-signup");
     const pToken = document.getElementById("auth-panel-token");
+    const p2fa = document.getElementById("auth-panel-2fa");
     if (pSignIn) pSignIn.classList.toggle("hidden", m !== "signin");
     if (pSignUp) pSignUp.classList.toggle("hidden", m !== "signup");
     if (pToken) pToken.classList.toggle("hidden", m !== "token");
+    if (p2fa) p2fa.classList.toggle("hidden", m !== "2fa");
   }
 
   function openAuthModal(mode) {
     setAuthMode(mode || "signin");
-    const noteText = authConfig.google_enabled
-      ? "Authenticate with your verified Google account via OAuth 2.0 + PKCE."
-      : "Google OAuth requires LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET on loom-server.";
-    const noteEl = document.getElementById("google-auth-note");
-    if (noteEl) noteEl.textContent = noteText;
-    const signupNoteEl = document.getElementById("google-signup-note");
-    if (signupNoteEl && !authConfig.google_enabled) signupNoteEl.textContent = noteText;
     authBackdrop.classList.remove("hidden");
     authModal.classList.remove("hidden");
   }
@@ -532,7 +535,6 @@
   }
 
   openAuthBtn.addEventListener("click", function () { openAuthModal("signin"); });
-  if (openSignupBtn) openSignupBtn.addEventListener("click", function () { openAuthModal("signup"); });
   closeAuthBtn.addEventListener("click", closeAuthModal);
   authBackdrop.addEventListener("click", closeAuthModal);
   document.querySelectorAll("#auth-mode-bar .seg-btn").forEach(function (btn) {
@@ -542,10 +544,12 @@
   if (swSignUp) swSignUp.addEventListener("click", function () { setAuthMode("signup"); });
   const swSignIn = document.getElementById("switch-to-signin-btn");
   if (swSignIn) swSignIn.addEventListener("click", function () { setAuthMode("signin"); });
+  const cancel2faBtn = document.getElementById("cancel-2fa-btn");
+  if (cancel2faBtn) cancel2faBtn.addEventListener("click", function () { pending2faChallenge = ""; setAuthMode("signin"); });
 
   async function startGoogleOAuth() {
     if (!authConfig.google_enabled || !authConfig.google_client_id || !authConfig.google_auth_url) {
-      authError.textContent = "✕ Google OAuth is not configured on this server (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET).";
+      authError.textContent = "✕ Google Sign-In is not configured on this server.";
       authError.classList.remove("hidden");
       return;
     }
@@ -588,6 +592,11 @@
         authError.classList.remove("hidden");
         return;
       }
+      if (body.requires_2fa) {
+        pending2faChallenge = body.challenge_token || "";
+        setAuthMode("2fa");
+        return;
+      }
       authToken = body.token;
       currentUser = body.user;
       localStorage.setItem("loom_auth_token", authToken);
@@ -599,6 +608,37 @@
       authError.classList.remove("hidden");
     }
   });
+
+  const verify2faBtn = document.getElementById("verify-2fa-btn");
+  if (verify2faBtn) {
+    verify2faBtn.addEventListener("click", async function () {
+      const code = document.getElementById("signin-2fa-code").value.trim();
+      authError.classList.add("hidden");
+      try {
+        const res = await fetch(apiUrl("/api/v1/auth/2fa/verify"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ challenge_token: pending2faChallenge, code: code })
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          authError.textContent = "✕ " + (body.error || "2FA verification failed");
+          authError.classList.remove("hidden");
+          return;
+        }
+        pending2faChallenge = "";
+        authToken = body.token;
+        currentUser = body.user;
+        localStorage.setItem("loom_auth_token", authToken);
+        updateAuthUi();
+        closeAuthModal();
+        showToast("● Signed in as @" + currentUser.handle);
+      } catch (_) {
+        authError.textContent = "✕ Unable to reach Loom registry server";
+        authError.classList.remove("hidden");
+      }
+    });
+  }
 
   document.getElementById("create-account-btn").addEventListener("click", async function () {
     const handle = document.getElementById("signup-handle").value.trim();
@@ -932,12 +972,19 @@
     const counts = { knot: 0, strand: 0, weave: 0 };
     pkgs.forEach(function (p) { counts[classifyPackage(p)] += 1; });
 
+    const twofaBadge = u.totp_enabled
+      ? '<span class="badge-ok mono">● 2FA Enabled</span>'
+      : '<span class="badge-warn mono">▲ 2FA Off</span>';
+    const bioHtml = u.bio ? '<div class="muted" style="margin-top:4px">' + esc(u.bio) + "</div>" : "";
+    const webHtml = u.website ? '<div class="mono muted">' + esc(u.website) + "</div>" : "";
+    const editBtnHtml = currentUser ? '<button type="button" class="btn-ghost" id="edit-profile-shortcut-btn">Edit Profile &amp; Security</button>' : "";
+
     profileContent.innerHTML =
       '<div class="profile-hero glass-inner">' +
       '<div class="profile-id"><div class="avatar-lg mono">' + esc(u.avatar_initials) + "</div>" +
-      '<div><h3 style="margin:0">' + esc(u.name) + ' <span class="badge-ok mono">● Verified</span></h3>' +
-      '<div class="mono muted">@' + esc(u.handle) + " · " + esc(u.email) + " · provider=" + esc(u.provider) + "</div></div></div>" +
-      '<div class="pkg-meta"><span class="class-pill class-knot">' + counts.knot + ' Knots</span><span class="class-pill class-strand">' + counts.strand + ' Strands</span><span class="class-pill class-weave">' + counts.weave + ' Weaves</span><span class="mono muted">' + (prof.total_downloads || 0) + " installs</span></div>" +
+      '<div><h3 style="margin:0">' + esc(u.name) + ' <span class="badge-ok mono">● Verified</span> ' + twofaBadge + "</h3>" +
+      '<div class="mono muted">@' + esc(u.handle) + " · " + esc(u.email) + "</div>" + bioHtml + webHtml + "</div></div>" +
+      '<div class="pkg-meta">' + editBtnHtml + '<span class="class-pill class-knot">' + counts.knot + ' Knots</span><span class="class-pill class-strand">' + counts.strand + ' Strands</span><span class="class-pill class-weave">' + counts.weave + ' Weaves</span><span class="mono muted">' + (prof.total_downloads || 0) + " installs</span></div>" +
       "</div>" +
       '<div class="con-list">' +
       (pkgs.map(function (p) {
@@ -945,6 +992,8 @@
       }).join("") || '<div class="con-row muted">No published modules yet.</div>') +
       "</div>";
 
+    const editShortcut = document.getElementById("edit-profile-shortcut-btn");
+    if (editShortcut) editShortcut.addEventListener("click", function () { navigateHash("#/settings"); });
     profileContent.querySelectorAll(".prof-pkg-btn").forEach(function (btn) {
       btn.addEventListener("click", function () { navigateHash("#/pkg/" + btn.getAttribute("data-pkg")); });
     });
@@ -954,11 +1003,52 @@
     setActiveNav("settings-nav-btn");
     hideAllViews();
     viewSettings.classList.remove("hidden");
-    const [setRes, tokRes, oidcRes] = await Promise.all([
+    const [setRes, tokRes, oidcRes, meRes, sessRes] = await Promise.all([
       fetch(apiUrl("/api/v1/users/me/settings"), { headers: authHeaders() }).catch(function () { return null; }),
       fetch(apiUrl("/api/v1/tokens"), { headers: authHeaders() }).catch(function () { return null; }),
-      fetch(apiUrl("/api/v1/oidc/policies"), { headers: authHeaders() }).catch(function () { return null; })
+      fetch(apiUrl("/api/v1/oidc/policies"), { headers: authHeaders() }).catch(function () { return null; }),
+      authToken ? fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
+      authToken ? fetch(apiUrl("/api/v1/auth/sessions"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null)
     ]);
+    if (meRes && meRes.ok) {
+      const meData = await meRes.json();
+      if (meData.user) {
+        currentUser = meData.user;
+        updateAuthUi();
+        const hIn = document.getElementById("prof-edit-handle");
+        const nIn = document.getElementById("prof-edit-name");
+        const bIn = document.getElementById("prof-edit-bio");
+        const wIn = document.getElementById("prof-edit-website");
+        if (hIn) hIn.value = currentUser.handle || "";
+        if (nIn) nIn.value = currentUser.name || "";
+        if (bIn) bIn.value = currentUser.bio || "";
+        if (wIn) wIn.value = currentUser.website || "";
+
+        const stBadge = document.getElementById("twofa-status-badge");
+        const setupCtrls = document.getElementById("twofa-setup-controls");
+        const setupPanel = document.getElementById("twofa-setup-panel");
+        const disablePanel = document.getElementById("twofa-disable-panel");
+        if (stBadge) {
+          stBadge.className = (currentUser.totp_enabled ? "badge-ok" : "badge-warn") + " mono";
+          stBadge.textContent = currentUser.totp_enabled ? "● Enabled" : "▲ Not Enabled";
+        }
+        if (setupCtrls) setupCtrls.classList.toggle("hidden", Boolean(currentUser.totp_enabled));
+        if (setupPanel && currentUser.totp_enabled) setupPanel.classList.add("hidden");
+        if (disablePanel) disablePanel.classList.toggle("hidden", !currentUser.totp_enabled);
+      }
+    }
+    const sessListEl = document.getElementById("active-sessions-list");
+    if (sessListEl) {
+      if (sessRes && sessRes.ok) {
+        const sessions = await sessRes.json();
+        sessListEl.innerHTML = (sessions.map(function (s) {
+          const curTag = s.current ? '<span class="badge-ok mono">● Current</span>' : '<span class="mono muted">Active</span>';
+          return '<div class="con-row"><div class="pkg-head"><span class="mono">' + esc(s.id) + "</span>" + curTag + '</div><div class="mono muted">Last seen: ' + esc(s.last_seen_at || s.created_at) + "</div></div>";
+        }).join("")) || '<div class="con-row muted mono">No active sessions.</div>';
+      } else {
+        sessListEl.innerHTML = '<div class="con-row muted mono">Sign in to inspect active sessions.</div>';
+      }
+    }
     if (setRes && setRes.ok && (setRes.headers.get("content-type") || "").includes("application/json")) {
       const s = await setRes.json();
       document.getElementById("set-req-token").checked = Boolean(s.require_token_for_publish);
@@ -1069,6 +1159,141 @@
     });
     if (res.ok) showToast("● Security policies saved");
   });
+
+  const saveProfileBtn = document.getElementById("save-profile-btn");
+  if (saveProfileBtn) {
+    saveProfileBtn.addEventListener("click", async function () {
+      const payload = {
+        handle: document.getElementById("prof-edit-handle").value.trim(),
+        name: document.getElementById("prof-edit-name").value.trim(),
+        bio: document.getElementById("prof-edit-bio").value.trim(),
+        website: document.getElementById("prof-edit-website").value.trim()
+      };
+      const res = await fetch(apiUrl("/api/v1/users/me/profile"), {
+        method: "PATCH",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(payload)
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (res.ok && body.user) {
+        currentUser = body.user;
+        updateAuthUi();
+        showToast("● Profile updated (@" + currentUser.handle + ")");
+        loadSettingsPage();
+      } else {
+        showToast("✕ " + (body.error || "Sign in to update profile"));
+      }
+    });
+  }
+
+  const begin2faBtn = document.getElementById("begin-2fa-btn");
+  if (begin2faBtn) {
+    begin2faBtn.addEventListener("click", async function () {
+      const res = await fetch(apiUrl("/api/v1/auth/2fa/setup"), {
+        method: "POST",
+        headers: authHeaders()
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        const panel = document.getElementById("twofa-setup-panel");
+        const box = document.getElementById("twofa-secret-box");
+        if (box) {
+          box.innerHTML =
+            "<div><strong>Secret Key:</strong> <code>" + esc(body.secret) + "</code></div>" +
+            '<div class="muted" style="word-break:break-all;margin-top:4px">' + esc(body.otpauth_uri) + "</div>";
+        }
+        if (panel) panel.classList.remove("hidden");
+      } else {
+        showToast("✕ " + (body.error || "Sign in to configure 2FA"));
+      }
+    });
+  }
+
+  const confirmEnable2faBtn = document.getElementById("confirm-enable-2fa-btn");
+  if (confirmEnable2faBtn) {
+    confirmEnable2faBtn.addEventListener("click", async function () {
+      const code = document.getElementById("twofa-enable-code").value.trim();
+      const res = await fetch(apiUrl("/api/v1/auth/2fa/enable"), {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ code: code })
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        const recPanel = document.getElementById("twofa-recovery-panel");
+        if (recPanel) {
+          recPanel.classList.remove("hidden");
+          recPanel.innerHTML =
+            '<div class="badge-ok">● 2FA Enabled — Save these single-use recovery codes:</div>' +
+            '<div style="margin-top:6px">' + (body.recovery_codes || []).map(esc).join(" &nbsp; ") + "</div>";
+        }
+        showToast("● Two-factor authentication enabled");
+        loadSettingsPage();
+      } else {
+        showToast("✕ " + (body.error || "Invalid authenticator code"));
+      }
+    });
+  }
+
+  const disable2faBtn = document.getElementById("disable-2fa-btn");
+  if (disable2faBtn) {
+    disable2faBtn.addEventListener("click", async function () {
+      const code = document.getElementById("twofa-disable-code").value.trim();
+      const res = await fetch(apiUrl("/api/v1/auth/2fa/disable"), {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ code: code })
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        const recPanel = document.getElementById("twofa-recovery-panel");
+        if (recPanel) recPanel.classList.add("hidden");
+        showToast("▲ Two-factor authentication disabled");
+        loadSettingsPage();
+      } else {
+        showToast("✕ " + (body.error || "Invalid 2FA or recovery code"));
+      }
+    });
+  }
+
+  const changePasswordBtn = document.getElementById("change-password-btn");
+  if (changePasswordBtn) {
+    changePasswordBtn.addEventListener("click", async function () {
+      const current_password = document.getElementById("pw-current-input").value;
+      const new_password = document.getElementById("pw-new-input").value;
+      const res = await fetch(apiUrl("/api/v1/auth/password"), {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ current_password: current_password, new_password: new_password })
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        document.getElementById("pw-current-input").value = "";
+        document.getElementById("pw-new-input").value = "";
+        showToast("● Password updated & other sessions signed out");
+        loadSettingsPage();
+      } else {
+        showToast("✕ " + (body.error || "Password update failed"));
+      }
+    });
+  }
+
+  const revokeOtherSessBtn = document.getElementById("revoke-other-sessions-btn");
+  if (revokeOtherSessBtn) {
+    revokeOtherSessBtn.addEventListener("click", async function () {
+      const res = await fetch(apiUrl("/api/v1/auth/sessions/revoke-all"), {
+        method: "POST",
+        headers: authHeaders()
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        showToast("● Signed out " + (body.revoked || 0) + " other session(s)");
+        loadSettingsPage();
+      } else {
+        showToast("✕ " + (body.error || "Failed to revoke sessions"));
+      }
+    });
+  }
 
   async function openDetail(name, tab, keepList) {
     showWorkspace();
