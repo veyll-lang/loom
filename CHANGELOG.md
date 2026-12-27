@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-26
+
+### Tests
+- **0.8.x Patch Cycle Regressions (`loom`)**: Added `test_v08_patch_cycle_regressions` verifying deterministic `installed` parity between `loom install --jobs 1` and `--jobs 8`, `--locked --offline` CoW cache reuse, and `loom cache stats --json` blob/unpacked counts.
+
 ## [0.8.2] - 2026-12-26
 
 ### Fixed

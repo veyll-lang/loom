@@ -92,7 +92,7 @@ impl LocalCache {
         let hex_part = expected_checksum
             .strip_prefix("blake3:")
             .unwrap_or(expected_checksum);
-        let unpacked_dir = self.home.cache_dir().join("unpacked");
+        let unpacked_dir = self.home.src_dir();
         let unpacked_root = unpacked_dir.join(hex_part);
         let lock_path = unpacked_dir.join(format!("{}.lock", hex_part));
 

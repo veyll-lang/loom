@@ -2335,3 +2335,92 @@ fn test_v08_parallel_materialization_binary_index_and_determinism() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v08_patch_cycle_regressions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    for name in ["seq-a", "seq-b"] {
+        let pkg_dir = tmp.path().join(name);
+        std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        std::fs::write(
+            pkg_dir.join("veyl.toml"),
+            format!("[package]\nname = \"{}\"\nversion = \"1.0.0\"\n", name),
+        )
+        .unwrap();
+        std::fs::write(pkg_dir.join("src/lib.vyl"), "state X(t) : Int = 1\n").unwrap();
+        assert!(run_loom(
+            &pkg_dir,
+            &loom_home,
+            &reg_url,
+            &["publish", "--skip-verify"]
+        )
+        .status
+        .success());
+    }
+
+    let app_dir = tmp.path().join("jobs-app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"jobs-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nseq-a = \"^1.0.0\"\nseq-b = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state Y(t) : Int = 1\n").unwrap();
+
+    // 1. `--jobs 1` and `--jobs 8` yield identical `installed` output
+    let j1 = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["install", "--jobs", "1", "--json"],
+    );
+    let j8 = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["install", "--jobs", "8", "--json"],
+    );
+    assert!(j1.status.success() && j8.status.success());
+    let j1_json: serde_json::Value = serde_json::from_slice(&j1.stdout).unwrap();
+    let j8_json: serde_json::Value = serde_json::from_slice(&j8.stdout).unwrap();
+    assert_eq!(j1_json["installed"], j8_json["installed"]);
+
+    // 2. Subsequent `--locked --offline` succeeds cleanly via CoW/hardlink cache
+    let off = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["install", "--locked", "--offline"],
+    );
+    assert!(off.status.success());
+
+    // 3. `loom cache stats --json` reports >= 2 blobs and >= 2 unpacked directories
+    let stats_out = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["cache", "stats", "--json"],
+    );
+    assert!(stats_out.status.success());
+    let stats: serde_json::Value = serde_json::from_slice(&stats_out.stdout).unwrap();
+    assert!(stats["blob_count"].as_u64().unwrap() >= 2);
+    assert!(stats["unpacked_count"].as_u64().unwrap() >= 2);
+
+    server.shutdown();
+}
