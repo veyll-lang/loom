@@ -353,7 +353,7 @@ pub fn cmd_uninstall(
     Ok(())
 }
 
-fn remove_path(p: &Path, bin_dir: Option<&Path>) -> anyhow::Result<()> {
+fn remove_path(p: &Path, _bin_dir: Option<&Path>) -> anyhow::Result<()> {
     if p.is_dir() {
         std::fs::remove_dir_all(p)?;
         return Ok(());
@@ -362,7 +362,7 @@ fn remove_path(p: &Path, bin_dir: Option<&Path>) -> anyhow::Result<()> {
         Ok(()) => Ok(()),
         #[cfg(windows)]
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && is_current_exe(p) => {
-            schedule_windows_self_delete(p, bin_dir)
+            schedule_windows_self_delete(p, _bin_dir)
         }
         Err(e) => Err(e.into()),
     }
