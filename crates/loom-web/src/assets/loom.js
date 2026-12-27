@@ -320,6 +320,13 @@
   searchInput.addEventListener("keydown", function (e) { if (e.key === "Enter") navigateHash("#/"); });
   constraintInput.addEventListener("keydown", function (e) { if (e.key === "Enter") navigateHash("#/"); });
   conExplorerInput.addEventListener("input", loadConstraintExplorer);
+  const conClearBtn = document.getElementById("con-clear-btn");
+  if (conClearBtn) {
+    conClearBtn.addEventListener("click", function () {
+      conExplorerInput.value = "";
+      loadConstraintExplorer();
+    });
+  }
 
   function updateClassButtons() {
     document.querySelectorAll("#class-filter-bar .seg-btn").forEach(function (btn) {

@@ -1103,6 +1103,20 @@ html, body {
   padding: 18px;
 }
 
+.constraint-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 14px 0;
+}
+
+.constraint-filter-bar .search-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 14px;
+}
+
 /* Settings & Profile Pages */
 .settings-grid {
   display: grid;
