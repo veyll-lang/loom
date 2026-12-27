@@ -1,10 +1,11 @@
 use crate::audit::{format_audit, run_audit, AuditPolicy};
 use crate::cli::{
     AddArgs, AuditArgs, BundleArgs, BundleCmd, CacheArgs, CacheCmd, CheckArgs, Cli, Command,
-    CompatArgs, FailOnSeverity, InfoArgs, InitArgs, InstallArgs, KeyArgs, KeyCmd, LockArgs,
-    LoginArgs, MirrorArgs, MirrorCmd, OidcArgs, OidcCmd, OidcTrustCmd, OwnerArgs, OwnerCmd,
-    PackArgs, PublishArgs, RemoveArgs, SbomArgs, SbomFormatArg, SearchArgs, ServeArgs, TlogArgs,
-    TlogCmd, TokenArgs, TokenCmd, TreeArgs, UpdateArgs, VendorArgs, VerifyArgs, WhyArgs, YankArgs,
+    CompatArgs, CompletionsArgs, FailOnSeverity, InfoArgs, InitArgs, InstallArgs, KeyArgs, KeyCmd,
+    LockArgs, LoginArgs, ManpageArgs, MirrorArgs, MirrorCmd, OidcArgs, OidcCmd, OidcTrustCmd,
+    OwnerArgs, OwnerCmd, PackArgs, PublishArgs, RemoveArgs, SbomArgs, SbomFormatArg, SearchArgs,
+    ServeArgs, ShellArg, TlogArgs, TlogCmd, TokenArgs, TokenCmd, TreeArgs, UpdateArgs, VendorArgs,
+    VerifyArgs, WhyArgs, YankArgs,
 };
 use crate::tree::render_tree;
 use loom_core::{
@@ -67,6 +68,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Bundle(args) => cmd_bundle(&reg_url, dir, &home, cache, args),
         Command::Token(args) => cmd_token(&reg_url, &home, cache, args),
         Command::Oidc(args) => cmd_oidc(&reg_url, &home, cache, args),
+        Command::Completions(args) => cmd_completions(args),
+        Command::Manpage(args) => cmd_manpage(dir, args),
         Command::Serve(args) => cmd_serve(args),
     }
 }
@@ -1902,6 +1905,45 @@ fn cmd_serve(args: ServeArgs) -> anyhow::Result<()> {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }
+}
+
+fn cmd_completions(args: CompletionsArgs) -> anyhow::Result<()> {
+    use clap::CommandFactory;
+    use clap_complete::{generate, Shell};
+
+    let shell = match args.shell {
+        ShellArg::Bash => Shell::Bash,
+        ShellArg::Zsh => Shell::Zsh,
+        ShellArg::Fish => Shell::Fish,
+        ShellArg::Powershell => Shell::PowerShell,
+        ShellArg::Elvish => Shell::Elvish,
+    };
+    let mut cmd = Cli::command();
+    generate(shell, &mut cmd, "loom", &mut std::io::stdout());
+    Ok(())
+}
+
+fn cmd_manpage(dir: &Path, args: ManpageArgs) -> anyhow::Result<()> {
+    use clap::CommandFactory;
+
+    let cmd = Cli::command();
+    let man = clap_mangen::Man::new(cmd);
+    let mut buf = Vec::new();
+    man.render(&mut buf)?;
+    if let Some(out_dir) = args.out {
+        let dest_dir = if out_dir.is_absolute() {
+            out_dir
+        } else {
+            dir.join(out_dir)
+        };
+        std::fs::create_dir_all(&dest_dir)?;
+        let out_file = dest_dir.join("loom.1");
+        std::fs::write(&out_file, &buf)?;
+        println!("● Wrote manpage to {}", out_file.display());
+    } else {
+        std::io::Write::write_all(&mut std::io::stdout(), &buf)?;
+    }
+    Ok(())
 }
 
 fn open_browser(url: &str) -> std::io::Result<()> {

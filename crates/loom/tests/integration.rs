@@ -2424,3 +2424,128 @@ fn test_v08_patch_cycle_regressions() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v09_rc_completions_manpage_csp_nocolor_and_upgrade_drill() {
+    use loom_storage::{
+        backup_sqlite, migrate_up, open_sqlite_wal, render_schema_sql, restore_sqlite, SqlDialect,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let loom_home = tmp.path().join("loom-home");
+
+    // 1. `loom completions` for all 5 shells and `loom manpage` (stdout + `--out`)
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let comp = Command::new(loom_bin())
+            .args(["completions", shell])
+            .output()
+            .unwrap();
+        assert!(comp.status.success(), "completions {} failed", shell);
+        assert!(!comp.stdout.is_empty());
+    }
+
+    let man_stdout = Command::new(loom_bin()).arg("manpage").output().unwrap();
+    assert!(man_stdout.status.success());
+    assert!(String::from_utf8_lossy(&man_stdout.stdout).contains(".TH loom 1"));
+
+    let man_dir = tmp.path().join("man");
+    let man_file = Command::new(loom_bin())
+        .args(["manpage", "--out", &man_dir.display().to_string()])
+        .output()
+        .unwrap();
+    assert!(man_file.status.success());
+    assert!(man_dir.join("loom.1").is_file());
+
+    // 2. Live upgrade drill: v1 schema -> backup -> upgrade to v4 -> start_server + publish + verify --tlog -> restore
+    let data_dir = tmp.path().join("upgrade-data");
+    let db_path = data_dir.join("loom.db");
+    {
+        let conn = open_sqlite_wal(&db_path).unwrap();
+        let rep1 = migrate_up(&conn, Some(1)).unwrap();
+        assert_eq!(rep1.current_version, 1);
+    }
+
+    let pre_upgrade_snap = tmp.path().join("v1-backup.db");
+    let brep = backup_sqlite(&data_dir, &pre_upgrade_snap).unwrap();
+    assert!(brep.bytes > 0);
+
+    {
+        let conn = open_sqlite_wal(&db_path).unwrap();
+        let rep4 = migrate_up(&conn, None).unwrap();
+        assert_eq!(rep4.current_version, 4);
+    }
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir: data_dir.clone(),
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 3. CSP header check on GET /
+    let home_resp = ureq::get(&format!("{}/", reg_url)).call().unwrap();
+    let csp = home_resp
+        .header("Content-Security-Policy")
+        .expect("missing Content-Security-Policy header");
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("frame-ancestors 'none'"));
+
+    // 4. Publish, lock, and verify --tlog with NO_COLOR=1 (zero ANSI escapes, preserves ●)
+    let lib_dir = tmp.path().join("rc-lib");
+    std::fs::create_dir_all(lib_dir.join("src")).unwrap();
+    std::fs::write(
+        lib_dir.join("veyl.toml"),
+        "[package]\nname = \"rc-lib\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(lib_dir.join("src/lib.vyl"), "state R(t) : Int = 1\n").unwrap();
+    assert!(run_loom(
+        &lib_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let app_dir = tmp.path().join("rc-app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"rc-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nrc-lib = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state A(t) : Int = 1\n").unwrap();
+    assert!(run_loom(&app_dir, &loom_home, &reg_url, &["lock"])
+        .status
+        .success());
+
+    let verify_nocolor = Command::new(loom_bin())
+        .arg("--manifest-dir")
+        .arg(&app_dir)
+        .arg("--registry")
+        .arg(&reg_url)
+        .args(["verify", "--tlog"])
+        .env("LOOM_HOME", &loom_home)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(verify_nocolor.status.success());
+    let out_str = String::from_utf8_lossy(&verify_nocolor.stdout);
+    assert!(out_str.contains('●'));
+    assert!(!out_str.contains("\x1b["));
+
+    server.shutdown();
+
+    // Restore v1 backup and verify Postgres DDL rendering
+    let rrep = restore_sqlite(&data_dir, &pre_upgrade_snap).unwrap();
+    assert_eq!(rrep.checksum, brep.checksum);
+    let pg_sql = render_schema_sql(SqlDialect::Postgres);
+    assert!(pg_sql.contains("CREATE TABLE IF NOT EXISTS tlog_entries"));
+}

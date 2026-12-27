@@ -374,7 +374,16 @@ fn with_rate_headers<R: Read>(mut resp: Response<R>, limit: u32, remaining: u32)
     let cto = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
     let xfo = Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap();
     let ref_pol = Header::from_bytes(&b"Referrer-Policy"[..], &b"no-referrer"[..]).unwrap();
-    resp = resp.with_header(cto).with_header(xfo).with_header(ref_pol);
+    let csp = Header::from_bytes(
+        &b"Content-Security-Policy"[..],
+        &b"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"[..],
+    )
+    .unwrap();
+    resp = resp
+        .with_header(cto)
+        .with_header(xfo)
+        .with_header(ref_pol)
+        .with_header(csp);
     if limit > 0 {
         let lim_hdr =
             Header::from_bytes(&b"X-RateLimit-Limit"[..], limit.to_string().as_bytes()).unwrap();

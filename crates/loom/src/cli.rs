@@ -81,6 +81,10 @@ pub enum Command {
     Token(TokenArgs),
     /// Manage OIDC trusted-publisher policies and exchange CI JWTs
     Oidc(OidcArgs),
+    /// Generate shell completion scripts for bash, zsh, fish, powershell, or elvish
+    Completions(CompletionsArgs),
+    /// Generate a roff manpage (`loom.1`) for the CLI
+    Manpage(ManpageArgs),
     /// Launch a self-hosted Loom registry + offline web portal
     Serve(ServeArgs),
 }
@@ -625,6 +629,27 @@ pub enum OidcTrustCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ShellArg {
+    Bash,
+    Zsh,
+    Fish,
+    Powershell,
+    Elvish,
+}
+
+#[derive(Debug, Args)]
+pub struct CompletionsArgs {
+    #[arg(value_enum)]
+    pub shell: ShellArg,
+}
+
+#[derive(Debug, Args)]
+pub struct ManpageArgs {
+    #[arg(long)]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

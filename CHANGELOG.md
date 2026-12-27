@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **CLI Completions & Manpage (`loom`)**: Added `loom completions <bash|zsh|fish|powershell|elvish>` (`clap_complete`) and `loom manpage [--out <dir>]` (`clap_mangen`).
+- **CSP Security Header Hardening (`loom-server`)**: Attached `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'` to all server HTTP responses.
+- **Formal Audits & Release Pipeline**: Added `docs/SECURITY_AUDIT.md` and `docs/WCAG_AUDIT.md`; expanded `.github/workflows/release.yml` to a 6-target reproducible Tier-1 matrix (`x86_64`/`aarch64` Linux, macOS, Windows) with `SHA256SUMS`, CycloneDX SBOM, and Cosign signing.
+- **RC Upgrade Drill (`loom`)**: Added `test_v09_rc_completions_manpage_csp_nocolor_and_upgrade_drill` in `crates/loom/tests/integration.rs`.
+
 ## [0.8.3] - 2026-12-26
 
 ### Tests

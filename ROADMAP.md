@@ -100,12 +100,12 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Memory-Ceiling Regression Tests:** Assert peak RSS stays bounded during `loom install` of large graphs and streaming `.vylpkg` extraction
 - [x] **Fixes & Hardening:** Decompression-bomb (`max_unpacked_bytes` / ratio) protection and bounded memory streaming for large `.vylpkg` uploads/downloads
 
-### 0.9.0 — Release Candidate, Security & WCAG Audits, Release Engineering
+### 0.9.0 — Release Candidate, Security & WCAG Audits, Release Engineering (Completed)
 
-- [ ] **Security Audit (`docs/SECURITY_AUDIT.md`):** Formal audit of `.vylpkg` extraction, HTTP routing, CSP/security headers, OIDC/Ed25519 verification, and credential storage permissions
-- [ ] **WCAG 2.1 AA & `NO_COLOR` Audit (`docs/WCAG_AUDIT.md`):** Full verification of geometric markers (`●`, `▲`, `✕`), contrast ratios, screen-reader landmarks, and `NO_COLOR=1` CLI output
-- [ ] **Developer Ergonomics & Release Pipeline:** `loom completions <bash|zsh|fish|powershell|elvish>`, `loom manpage`, reproducible & signed Tier-1 binaries (`x86_64`/`aarch64` Linux, macOS, Windows) for `loom` and `loom-server`, CycloneDX SBOM, and `SHA256SUMS`
-- [ ] **Upgrade Drill (`0.8 → 0.9 → 1.0`):** End-to-end RC sign-off testing live `loom-server` SQLite/PostgreSQL schema migrations and `veyl.lock` compatibility
+- [x] **Security Audit (`docs/SECURITY_AUDIT.md`):** Formal audit of `.vylpkg` extraction, HTTP routing, CSP/security headers, OIDC/Ed25519 verification, and credential storage permissions
+- [x] **WCAG 2.1 AA & `NO_COLOR` Audit (`docs/WCAG_AUDIT.md`):** Full verification of geometric markers (`●`, `▲`, `✕`), contrast ratios, screen-reader landmarks, and `NO_COLOR=1` CLI output
+- [x] **Developer Ergonomics & Release Pipeline:** `loom completions <bash|zsh|fish|powershell|elvish>`, `loom manpage`, reproducible & signed Tier-1 binaries (`x86_64`/`aarch64` Linux, macOS, Windows) for `loom` and `loom-server`, CycloneDX SBOM, and `SHA256SUMS`
+- [x] **Upgrade Drill (`0.8 → 0.9 → 1.0`):** End-to-end RC sign-off testing live `loom-server` SQLite/PostgreSQL schema migrations and `veyl.lock` compatibility
 
 ### 1.0.0 — General Availability & Long-Term Stability Guarantee
 

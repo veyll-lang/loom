@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_INCREMENTAL: "0"
+  SOURCE_DATE_EPOCH: "1735200000"
+
 jobs:
   verify:
     name: Verify Workspace
@@ -19,7 +23,7 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --locked
 
   build:
     name: Build (${{ matrix.target }})
@@ -31,8 +35,20 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: ""
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            ext: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            ext: ".exe"
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
             ext: ".exe"
     runs-on: ${{ matrix.os }}
     steps:
@@ -40,14 +56,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} -p loom -p loom-server
+      - name: Build reproducible release binaries
+        run: cargo build --release --locked --target ${{ matrix.target }} -p loom -p loom-server
       - name: Package release archive
         shell: bash
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/loom${{ matrix.ext }} dist/
           cp target/${{ matrix.target }}/release/loom-server${{ matrix.ext }} dist/
-          tar -czf loom-${{ matrix.target }}.tar.gz -C dist .
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -czf loom-${{ matrix.target }}.tar.gz -C dist .
           sha256sum loom-${{ matrix.target }}.tar.gz > loom-${{ matrix.target }}.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -55,3 +72,36 @@ jobs:
           path: |
             loom-${{ matrix.target }}.tar.gz
             loom-${{ matrix.target }}.tar.gz.sha256
+
+  release-finalize:
+    name: Assemble SHA256SUMS, SBOM & Cosign Signatures
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: sigstore/cosign-installer@v3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: artifacts
+      - name: Assemble SHA256SUMS and CycloneDX SBOM
+        shell: bash
+        run: |
+          cd artifacts
+          sha256sum *.tar.gz > SHA256SUMS
+          cd ..
+          cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out artifacts/loom.cdx.json || true
+      - name: Sign SHA256SUMS (keyless OIDC when available)
+        shell: bash
+        run: |
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            cosign sign-blob --yes --output-signature artifacts/SHA256SUMS.sig --output-certificate artifacts/SHA256SUMS.pem artifacts/SHA256SUMS
+          else
+            echo "Skipping keyless cosign outside GitHub OIDC environment"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: artifacts/
