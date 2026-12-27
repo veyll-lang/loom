@@ -19,9 +19,13 @@ mod tests {
         }
         assert!(STYLE_CSS.contains("#34D399"));
         assert!(STYLE_CSS.contains("#0F8A5F"));
+        assert!(STYLE_CSS.contains("prefers-reduced-motion: reduce"));
+        assert!(STYLE_CSS.contains(":focus-visible"));
         assert!(INDEX_HTML.contains('●'));
         assert!(INDEX_HTML.contains('▲'));
         assert!(INDEX_HTML.contains('✕'));
+        assert!(INDEX_HTML.contains("view-constraints"));
+        assert!(APP_JS.contains("role=\"tablist\""));
         assert!(VYLPKG_ICON_SVG.contains("<svg"));
     }
 }

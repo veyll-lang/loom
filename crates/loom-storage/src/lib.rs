@@ -33,5 +33,9 @@ pub use mirror::{
     create_airgap_bundle, import_airgap_bundle, sync_mirror, verify_airgap_bundle, BundleReport,
     MirrorOptions, MirrorSyncReport,
 };
-pub use server_store::{HealthStats, ServerStorage, ServerStorageConfig};
+pub use server_store::{
+    ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine, GraphEdge, GraphNode,
+    HealthStats, PackageDocsResponse, PackageGraphResponse, ReverseDepRecord, ServerStorage,
+    ServerStorageConfig, VersionDiffResponse,
+};
 pub use vendor::{vendor_packages, verify_vendored, VendorManifest, VendorReport};

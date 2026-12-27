@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Portal Query APIs (`loom-core`, `loom-storage`, `loom-server`)**: Added `extract_archive_text_files` in `loom-core`, `ServerStorage::list_constraints`, `reverse_dependencies`, `dependency_graph` (with diamond detection), `diff_versions` (semantic contract compat + `.vyl` line diffs), and `package_docs`, exposed via `GET /api/v1/constraints`, `/api/v1/packages/<name>/dependents`, `/diff`, `/<ver>/graph`, and `/<ver>/docs`.
+- **Interactive Zero-CDN Web Registry Portal (`loom-web`)**: Upgraded the offline portal with a Searchable Constraint Index (`#/constraints`), deep-linkable hash routes, keyboard navigation (`/` search, `Esc` home, arrow keys on ARIA tabs), copyable `loom add` and `veyl.toml` snippets, interactive 1:2-slope pan/zoom SVG/Canvas DAG with `▲` diamond highlighting and edge tooltips, version/constraint diff viewer, client-side `loom-tlog` / Ed25519 / Proof verifier tab, "Used By" dependents explorer, and rendered `veyl doc` module viewer.
+
 ## [0.6.4] - 2026-12-26
 
 ### Tests

@@ -61,6 +61,86 @@ pub struct HealthStats {
     pub advisory_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReverseDepRecord {
+    pub package: String,
+    pub version: String,
+    pub req: String,
+    pub required_constraints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GraphNode {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub depth: usize,
+    pub yanked: bool,
+    pub diamond: bool,
+    pub exported_constraints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub req: String,
+    pub required_constraints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackageGraphResponse {
+    pub root: String,
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileDiffLine {
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileDiffEntry {
+    pub path: String,
+    pub lines: Vec<FileDiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionDiffResponse {
+    pub package: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub compat: loom_core::CompatReport,
+    pub file_diffs: Vec<FileDiffEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocModule {
+    pub path: String,
+    pub declarations: Vec<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackageDocsResponse {
+    pub package: String,
+    pub version: String,
+    pub readme: Option<String>,
+    pub constraint_defs: BTreeMap<String, String>,
+    pub modules: Vec<DocModule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConstraintIndexEntry {
+    pub constraint: String,
+    pub expression: String,
+    pub package: String,
+    pub version: String,
+    pub proof_verified: bool,
+}
+
 /// Configuration for `ServerStorage` (SQLite WAL + pluggable `BlobStore` + quotas + audit log).
 #[derive(Debug, Clone)]
 pub struct ServerStorageConfig {
@@ -954,11 +1034,16 @@ impl ServerStorage {
                 continue;
             }
             if let Some(c) = constraint {
-                if !latest
+                let c_low = c.to_ascii_lowercase();
+                let matches_name = latest
                     .exported_constraints
                     .iter()
-                    .any(|ec| ec.eq_ignore_ascii_case(c))
-                {
+                    .any(|ec| ec.to_ascii_lowercase().contains(&c_low));
+                let matches_def = latest.constraint_defs.iter().any(|(k, v)| {
+                    k.to_ascii_lowercase().contains(&c_low)
+                        || v.to_ascii_lowercase().contains(&c_low)
+                });
+                if !matches_name && !matches_def {
                     continue;
                 }
             }
@@ -1305,6 +1390,384 @@ impl ServerStorage {
             advisory_count: advisory_count as usize,
         })
     }
+
+    pub fn list_constraints(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ConstraintIndexEntry>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT p.name,
+                    (SELECT v.index_json FROM versions v
+                     WHERE v.package_name = p.name ORDER BY v.seq DESC LIMIT 1) AS latest_json
+             FROM packages p ORDER BY p.name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+
+        let q_low = query.to_ascii_lowercase();
+        let mut out = Vec::new();
+        for r in rows {
+            let (pkg_name, latest_opt) = r?;
+            let Some(latest_raw) = latest_opt else {
+                continue;
+            };
+            let latest: IndexEntry = serde_json::from_str(&latest_raw)?;
+            let mut seen = BTreeSet::new();
+            for c in &latest.exported_constraints {
+                seen.insert(c.clone());
+            }
+            for c in latest.constraint_defs.keys() {
+                seen.insert(c.clone());
+            }
+            for c_name in seen {
+                let expr = latest
+                    .constraint_defs
+                    .get(&c_name)
+                    .cloned()
+                    .unwrap_or_default();
+                if !q_low.is_empty()
+                    && !c_name.to_ascii_lowercase().contains(&q_low)
+                    && !expr.to_ascii_lowercase().contains(&q_low)
+                    && !pkg_name.to_ascii_lowercase().contains(&q_low)
+                {
+                    continue;
+                }
+                out.push(ConstraintIndexEntry {
+                    constraint: c_name,
+                    expression: expr,
+                    package: pkg_name.clone(),
+                    version: latest.vers.clone(),
+                    proof_verified: latest.proof_receipt_hash.is_some(),
+                });
+            }
+        }
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    pub fn reverse_dependencies(&self, name: &str) -> Result<Vec<ReverseDepRecord>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT p.name,
+                    (SELECT v.index_json FROM versions v
+                     WHERE v.package_name = p.name ORDER BY v.seq DESC LIMIT 1) AS latest_json
+             FROM packages p ORDER BY p.name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (pkg_name, latest_opt) = r?;
+            if pkg_name == name {
+                continue;
+            }
+            let Some(latest_raw) = latest_opt else {
+                continue;
+            };
+            let latest: IndexEntry = serde_json::from_str(&latest_raw)?;
+            for dep in &latest.deps {
+                if dep.name == name {
+                    out.push(ReverseDepRecord {
+                        package: pkg_name.clone(),
+                        version: latest.vers.clone(),
+                        req: dep.req.clone(),
+                        required_constraints: dep.required_constraints.clone(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn dependency_graph(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<PackageGraphResponse, StorageError> {
+        let detail = self.get_package_detail(name)?;
+        let root_entry = detail
+            .versions
+            .iter()
+            .find(|v| v.vers == version)
+            .cloned()
+            .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, version)))?;
+
+        let root_id = format!("{}@{}", root_entry.name, root_entry.vers);
+        let mut nodes_map: BTreeMap<String, GraphNode> = BTreeMap::new();
+        let mut edges: Vec<GraphEdge> = Vec::new();
+        let mut name_versions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut parents_by_pkg: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut queue: std::collections::VecDeque<(IndexEntry, usize)> =
+            std::collections::VecDeque::new();
+
+        nodes_map.insert(
+            root_id.clone(),
+            GraphNode {
+                id: root_id.clone(),
+                name: root_entry.name.clone(),
+                version: root_entry.vers.clone(),
+                depth: 0,
+                yanked: root_entry.yanked,
+                diamond: false,
+                exported_constraints: root_entry.exported_constraints.clone(),
+            },
+        );
+        name_versions
+            .entry(root_entry.name.clone())
+            .or_default()
+            .insert(root_entry.vers.clone());
+        queue.push_back((root_entry, 0));
+
+        while let Some((curr, depth)) = queue.pop_front() {
+            if depth >= 16 || nodes_map.len() >= 1_500 {
+                continue;
+            }
+            let from_id = format!("{}@{}", curr.name, curr.vers);
+            for dep in &curr.deps {
+                parents_by_pkg
+                    .entry(dep.name.clone())
+                    .or_default()
+                    .insert(from_id.clone());
+                let Ok(dep_detail) = self.get_package_detail(&dep.name) else {
+                    continue;
+                };
+                let req = semver::VersionReq::parse(&dep.req).ok();
+                let chosen = dep_detail
+                    .versions
+                    .iter()
+                    .rev()
+                    .find(|v| {
+                        !v.yanked
+                            && req.as_ref().is_none_or(|r| {
+                                semver::Version::parse(&v.vers).is_ok_and(|pv| r.matches(&pv))
+                            })
+                    })
+                    .or_else(|| dep_detail.versions.last())
+                    .cloned();
+                let Some(target) = chosen else {
+                    continue;
+                };
+                let to_id = format!("{}@{}", target.name, target.vers);
+                edges.push(GraphEdge {
+                    from: from_id.clone(),
+                    to: to_id.clone(),
+                    req: dep.req.clone(),
+                    required_constraints: dep.required_constraints.clone(),
+                });
+                name_versions
+                    .entry(target.name.clone())
+                    .or_default()
+                    .insert(target.vers.clone());
+                if !nodes_map.contains_key(&to_id) {
+                    nodes_map.insert(
+                        to_id.clone(),
+                        GraphNode {
+                            id: to_id,
+                            name: target.name.clone(),
+                            version: target.vers.clone(),
+                            depth: depth + 1,
+                            yanked: target.yanked,
+                            diamond: false,
+                            exported_constraints: target.exported_constraints.clone(),
+                        },
+                    );
+                    queue.push_back((target, depth + 1));
+                }
+            }
+        }
+
+        for node in nodes_map.values_mut() {
+            let multi_ver = name_versions.get(&node.name).is_some_and(|vs| vs.len() > 1);
+            let multi_parent = parents_by_pkg
+                .get(&node.name)
+                .is_some_and(|ps| ps.len() > 1);
+            node.diamond = multi_ver || multi_parent;
+        }
+
+        Ok(PackageGraphResponse {
+            root: root_id,
+            nodes: nodes_map.into_values().collect(),
+            edges,
+        })
+    }
+
+    pub fn diff_versions(
+        &self,
+        name: &str,
+        from_ver: &str,
+        to_ver: &str,
+    ) -> Result<VersionDiffResponse, StorageError> {
+        let detail = self.get_package_detail(name)?;
+        let old_entry = detail
+            .versions
+            .iter()
+            .find(|v| v.vers == from_ver)
+            .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, from_ver)))?;
+        let new_entry = detail
+            .versions
+            .iter()
+            .find(|v| v.vers == to_ver)
+            .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, to_ver)))?;
+
+        let old_bytes = self.blobs.get(&old_entry.cksum)?;
+        let new_bytes = self.blobs.get(&new_entry.cksum)?;
+        let old_files = loom_core::extract_archive_text_files(&old_bytes)?;
+        let new_files = loom_core::extract_archive_text_files(&new_bytes)?;
+
+        let old_sigs = parse_sigs_from_entry(old_entry);
+        let new_sigs = parse_sigs_from_entry(new_entry);
+        let compat = loom_core::compare_contracts(&old_sigs, &new_sigs);
+
+        let mut all_paths = BTreeSet::new();
+        for p in old_files.keys() {
+            all_paths.insert(p.clone());
+        }
+        for p in new_files.keys() {
+            all_paths.insert(p.clone());
+        }
+
+        let mut file_diffs = Vec::new();
+        for p in all_paths {
+            let old_txt = old_files.get(&p).map(String::as_str).unwrap_or("");
+            let new_txt = new_files.get(&p).map(String::as_str).unwrap_or("");
+            if old_txt == new_txt {
+                continue;
+            }
+            file_diffs.push(FileDiffEntry {
+                path: p,
+                lines: compute_line_diff(old_txt, new_txt),
+            });
+        }
+
+        Ok(VersionDiffResponse {
+            package: name.to_string(),
+            from_version: from_ver.to_string(),
+            to_version: to_ver.to_string(),
+            compat,
+            file_diffs,
+        })
+    }
+
+    pub fn package_docs(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<PackageDocsResponse, StorageError> {
+        let detail = self.get_package_detail(name)?;
+        let entry = detail
+            .versions
+            .iter()
+            .find(|v| v.vers == version)
+            .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, version)))?;
+        let bytes = self.blobs.get(&entry.cksum)?;
+        let files = loom_core::extract_archive_text_files(&bytes)?;
+
+        let readme = files
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("README.md"))
+            .map(|(_, v)| v.clone());
+
+        let mut modules = Vec::new();
+        for (path, src) in files {
+            if !path.ends_with(".vyl") && !path.ends_with(".vylspec") {
+                continue;
+            }
+            let declarations: Vec<String> = src
+                .lines()
+                .map(str::trim)
+                .filter(|l| {
+                    l.starts_with("state ")
+                        || l.starts_with("constraint ")
+                        || l.starts_with("invariant ")
+                        || l.starts_with("fn ")
+                        || l.starts_with("pub fn ")
+                })
+                .map(str::to_string)
+                .collect();
+            modules.push(DocModule {
+                path,
+                declarations,
+                source: src,
+            });
+        }
+
+        Ok(PackageDocsResponse {
+            package: name.to_string(),
+            version: version.to_string(),
+            readme,
+            constraint_defs: entry.constraint_defs.clone(),
+            modules,
+        })
+    }
+}
+
+fn parse_sigs_from_entry(entry: &IndexEntry) -> BTreeMap<String, loom_core::ConstraintSignature> {
+    let mut map = BTreeMap::new();
+    for (k, expr) in &entry.constraint_defs {
+        if let Ok(sig) = loom_core::parse_constraint_signature(k, expr) {
+            map.insert(k.clone(), sig);
+        }
+    }
+    map
+}
+
+fn compute_line_diff(old_txt: &str, new_txt: &str) -> Vec<FileDiffLine> {
+    let a: Vec<&str> = old_txt.lines().collect();
+    let b: Vec<&str> = new_txt.lines().collect();
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                1 + dp[i + 1][j + 1]
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push(FileDiffLine {
+                kind: "context".to_string(),
+                text: a[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(FileDiffLine {
+                kind: "remove".to_string(),
+                text: a[i].to_string(),
+            });
+            i += 1;
+        } else {
+            out.push(FileDiffLine {
+                kind: "add".to_string(),
+                text: b[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(FileDiffLine {
+            kind: "remove".to_string(),
+            text: a[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < m {
+        out.push(FileDiffLine {
+            kind: "add".to_string(),
+            text: b[j].to_string(),
+        });
+        j += 1;
+    }
+    out
 }
 
 fn append_tlog_unlocked(

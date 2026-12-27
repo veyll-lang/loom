@@ -83,13 +83,13 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Native SBOMs & Policy Auditing:** `loom sbom --format cyclonedx|spdx` (CycloneDX 1.5 / SPDX 2.3 including temporal constraint edges) and policy flags (`loom audit --deny-yanked --deny-unverified --fail-on high`)
 - [x] **Fixes & Hardening:** Constant-time token comparison, revocation list enforcement, and offline advisory database caching
 
-### 0.7.0 — Interactive Web Registry Portal (`loom-web`) & Constraint Explorer
+### 0.7.0 — Interactive Web Registry Portal (`loom-web`) & Constraint Explorer (Completed)
 
-- [ ] **Scalable 1:2-Slope Dependency & Constraint DAG:** Interactive pan/zoom SVG/Canvas graph supporting 1,000+ nodes, diamond highlighting (`▲`), and constraint edge tooltips
-- [ ] **Version & Constraint Diff Viewer:** Side-by-side browser diff of `.vyl` sources and `[constraints]` contracts between any two published versions
-- [ ] **Client-Side Verification & Docs:** Interactive `MerkleProof` / Ed25519 / `loom-tlog` verifier panel, reverse-dependency ("Used By") explorer, and rendered `veyl doc` tabs—all served 100% offline with zero external CDNs
-- [ ] **Searchable Constraint Index & Copyable Snippets:** Filter packages by exported constraint/invariant name or signature, and one-click copy exact `loom add` / `veyl.toml` snippets for pinned versions and scoped registries
-- [ ] **Accessibility Polish:** Full keyboard navigation, deep-linkable URL fragments, and verified dark/light/`prefers-reduced-motion` parity
+- [x] **Scalable 1:2-Slope Dependency & Constraint DAG:** Interactive pan/zoom SVG/Canvas graph supporting 1,000+ nodes, diamond highlighting (`▲`), and constraint edge tooltips
+- [x] **Version & Constraint Diff Viewer:** Side-by-side browser diff of `.vyl` sources and `[constraints]` contracts between any two published versions
+- [x] **Client-Side Verification & Docs:** Interactive `MerkleProof` / Ed25519 / `loom-tlog` verifier panel, reverse-dependency ("Used By") explorer, and rendered `veyl doc` tabs—all served 100% offline with zero external CDNs
+- [x] **Searchable Constraint Index & Copyable Snippets:** Filter packages by exported constraint/invariant name or signature, and one-click copy exact `loom add` / `veyl.toml` snippets for pinned versions and scoped registries
+- [x] **Accessibility Polish:** Full keyboard navigation, deep-linkable URL fragments, and verified dark/light/`prefers-reduced-motion` parity
 
 ### 0.8.0 — Performance at Scale, Parallel Materialization, Fuzzing & Benchmarks
 

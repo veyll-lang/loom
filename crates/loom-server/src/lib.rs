@@ -978,6 +978,22 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         return;
     }
 
+    // Constraints Explorer: GET /api/v1/constraints?q=<q>&limit=<N>
+    if method == Method::Get && path == "/api/v1/constraints" {
+        let params = parse_query(query);
+        let q = params.get("q").map(String::as_str).unwrap_or("");
+        let lim = params
+            .get("limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(100)
+            .min(500);
+        match storage.list_constraints(q, lim) {
+            Ok(list) => respond(req, json_ok(&list)),
+            Err(e) => respond(req, json_error(500, &e.to_string())),
+        }
+        return;
+    }
+
     // Search: GET /api/v1/packages
     if method == Method::Get && path == "/api/v1/packages" {
         let params = parse_query(query);
@@ -1266,6 +1282,33 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
                 Err(e) => respond(req, json_error(500, &e.to_string())),
             },
+            ["dependents"] if method == Method::Get => match storage.reverse_dependencies(name) {
+                Ok(list) => respond(req, json_ok(&list)),
+                Err(e) => respond(req, json_error(500, &e.to_string())),
+            },
+            ["diff"] if method == Method::Get => {
+                let params = parse_query(query);
+                let (Some(from_v), Some(to_v)) = (params.get("from"), params.get("to")) else {
+                    respond(req, json_error(400, "expected ?from=<ver>&to=<ver>"));
+                    return;
+                };
+                match storage.diff_versions(name, from_v, to_v) {
+                    Ok(diff) => respond(req, json_ok(&diff)),
+                    Err(e) => respond(req, storage_err_response(e)),
+                }
+            }
+            [version, "graph"] if method == Method::Get => {
+                match storage.dependency_graph(name, version) {
+                    Ok(graph) => respond(req, json_ok(&graph)),
+                    Err(e) => respond(req, storage_err_response(e)),
+                }
+            }
+            [version, "docs"] if method == Method::Get => {
+                match storage.package_docs(name, version) {
+                    Ok(docs) => respond(req, json_ok(&docs)),
+                    Err(e) => respond(req, storage_err_response(e)),
+                }
+            }
             [version, "download"] if method == Method::Get => {
                 match storage.get_archive_bytes(name, version) {
                     Ok(bytes) => {

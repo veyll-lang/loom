@@ -362,3 +362,41 @@ pub fn inspect_archive_with_limit(
         files,
     })
 }
+
+/// Extract UTF-8 text source/doc files (`veyl.toml`, `README.md`, `*.vyl`, `*.vylspec`, `*.vyltest`)
+/// from compressed `.vylpkg` bytes into a deterministic `BTreeMap<rel_path, content>`.
+pub fn extract_archive_text_files(bytes: &[u8]) -> Result<BTreeMap<String, String>, LoomError> {
+    let decompressed = decode_zstd_bounded(bytes)?;
+    let mut archive = tar::Archive::new(Cursor::new(&decompressed));
+    let mut out = BTreeMap::new();
+
+    for (idx, entry_res) in archive.entries()?.enumerate() {
+        if idx >= MAX_ARCHIVE_FILES {
+            return Err(LoomError::InvalidArchive(format!(
+                "archive exceeds maximum entry limit ({} files)",
+                MAX_ARCHIVE_FILES
+            )));
+        }
+        let mut entry = entry_res?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let rel_path = entry.path()?.into_owned();
+        validate_safe_rel_path(&rel_path)?;
+        let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+        if rel_str == "veyl.toml"
+            || rel_str.eq_ignore_ascii_case("README.md")
+            || rel_str.ends_with(".vyl")
+            || rel_str.ends_with(".vylspec")
+            || rel_str.ends_with(".vyltest")
+        {
+            let mut content = Vec::new();
+            entry.read_to_end(&mut content)?;
+            if let Ok(text) = std::str::from_utf8(&content) {
+                out.insert(rel_str, text.to_string());
+            }
+        }
+    }
+
+    Ok(out)
+}

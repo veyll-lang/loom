@@ -1949,3 +1949,177 @@ fn test_v06_patch_cycle_regressions() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // Publish leaf package `base-math` v1.0.0 and v1.1.0 with README.md
+    let base_dir = tmp.path().join("base-math");
+    std::fs::create_dir_all(base_dir.join("src")).unwrap();
+    std::fs::write(
+        base_dir.join("veyl.toml"),
+        "[package]\nname = \"base-math\"\nversion = \"1.0.0\"\n\n[constraints]\nNonNeg = \"forall t: X(t) >= 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(base_dir.join("README.md"), "# base-math\nVerified math.\n").unwrap();
+    std::fs::write(
+        base_dir.join("src/lib.vyl"),
+        "state X(t) : Int = 0\nconstraint NonNeg { forall t: X(t) >= 0 }\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &base_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    std::fs::write(
+        base_dir.join("veyl.toml"),
+        "[package]\nname = \"base-math\"\nversion = \"1.1.0\"\n\n[constraints]\nNonNeg = \"forall t: X(t) >= 0\"\nBounded = \"forall t: X(t) <= 100\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        base_dir.join("src/lib.vyl"),
+        "state X(t) : Int = 1\nconstraint NonNeg { forall t: X(t) >= 0 }\nconstraint Bounded { forall t: X(t) <= 100 }\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &base_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // Publish two mid packages depending on base-math, and top package depending on both (diamond!)
+    for (mid_name, dep_req) in [("mid-a", "^1.0.0"), ("mid-b", "^1.0.0")] {
+        let mid_dir = tmp.path().join(mid_name);
+        std::fs::create_dir_all(mid_dir.join("src")).unwrap();
+        std::fs::write(
+            mid_dir.join("veyl.toml"),
+            format!(
+                "[package]\nname = \"{}\"\nversion = \"1.0.0\"\n\n[dependencies]\nbase-math = {{ version = \"{}\", required_constraints = [\"NonNeg\"] }}\n",
+                mid_name, dep_req
+            ),
+        )
+        .unwrap();
+        std::fs::write(mid_dir.join("src/lib.vyl"), "state M(t) : Int = 1\n").unwrap();
+        assert!(run_loom(
+            &mid_dir,
+            &loom_home,
+            &reg_url,
+            &["publish", "--skip-verify"]
+        )
+        .status
+        .success());
+    }
+
+    let top_dir = tmp.path().join("top-app");
+    std::fs::create_dir_all(top_dir.join("src")).unwrap();
+    std::fs::write(
+        top_dir.join("veyl.toml"),
+        "[package]\nname = \"top-app\"\nversion = \"1.0.0\"\n\n[dependencies]\nmid-a = \"^1.0.0\"\nmid-b = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(top_dir.join("src/lib.vyl"), "state Top(t) : Int = 1\n").unwrap();
+    assert!(run_loom(
+        &top_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // 1. Constraint explorer API
+    let con_resp: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/constraints?q=Bounded", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    let con_arr = con_resp.as_array().unwrap();
+    assert_eq!(con_arr.len(), 1);
+    assert_eq!(con_arr[0]["package"], "base-math");
+
+    // 2. Dependents ("Used By") API
+    let dep_resp: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/packages/base-math/dependents", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    let dep_arr = dep_resp.as_array().unwrap();
+    assert_eq!(dep_arr.len(), 2);
+
+    // 3. Dependency Graph API with diamond detection on base-math
+    let graph_resp: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/packages/top-app/1.0.0/graph", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    let nodes = graph_resp["nodes"].as_array().unwrap();
+    let base_node = nodes.iter().find(|n| n["name"] == "base-math").unwrap();
+    assert_eq!(base_node["diamond"], true);
+    assert!(graph_resp["edges"].as_array().unwrap().len() >= 4);
+
+    // 4. Version & Constraint Diff API
+    let diff_resp: serde_json::Value = ureq::get(&format!(
+        "{}/api/v1/packages/base-math/diff?from=1.0.0&to=1.1.0",
+        reg_url
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert_eq!(diff_resp["compat"]["overall"], "strengthening");
+    assert!(!diff_resp["file_diffs"].as_array().unwrap().is_empty());
+
+    // 5. Package Docs API (`veyl doc` modules + README)
+    let docs_resp: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/packages/base-math/1.1.0/docs", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    assert!(docs_resp["readme"].as_str().unwrap().contains("base-math"));
+    assert_eq!(docs_resp["modules"].as_array().unwrap().len(), 1);
+
+    // 6. Web portal HTML/JS/CSS served with zero external CDNs
+    let html = ureq::get(&format!("{}/", reg_url))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(html.contains("view-constraints"));
+    let js = ureq::get(&format!("{}/assets/loom.js", reg_url))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(js.contains("renderInteractiveDag"));
+    assert!(!js.contains("https://"));
+
+    server.shutdown();
+}
