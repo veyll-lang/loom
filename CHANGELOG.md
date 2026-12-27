@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-26
+
+### Fixed
+- **Bounded Streaming Archive Downloads (`loom-storage`)**: Updated `RegistryClient::download_archive` to read HTTP responses through `Read::take(MAX_UNPACKED_ARCHIVE_BYTES + 1)` and return `StorageError::PayloadTooLarge` if exceeded.
+
 ## [0.8.1] - 2026-12-26
 
 ### Performance

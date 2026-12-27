@@ -179,7 +179,19 @@ impl RegistryClient {
         })?;
 
         let mut bytes = Vec::new();
-        resp.into_reader().read_to_end(&mut bytes)?;
+        std::io::Read::take(
+            resp.into_reader(),
+            loom_core::MAX_UNPACKED_ARCHIVE_BYTES.saturating_add(1),
+        )
+        .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > loom_core::MAX_UNPACKED_ARCHIVE_BYTES {
+            return Err(StorageError::PayloadTooLarge(format!(
+                "downloaded archive '{}@{}' exceeds maximum size budget ({} bytes)",
+                name,
+                version,
+                loom_core::MAX_UNPACKED_ARCHIVE_BYTES
+            )));
+        }
         self.cache.put_archive(&bytes, Some(expected_checksum))?;
         Ok(bytes)
     }
