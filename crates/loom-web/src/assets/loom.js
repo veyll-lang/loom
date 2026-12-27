@@ -1001,7 +1001,6 @@
 
     const verBadge = verified ? '<span class="badge-ok mono">● Verified</span>' : '<span class="badge-warn mono">▲ Unverified</span>';
     const twofaBadge = totpEnabled ? '<span class="badge-ok mono">● 2FA Enabled</span>' : "";
-    const emailPart = isSelf && meUser && meUser.email ? " · " + esc(meUser.email) : "";
     const bioHtml = bio ? '<div class="muted" style="margin-top:4px">' + esc(bio) + "</div>" : "";
     const webHtml = website && website.startsWith("http")
       ? '<div class="mono" style="margin-top:4px"><a class="btn-link" style="padding:0" href="' + esc(website) + '" target="_blank" rel="noopener noreferrer">' + esc(website) + "</a></div>"
@@ -1012,7 +1011,7 @@
       '<div class="profile-hero glass-inner">' +
       '<div class="profile-id"><div class="avatar-lg mono">' + esc(initials) + "</div>" +
       '<div><h3 style="margin:0">' + esc(displayName) + " " + verBadge + (twofaBadge ? " " + twofaBadge : "") + "</h3>" +
-      '<div class="mono muted">@' + esc(prof.handle) + emailPart + "</div>" + bioHtml + webHtml + "</div></div>" +
+      '<div class="mono muted">@' + esc(prof.handle) + "</div>" + bioHtml + webHtml + "</div></div>" +
       '<div class="pkg-meta">' + editBtnHtml + '<span class="class-pill class-knot">' + counts.knot + ' Knots</span><span class="class-pill class-strand">' + counts.strand + ' Strands</span><span class="class-pill class-weave">' + counts.weave + ' Weaves</span><span class="mono muted">' + (prof.total_downloads || 0) + " installs</span></div>" +
       "</div>" +
       '<div class="con-list">' +
