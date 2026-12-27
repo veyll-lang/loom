@@ -2022,18 +2022,26 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     if method == Method::Get {
         if let Some(handle) = path.strip_prefix("/api/v1/users/") {
             if !handle.is_empty() && handle != "me" {
-                let account = storage.get_user_by_handle(handle).ok().flatten();
-                let packages = storage.packages_owned_by(handle).unwrap_or_default();
+                let Some(account) = storage.get_user_by_handle(handle).ok().flatten() else {
+                    respond(
+                        req,
+                        json_error(404, &format!("developer '@{}' not found", handle)),
+                    );
+                    return;
+                };
+                let packages = storage
+                    .packages_owned_by(&account.handle)
+                    .unwrap_or_default();
                 let total_downloads: u64 = packages.iter().map(|p| p.downloads).sum();
                 respond(
                     req,
                     json_ok(&serde_json::json!({
-                        "handle": account.as_ref().map(|a| a.handle.as_str()).unwrap_or(handle),
-                        "name": account.as_ref().map(|a| a.name.as_str()).unwrap_or(handle),
-                        "bio": account.as_ref().map(|a| a.bio.as_str()).unwrap_or(""),
-                        "website": account.as_ref().map(|a| a.website.as_str()).unwrap_or(""),
-                        "verified": account.as_ref().map(|a| a.verified).unwrap_or(false),
-                        "totp_enabled": account.as_ref().map(|a| a.totp_enabled).unwrap_or(false),
+                        "handle": account.handle,
+                        "name": account.name,
+                        "bio": account.bio,
+                        "website": account.website,
+                        "verified": account.verified,
+                        "totp_enabled": account.totp_enabled,
                         "total_downloads": total_downloads,
                         "package_count": packages.len(),
                         "packages": packages,

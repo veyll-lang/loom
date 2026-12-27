@@ -2242,15 +2242,19 @@ impl ServerStorage {
                 "bio must be 280 characters or fewer".to_string(),
             ));
         }
-        let clean_web = website.trim();
-        if !clean_web.is_empty()
-            && !clean_web.starts_with("https://")
-            && !clean_web.starts_with("http://")
+        let raw_web = website.trim();
+        let clean_web = if raw_web.is_empty() {
+            String::new()
+        } else if raw_web.starts_with("https://") || raw_web.starts_with("http://") {
+            raw_web.to_string()
+        } else if raw_web.contains("://") || raw_web.to_ascii_lowercase().starts_with("javascript:")
         {
             return Err(StorageError::InvalidInput(
-                "website URL must start with https:// or http://".to_string(),
+                "website URL must use https:// or http://".to_string(),
             ));
-        }
+        } else {
+            format!("https://{}", raw_web)
+        };
 
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
