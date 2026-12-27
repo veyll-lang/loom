@@ -1,0 +1,50 @@
+name: Public Registry PR Gatekeeper
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "registry/submissions/**"
+  push:
+    branches: [main]
+    paths:
+      - "registry/submissions/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gatekeeper:
+    name: Validate Submission & Auto-Classify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build loom CLI
+        run: cargo build --locked -p loom
+      - name: Validate submissions in registry/submissions/
+        shell: bash
+        run: |
+          shopt -s nullglob
+          submissions=(registry/submissions/*.json registry/submissions/*/*.vylpkg)
+          echo "● Found ${#submissions[@]} submission artifact(s)"
+          for sub in registry/submissions/*.vylpkg registry/submissions/*/*.vylpkg; do
+            dir="$(dirname "$sub")"
+            if [ -f "$dir/veyl.toml" ]; then
+              ./target/debug/loom --manifest-dir "$dir" check --strict-classes --json
+            fi
+          done
+      - name: Run core archive & classification conformance tests
+        run: cargo test --locked -p loom-core --test core_tests test_package_class_parsing_defaults_and_knot_purity
+
+  refresh-portal:
+    name: Refresh GitHub Pages Registry Snapshot
+    needs: [gatekeeper]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify static registry.json schema
+        run: jq empty crates/loom-web/src/assets/registry.json

@@ -214,8 +214,14 @@ impl RegistryClient {
         attestation_json: Option<&str>,
         multisig_json: Option<&str>,
     ) -> Result<IndexEntry, StorageError> {
-        let url = format!("{}/api/v1/packages/new", self.registry_url);
-        let mut req = ureq::put(&url).set("Content-Type", "application/octet-stream");
+        let checksum = format!(
+            "blake3:{}",
+            hex::encode(blake3::hash(archive_bytes).as_bytes())
+        );
+        let url = format!("{}/api/v1/packages/publish", self.registry_url);
+        let mut req = ureq::put(&url)
+            .set("Content-Type", "application/octet-stream")
+            .set("X-Loom-Checksum", &checksum);
         if let Some(tok) = &self.token {
             req = req.set("Authorization", &format!("Bearer {}", tok));
         }
@@ -250,6 +256,61 @@ impl RegistryClient {
             message: e.to_string(),
         })?;
         Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn preflight(
+        &self,
+        archive_bytes: &[u8],
+        checksum: &str,
+        class: PackageClass,
+    ) -> Result<serde_json::Value, StorageError> {
+        let url = format!("{}/api/v1/packages/preflight", self.registry_url);
+        let mut req = ureq::post(&url)
+            .set("Content-Type", "application/octet-stream")
+            .set("X-Loom-Checksum", checksum)
+            .set("X-Loom-Class", &class.to_string());
+        if let Some(tok) = &self.token {
+            req = req.set("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.send_bytes(archive_bytes).map_err(|e| match e {
+            ureq::Error::Status(code, r) => StorageError::Registry {
+                status: code,
+                message: r.into_string().unwrap_or_default(),
+            },
+            other => StorageError::Http {
+                url: url.clone(),
+                message: other.to_string(),
+            },
+        })?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url,
+            message: e.to_string(),
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn fetch_github_oidc_jwt(
+        req_url: &str,
+        req_tok: &str,
+        audience: &str,
+    ) -> Result<String, StorageError> {
+        let aud_url = format!("{}&audience={}", req_url, url_encode(audience));
+        let resp = ureq::get(&aud_url)
+            .set("Authorization", &format!("Bearer {}", req_tok))
+            .call()
+            .map_err(|e| StorageError::Http {
+                url: aud_url.clone(),
+                message: e.to_string(),
+            })?;
+        let text = resp.into_string().map_err(|e| StorageError::Http {
+            url: aud_url,
+            message: e.to_string(),
+        })?;
+        let val: serde_json::Value = serde_json::from_str(&text)?;
+        val["value"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| StorageError::InvalidInput("OIDC response missing 'value'".to_string()))
     }
 
     pub fn yank_version(

@@ -1188,12 +1188,61 @@ fn cmd_publish(
     cache: LocalCache,
     args: PublishArgs,
 ) -> anyhow::Result<()> {
+    if args.init_workflow {
+        let wf_dir = dir.join(".github").join("workflows");
+        std::fs::create_dir_all(&wf_dir)?;
+        let wf_path = wf_dir.join("loom-publish.yml");
+        let wf_content = format!(
+            "name: Publish to Loom\n\non:\n  push:\n    tags:\n      - \"v*\"\n\npermissions:\n  contents: read\n  id-token: write\n\njobs:\n  publish:\n    uses: veyll-lang/loom/.github/workflows/publish-package.yml@main\n    with:\n      registry-url: \"{}\"\n      strict-classes: true\n      check-semver: true\n      with-proofs: true\n",
+            reg_url
+        );
+        std::fs::write(&wf_path, wf_content)?;
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "workflow": wf_path.display().to_string(),
+                    "registry": reg_url,
+                }))?
+            );
+        } else {
+            println!("● Wrote {}", wf_path.display());
+        }
+        return Ok(());
+    }
+
     let (_, member_dirs) = resolve_member_dirs(dir, args.workspace, args.package.as_deref())?;
-    let client = make_client(reg_url, home, cache.clone(), false);
+    let mut client = make_client(reg_url, home, cache.clone(), false);
+    if args.oidc {
+        if let (Ok(req_url), Ok(req_tok)) = (
+            std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL"),
+            std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+        ) {
+            let jwt = RegistryClient::fetch_github_oidc_jwt(
+                &req_url,
+                &req_tok,
+                reg_url.trim_end_matches('/'),
+            )?;
+            let exch =
+                client.exchange_oidc_jwt(&jwt, Some(reg_url.trim_end_matches('/')), Some(300))?;
+            client = RegistryClient::new(reg_url, cache.clone(), false, Some(exch.token));
+        } else {
+            anyhow::bail!("--oidc requires GitHub Actions OIDC environment (ACTIONS_ID_TOKEN_REQUEST_URL / TOKEN)");
+        }
+    }
     let mut results = Vec::new();
 
     for mdir in &member_dirs {
         let manifest = load_manifest(mdir)?;
+        let class_warnings = validate_package_class_rules(mdir, &manifest)?;
+        if args.strict_classes && !class_warnings.is_empty() {
+            anyhow::bail!("✕ knot purity violation: {}", class_warnings.join("; "));
+        }
+        if !args.json {
+            for cw in &class_warnings {
+                println!("▲ {}", cw);
+            }
+        }
         let new_sigs = validate_vyl_constraint_syntax(mdir)?;
 
         if args.check_semver {
@@ -1263,26 +1312,46 @@ fn cmd_publish(
         };
 
         if args.dry_run {
+            let preflight = client
+                .preflight(&packed.bytes, &packed.checksum, packed.inferred_class)
+                .ok();
             if args.json {
                 results.push(serde_json::json!({
                     "dry_run": true,
                     "package": packed.manifest.package.name,
                     "version": packed.manifest.package.version,
+                    "class": packed.inferred_class,
                     "checksum": packed.checksum,
                     "veyl_verified": veyl_verified,
+                    "preflight": preflight,
                 }));
             } else {
                 println!(
-                    "● [dry-run] Ready to publish {}@{} ({})",
-                    packed.manifest.package.name, packed.manifest.package.version, packed.checksum
+                    "● [dry-run] Ready to publish {}@{} [{}] ({})",
+                    packed.manifest.package.name,
+                    packed.manifest.package.version,
+                    packed.inferred_class,
+                    packed.checksum
                 );
             }
             continue;
         }
 
         let entry = client.publish_archive(&packed.bytes, att_json.as_deref())?;
+        let tlog_verified = if let Some(idx) = entry.tlog_index {
+            client.tlog_inclusion_proof(idx).is_ok()
+        } else {
+            false
+        };
         if args.json {
-            results.push(serde_json::to_value(&entry)?);
+            let mut v = serde_json::to_value(&entry)?;
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert(
+                    "tlog_verified".to_string(),
+                    serde_json::json!(tlog_verified),
+                );
+            }
+            results.push(v);
         } else {
             println!(
                 "● Published {}@{} to {} ({})",

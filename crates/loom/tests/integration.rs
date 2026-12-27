@@ -3007,3 +3007,110 @@ fn test_v101_doctor_self_update_reminders_and_uninstall() {
     assert!(full.status.success());
     assert!(!cache_dir.exists());
 }
+
+#[test]
+fn test_v101_publish_preflight_and_github_workflow_scaffold() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Scaffold pure knot + GitHub Actions publish workflow
+    let pkg_dir = tmp.path().join("pure-knot");
+    assert!(run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["init", "--name", "pure-knot", "--class", "knot", "--lib"]
+    )
+    .status
+    .success());
+    let wf_out = run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--init-workflow"],
+    );
+    assert!(wf_out.status.success());
+    let wf_file = pkg_dir.join(".github/workflows/loom-publish.yml");
+    assert!(wf_file.exists());
+    let wf_text = std::fs::read_to_string(&wf_file).unwrap();
+    assert!(wf_text.contains("publish-package.yml@main"));
+    assert!(wf_text.contains("id-token: write"));
+
+    // 2. POST /api/v1/packages/preflight succeeds for valid knot, fails on checksum mismatch
+    let packed = loom_core::pack_package(&pkg_dir).unwrap();
+    let pf_ok: serde_json::Value = ureq::post(&format!("{}/api/v1/packages/preflight", reg_url))
+        .set("X-Loom-Checksum", &packed.checksum)
+        .set("X-Loom-Class", "knot")
+        .send_bytes(&packed.bytes)
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(pf_ok["ready"], true);
+    assert_eq!(pf_ok["class"], "knot");
+    assert_eq!(pf_ok["steps"].as_array().unwrap().len(), 6);
+
+    let pf_bad_cksum: serde_json::Value =
+        ureq::post(&format!("{}/api/v1/packages/preflight", reg_url))
+            .set("X-Loom-Checksum", &format!("blake3:{}", "0".repeat(64)))
+            .send_bytes(&packed.bytes)
+            .unwrap()
+            .into_json()
+            .unwrap();
+    assert_eq!(pf_bad_cksum["ready"], false);
+
+    // 3. `loom publish --skip-verify --strict-classes` succeeds and preflight rejects duplicate
+    assert!(run_loom(
+        &pkg_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify", "--strict-classes"]
+    )
+    .status
+    .success());
+
+    let pf_dup: serde_json::Value = ureq::post(&format!("{}/api/v1/packages/preflight", reg_url))
+        .send_bytes(&packed.bytes)
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(pf_dup["ready"], false);
+
+    // 4. Impure knot rejected under `--strict-classes`
+    let bad_knot = tmp.path().join("impure-knot");
+    assert!(run_loom(
+        &bad_knot,
+        &loom_home,
+        &reg_url,
+        &["init", "--name", "impure-knot", "--class", "knot", "--lib"]
+    )
+    .status
+    .success());
+    std::fs::write(
+        bad_knot.join("src/lib.vyl"),
+        "state X(t) : Int = 0\nX(t) ~> X(t) + 1\n",
+    )
+    .unwrap();
+    let impure_pub = run_loom(
+        &bad_knot,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify", "--strict-classes"],
+    );
+    assert!(!impure_pub.status.success());
+
+    server.shutdown();
+}

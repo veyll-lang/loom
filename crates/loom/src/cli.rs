@@ -327,6 +327,14 @@ pub struct PublishArgs {
     #[arg(long)]
     pub allow_unproven: bool,
     #[arg(long)]
+    pub strict_classes: bool,
+    /// Exchange a GitHub Actions OIDC JWT for a short-lived publish token
+    #[arg(long)]
+    pub oidc: bool,
+    /// Scaffold `.github/workflows/loom-publish.yml` for keyless GitHub Actions publishing
+    #[arg(long)]
+    pub init_workflow: bool,
+    #[arg(long)]
     pub workspace: bool,
     #[arg(short = 'p', long = "package")]
     pub package: Option<String>,

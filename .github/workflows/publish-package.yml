@@ -1,0 +1,108 @@
+name: Publish Veyll Package (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      registry-url:
+        description: "Target Loom registry URL"
+        required: false
+        type: string
+        default: "https://loom.veyll.org"
+      manifest-dir:
+        description: "Directory containing veyl.toml"
+        required: false
+        type: string
+        default: "."
+      strict-classes:
+        description: "Enforce strict knot/strand/weave layering and knot purity"
+        required: false
+        type: boolean
+        default: true
+      check-semver:
+        description: "Verify temporal contract compatibility against prior version"
+        required: false
+        type: boolean
+        default: true
+      with-proofs:
+        description: "Embed META/proofs.json verification receipts"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  # ── Stage 1: Verify Constraints, Proofs & Class Purity ───────────────────
+  verify:
+    name: Verify Contracts & Class Purity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Loom CLI
+        run: curl -fsSL https://raw.githubusercontent.com/veyll-lang/loom/main/scripts/loomup.sh | sh
+      - name: Run loom check
+        shell: bash
+        run: |
+          export PATH="$HOME/.loom/bin:$PATH"
+          args=(--manifest-dir "${{ inputs.manifest-dir }}" check)
+          if [ "${{ inputs.strict-classes }}" = "true" ]; then
+            args+=(--strict-classes)
+          fi
+          loom "${args[@]}"
+
+  # ── Stage 2: Canonical Pack & Auto-Classification ────────────────────────
+  pack:
+    name: Canonical Pack (.vylpkg)
+    needs: [verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Loom CLI
+        run: curl -fsSL https://raw.githubusercontent.com/veyll-lang/loom/main/scripts/loomup.sh | sh
+      - name: Pack canonical .vylpkg archive
+        shell: bash
+        run: |
+          export PATH="$HOME/.loom/bin:$PATH"
+          mkdir -p dist
+          args=(--manifest-dir "${{ inputs.manifest-dir }}" pack --out dist/package.vylpkg --json)
+          if [ "${{ inputs.with-proofs }}" = "true" ]; then
+            args=(--manifest-dir "${{ inputs.manifest-dir }}" pack --with-proofs --out dist/package.vylpkg --json)
+          fi
+          loom "${args[@]}" | tee dist/pack-report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packed-vylpkg
+          path: dist/
+
+  # ── Stage 3: Keyless OIDC Publish & Transparency Log Verification ────────
+  publish:
+    name: OIDC Publish & Tlog Verify
+    needs: [pack]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packed-vylpkg
+          path: dist
+      - name: Install Loom CLI
+        run: curl -fsSL https://raw.githubusercontent.com/veyll-lang/loom/main/scripts/loomup.sh | sh
+      - name: Publish via GitHub OIDC & verify loom-tlog inclusion
+        shell: bash
+        run: |
+          export PATH="$HOME/.loom/bin:$PATH"
+          args=(--manifest-dir "${{ inputs.manifest-dir }}" --registry "${{ inputs.registry-url }}" publish --oidc --json)
+          if [ "${{ inputs.strict-classes }}" = "true" ]; then
+            args+=(--strict-classes)
+          fi
+          if [ "${{ inputs.check-semver }}" = "true" ]; then
+            args+=(--check-semver)
+          fi
+          loom "${args[@]}" | tee dist/publish-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: publish-receipt
+          path: dist/publish-receipt.json
