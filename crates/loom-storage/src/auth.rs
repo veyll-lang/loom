@@ -4,6 +4,7 @@ use crate::error::StorageError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 /// Metadata about an API token (never includes the raw secret).
@@ -75,6 +76,17 @@ pub struct AuditLogEntry {
     pub target: String,
     pub outcome: String,
     pub detail: serde_json::Value,
+}
+
+/// Persistent developer account stored in SQLite/PostgreSQL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserAccount {
+    pub handle: String,
+    pub email: String,
+    pub name: String,
+    pub provider: String,
+    pub verified: bool,
+    pub created_at: String,
 }
 
 /// Check whether `granted_scopes` permits `required_action` on optional `target`.
@@ -254,4 +266,63 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+const PASSWORD_HASH_ROUNDS: u32 = 100_000;
+
+/// Hash a plaintext password using a random 16-byte salt and 100,000 iterated BLAKE3 rounds.
+pub fn hash_password(password: &str) -> String {
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let digest = derive_password_digest(password.as_bytes(), &salt, PASSWORD_HASH_ROUNDS);
+    format!(
+        "blake3-iter${}${}${}",
+        PASSWORD_HASH_ROUNDS,
+        hex::encode(salt),
+        hex::encode(digest)
+    )
+}
+
+/// Verify a plaintext password against a stored `blake3-iter$...` hash in constant time.
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    let mut parts = stored.split('$');
+    let Some(alg) = parts.next() else {
+        return false;
+    };
+    if alg != "blake3-iter" {
+        return false;
+    }
+    let Some(rounds_str) = parts.next() else {
+        return false;
+    };
+    let Ok(rounds) = rounds_str.parse::<u32>() else {
+        return false;
+    };
+    if rounds == 0 || rounds > 5_000_000 {
+        return false;
+    }
+    let (Some(salt_hex), Some(expected_hex), None) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(salt), Ok(expected)) = (hex::decode(salt_hex), hex::decode(expected_hex)) else {
+        return false;
+    };
+    let actual = derive_password_digest(password.as_bytes(), &salt, rounds);
+    constant_time_eq(&actual, &expected)
+}
+
+fn derive_password_digest(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"loom-pw-v1");
+    hasher.update(salt);
+    hasher.update(password);
+    let mut state = *hasher.finalize().as_bytes();
+    for _ in 1..rounds {
+        let mut step = blake3::Hasher::new();
+        step.update(&state);
+        step.update(salt);
+        state = *step.finalize().as_bytes();
+    }
+    state
 }

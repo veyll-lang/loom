@@ -20,25 +20,25 @@ fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
     let conn = open_sqlite_wal(&db_path).unwrap();
     let st0 = migration_status(&conn).unwrap();
     assert_eq!(st0.current_version, 0);
-    assert_eq!(st0.latest_version, 4);
+    assert_eq!(st0.latest_version, 5);
 
     let up1 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up1.current_version, 4);
-    assert_eq!(up1.applied_now, vec![1, 2, 3, 4]);
+    assert_eq!(up1.current_version, 5);
+    assert_eq!(up1.applied_now, vec![1, 2, 3, 4, 5]);
 
     // Idempotent second run
     let up2 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up2.current_version, 4);
+    assert_eq!(up2.current_version, 5);
     assert!(up2.applied_now.is_empty());
 
-    // Rollback 1 step (v4), then re-apply
+    // Rollback 1 step (v5), then re-apply
     let down1 = migrate_down(&conn, 1).unwrap();
-    assert_eq!(down1.current_version, 3);
-    assert_eq!(down1.rolled_back, vec![4]);
+    assert_eq!(down1.current_version, 4);
+    assert_eq!(down1.rolled_back, vec![5]);
 
     let up3 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up3.current_version, 4);
-    assert_eq!(up3.applied_now, vec![4]);
+    assert_eq!(up3.current_version, 5);
+    assert_eq!(up3.applied_now, vec![5]);
     drop(conn);
 
     // Backup & Restore roundtrip
@@ -58,6 +58,55 @@ fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
     assert!(pg.contains("CREATE TABLE IF NOT EXISTS tokens"));
     assert!(pg.contains("CREATE TABLE IF NOT EXISTS oidc_policies"));
     assert!(pg.contains("CREATE TABLE IF NOT EXISTS audit_logs"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS users"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS user_sessions"));
+}
+
+#[test]
+fn test_user_account_registration_login_and_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = ServerStorage::open(tmp.path()).unwrap();
+
+    let user = storage
+        .register_user("alice_dev", "alice@veyll.org", "Alice Dev", "supersecret99")
+        .unwrap();
+    assert_eq!(user.handle, "alice_dev");
+    assert_eq!(user.provider, "password");
+    assert!(!user.verified);
+
+    // Duplicate handle or email rejected
+    assert!(storage
+        .register_user("alice_dev", "other@veyll.org", "Other", "supersecret99")
+        .is_err());
+    assert!(storage
+        .register_user("other_dev", "alice@veyll.org", "Other", "supersecret99")
+        .is_err());
+
+    // Wrong password fails; email or handle login succeeds
+    assert!(storage
+        .authenticate_user_password("alice_dev", "wrongpass")
+        .is_err());
+    let logged_in = storage
+        .authenticate_user_password("alice@veyll.org", "supersecret99")
+        .unwrap();
+    assert_eq!(logged_in.handle, "alice_dev");
+
+    // Session lifecycle
+    let (sess_tok, _) = storage.create_user_session("alice_dev", 3600).unwrap();
+    assert!(sess_tok.starts_with("loom_sess_"));
+    assert_eq!(
+        storage.authenticate_user_session(&sess_tok).unwrap().handle,
+        "alice_dev"
+    );
+    storage.revoke_user_session(&sess_tok).unwrap();
+    assert!(storage.authenticate_user_session(&sess_tok).is_err());
+
+    // Google OAuth links existing email cleanly and marks verified
+    let g_user = storage
+        .upsert_google_user("alice@veyll.org", Some("Alice Verified"))
+        .unwrap();
+    assert_eq!(g_user.handle, "alice_dev");
+    assert!(g_user.verified);
 }
 
 #[test]

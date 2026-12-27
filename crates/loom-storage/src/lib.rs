@@ -16,8 +16,9 @@ pub mod server_store;
 pub mod vendor;
 
 pub use auth::{
-    constant_time_eq, glob_match, scope_allows, sign_eddsa_jwt, verify_eddsa_jwt, AuditLogEntry,
-    CreatedToken, OidcClaims, OidcExchangeResponse, OidcJwk, OidcTrustPolicy, TokenInfo,
+    constant_time_eq, glob_match, hash_password, scope_allows, sign_eddsa_jwt, verify_eddsa_jwt,
+    verify_password, AuditLogEntry, CreatedToken, OidcClaims, OidcExchangeResponse, OidcJwk,
+    OidcTrustPolicy, TokenInfo, UserAccount,
 };
 pub use blob_store::{BlobStore, BlobStoreConfig};
 pub use cache::{CacheStats, CacheVerifyReport, LocalCache};

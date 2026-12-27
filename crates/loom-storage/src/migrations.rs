@@ -283,6 +283,51 @@ CREATE TABLE IF NOT EXISTS multisig_policies (
 );
 "#,
     },
+    MigrationDef {
+        version: 5,
+        name: "user_accounts_and_sessions",
+        sqlite_up: r#"
+CREATE TABLE IF NOT EXISTS users (
+    handle TEXT PRIMARY KEY NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    password_hash TEXT,
+    provider TEXT NOT NULL DEFAULT 'password',
+    verified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    user_handle TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (user_handle) REFERENCES users(handle) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_handle ON user_sessions(user_handle);
+"#,
+        sqlite_down: r#"
+DROP TABLE IF EXISTS user_sessions;
+DROP TABLE IF EXISTS users;
+"#,
+        postgres_up: r#"
+CREATE TABLE IF NOT EXISTS users (
+    handle TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    password_hash TEXT,
+    provider TEXT NOT NULL DEFAULT 'password',
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_handle TEXT NOT NULL REFERENCES users(handle) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_handle ON user_sessions(user_handle);
+"#,
+    },
 ];
 
 pub fn latest_migration_version() -> i64 {

@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 use crate::auth::{
-    constant_time_eq, glob_match, scope_allows, verify_eddsa_jwt, AuditLogEntry, CreatedToken,
-    OidcExchangeResponse, OidcJwk, OidcTrustPolicy, TokenInfo,
+    constant_time_eq, glob_match, hash_password, scope_allows, verify_eddsa_jwt, verify_password,
+    AuditLogEntry, CreatedToken, OidcExchangeResponse, OidcJwk, OidcTrustPolicy, TokenInfo,
+    UserAccount,
 };
 use crate::blob_store::{BlobStore, BlobStoreConfig};
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
@@ -1817,6 +1818,368 @@ impl ServerStorage {
             constraint_defs: entry.constraint_defs.clone(),
             modules,
         })
+    }
+
+    pub fn register_user(
+        &self,
+        handle: &str,
+        email: &str,
+        name: &str,
+        password: &str,
+    ) -> Result<UserAccount, StorageError> {
+        let h = handle.trim().to_ascii_lowercase();
+        if h.len() < 3
+            || h.len() > 32
+            || !h
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+            || h.starts_with('-')
+            || h.ends_with('-')
+        {
+            return Err(StorageError::InvalidInput(
+                "handle must be 3-32 chars using a-z, 0-9, '-', or '_'".to_string(),
+            ));
+        }
+        let em = email.trim().to_ascii_lowercase();
+        if !em.contains('@') || !em.contains('.') || em.len() < 5 {
+            return Err(StorageError::InvalidInput(
+                "a valid email address is required".to_string(),
+            ));
+        }
+        if password.len() < 8 {
+            return Err(StorageError::InvalidInput(
+                "password must be at least 8 characters".to_string(),
+            ));
+        }
+        let display_name = if name.trim().is_empty() {
+            h.clone()
+        } else {
+            name.trim().to_string()
+        };
+        let pw_hash = hash_password(password);
+        let created_at = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let exists_handle: Option<String> = conn
+            .query_row(
+                "SELECT handle FROM users WHERE handle = ?1",
+                params![&h],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists_handle.is_some() {
+            return Err(StorageError::InvalidInput(format!(
+                "handle '{}' is already taken",
+                h
+            )));
+        }
+        let exists_email: Option<String> = conn
+            .query_row(
+                "SELECT handle FROM users WHERE email = ?1",
+                params![&em],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists_email.is_some() {
+            return Err(StorageError::InvalidInput(
+                "an account with this email already exists".to_string(),
+            ));
+        }
+        conn.execute(
+            "INSERT INTO users (handle, email, name, password_hash, provider, verified, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'password', 0, ?5)",
+            params![&h, &em, &display_name, &pw_hash, &created_at],
+        )?;
+        Ok(UserAccount {
+            handle: h,
+            email: em,
+            name: display_name,
+            provider: "password".to_string(),
+            verified: false,
+            created_at,
+        })
+    }
+
+    pub fn authenticate_user_password(
+        &self,
+        identifier: &str,
+        password: &str,
+    ) -> Result<UserAccount, StorageError> {
+        let id_clean = identifier.trim().to_ascii_lowercase();
+        if id_clean.is_empty() || password.is_empty() {
+            return Err(StorageError::Unauthorized(
+                "email/handle and password are required".to_string(),
+            ));
+        }
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(UserAccount, Option<String>)> = conn
+            .query_row(
+                "SELECT handle, email, name, password_hash, provider, verified, created_at
+                 FROM users WHERE email = ?1 OR handle = ?1",
+                params![&id_clean],
+                |r| {
+                    Ok((
+                        UserAccount {
+                            handle: r.get(0)?,
+                            email: r.get(1)?,
+                            name: r.get(2)?,
+                            provider: r.get(4)?,
+                            verified: r.get::<_, i64>(5)? != 0,
+                            created_at: r.get(6)?,
+                        },
+                        r.get(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account, pw_hash)) = row else {
+            return Err(StorageError::Unauthorized(
+                "invalid handle/email or password".to_string(),
+            ));
+        };
+        let Some(stored) = pw_hash else {
+            return Err(StorageError::Unauthorized(
+                "this account uses Google Sign-In; continue with Google".to_string(),
+            ));
+        };
+        if !verify_password(password, &stored) {
+            return Err(StorageError::Unauthorized(
+                "invalid handle/email or password".to_string(),
+            ));
+        }
+        Ok(account)
+    }
+
+    pub fn upsert_google_user(
+        &self,
+        email: &str,
+        name: Option<&str>,
+    ) -> Result<UserAccount, StorageError> {
+        let em = email.trim().to_ascii_lowercase();
+        let conn = self.conn.lock().unwrap();
+        let existing: Option<(String, String, String, String, i64, String)> = conn
+            .query_row(
+                "SELECT handle, email, name, provider, verified, created_at FROM users WHERE email = ?1",
+                params![&em],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        if let Some((handle, email, cur_name, _provider, _ver, created_at)) = existing {
+            let new_name = name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cur_name)
+                .to_string();
+            conn.execute(
+                "UPDATE users SET name = ?1, verified = 1 WHERE handle = ?2",
+                params![&new_name, &handle],
+            )?;
+            return Ok(UserAccount {
+                handle,
+                email,
+                name: new_name,
+                provider: "google".to_string(),
+                verified: true,
+                created_at,
+            });
+        }
+
+        let base_handle: String = em
+            .split('@')
+            .next()
+            .unwrap_or("user")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base_handle = base_handle.trim_matches('-');
+        let base_handle = if base_handle.len() < 3 {
+            format!("user-{}", base_handle)
+        } else {
+            base_handle.chars().take(28).collect()
+        };
+        let mut handle = base_handle.clone();
+        let mut suffix = 1u32;
+        while conn
+            .query_row(
+                "SELECT 1 FROM users WHERE handle = ?1",
+                params![&handle],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some()
+        {
+            suffix += 1;
+            handle = format!("{}-{}", base_handle, suffix);
+        }
+        let display_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&handle)
+            .to_string();
+        let created_at = utc_now_rfc3339();
+        conn.execute(
+            "INSERT INTO users (handle, email, name, password_hash, provider, verified, created_at)
+             VALUES (?1, ?2, ?3, NULL, 'google', 1, ?4)",
+            params![&handle, &em, &display_name, &created_at],
+        )?;
+        Ok(UserAccount {
+            handle,
+            email: em,
+            name: display_name,
+            provider: "google".to_string(),
+            verified: true,
+            created_at,
+        })
+    }
+
+    pub fn create_user_session(
+        &self,
+        handle: &str,
+        ttl_secs: u64,
+    ) -> Result<(String, UserAccount), StorageError> {
+        let mut rand_bytes = [0u8; 24];
+        OsRng.fill_bytes(&mut rand_bytes);
+        let raw_token = format!("loom_sess_{}", hex::encode(rand_bytes));
+        let token_hash = blake3::hash(raw_token.as_bytes()).to_hex().to_string();
+        let created_at = utc_now_rfc3339();
+        let expires_at = utc_now_plus_secs_rfc3339(ttl_secs);
+        let conn = self.conn.lock().unwrap();
+        let user: Option<UserAccount> = conn
+            .query_row(
+                "SELECT handle, email, name, provider, verified, created_at FROM users WHERE handle = ?1",
+                params![handle],
+                |r| {
+                    Ok(UserAccount {
+                        handle: r.get(0)?,
+                        email: r.get(1)?,
+                        name: r.get(2)?,
+                        provider: r.get(3)?,
+                        verified: r.get::<_, i64>(4)? != 0,
+                        created_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(account) = user else {
+            return Err(StorageError::NotFound(format!(
+                "user '{}' not found",
+                handle
+            )));
+        };
+        conn.execute(
+            "INSERT INTO user_sessions (token_hash, user_handle, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, &account.handle, created_at, expires_at],
+        )?;
+        Ok((raw_token, account))
+    }
+
+    pub fn authenticate_user_session(&self, raw_token: &str) -> Result<UserAccount, StorageError> {
+        let tok = raw_token.trim();
+        if tok.is_empty() {
+            return Err(StorageError::Unauthorized(
+                "missing session token".to_string(),
+            ));
+        }
+        let token_hash = blake3::hash(tok.as_bytes()).to_hex().to_string();
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(UserAccount, String)> = conn
+            .query_row(
+                "SELECT u.handle, u.email, u.name, u.provider, u.verified, u.created_at, s.expires_at
+                 FROM user_sessions s
+                 JOIN users u ON u.handle = s.user_handle
+                 WHERE s.token_hash = ?1",
+                params![token_hash],
+                |r| {
+                    Ok((
+                        UserAccount {
+                            handle: r.get(0)?,
+                            email: r.get(1)?,
+                            name: r.get(2)?,
+                            provider: r.get(3)?,
+                            verified: r.get::<_, i64>(4)? != 0,
+                            created_at: r.get(5)?,
+                        },
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account, expires_at)) = row else {
+            return Err(StorageError::Unauthorized(
+                "invalid or expired session".to_string(),
+            ));
+        };
+        if expires_at <= now {
+            let _ = conn.execute(
+                "DELETE FROM user_sessions WHERE token_hash = ?1",
+                params![blake3::hash(tok.as_bytes()).to_hex().to_string()],
+            );
+            return Err(StorageError::Unauthorized("session expired".to_string()));
+        }
+        Ok(account)
+    }
+
+    pub fn revoke_user_session(&self, raw_token: &str) -> Result<(), StorageError> {
+        let token_hash = blake3::hash(raw_token.trim().as_bytes())
+            .to_hex()
+            .to_string();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM user_sessions WHERE token_hash = ?1",
+            params![token_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_user_by_handle(&self, handle: &str) -> Result<Option<UserAccount>, StorageError> {
+        let h = handle.trim().to_ascii_lowercase();
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT handle, email, name, provider, verified, created_at FROM users WHERE handle = ?1",
+                params![h],
+                |r| {
+                    Ok(UserAccount {
+                        handle: r.get(0)?,
+                        email: r.get(1)?,
+                        name: r.get(2)?,
+                        provider: r.get(3)?,
+                        verified: r.get::<_, i64>(4)? != 0,
+                        created_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn packages_owned_by(&self, handle: &str) -> Result<Vec<PackageSummary>, StorageError> {
+        let owned_targets: BTreeSet<String> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT target FROM owners WHERE owner = ?1")?;
+            let rows = stmt.query_map(params![handle], |r| r.get::<_, String>(0))?;
+            let mut set = BTreeSet::new();
+            for r in rows {
+                set.insert(r?);
+            }
+            set
+        };
+        if owned_targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let all = self.search("", None, None, 500)?;
+        Ok(all
+            .packages
+            .into_iter()
+            .filter(|p| owned_targets.contains(&p.name))
+            .collect())
     }
 }
 
