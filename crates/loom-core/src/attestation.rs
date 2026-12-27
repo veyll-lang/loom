@@ -3,7 +3,7 @@
 use crate::error::LoomError;
 use crate::index::utc_now_rfc3339;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 /// Ed25519 keypair for signing `.vylpkg` provenance attestations.
@@ -14,9 +14,11 @@ pub struct SigningKeyPair {
 
 impl SigningKeyPair {
     pub fn generate() -> Self {
-        let mut csprng = OsRng;
-        let signing_key = SigningKey::generate(&mut csprng);
-        Self { signing_key }
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        Self {
+            signing_key: SigningKey::from_bytes(&seed),
+        }
     }
 
     pub fn from_hex(secret_hex: &str) -> Result<Self, LoomError> {

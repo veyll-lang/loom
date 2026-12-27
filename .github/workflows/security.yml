@@ -8,6 +8,10 @@ on:
   schedule:
     - cron: "0 4 * * 1"
 
+permissions:
+  contents: read
+  checks: write
+
 jobs:
   audit:
     name: RustSec Audit
@@ -36,7 +40,7 @@ jobs:
           fi
       - name: Enforce zero external CDN links in loom-web
         run: |
-          if grep -rnE 'https?://' crates/loom-web/src/assets; then
+          if grep -rnE 'https?://' crates/loom-web/src/assets | grep -Fv 'http://www.w3.org/2000/svg'; then
             echo "External URL detected in offline loom-web!"
             exit 1
           fi
