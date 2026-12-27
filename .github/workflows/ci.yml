@@ -146,6 +146,7 @@ jobs:
       - name: Pack fixture twice and verify intra-OS bit-identity
         shell: bash
         run: |
+          mkdir -p target
           cargo run --locked --bin loom -- --manifest-dir fixtures/ledger-core pack --out target/det1.vylpkg --json > target/pack-${{ matrix.os }}.json
           cargo run --locked --bin loom -- --manifest-dir fixtures/ledger-core pack --out target/det2.vylpkg --json > target/pack-${{ matrix.os }}-2.json
           sum1=$(jq -r '.checksum' target/pack-${{ matrix.os }}.json)

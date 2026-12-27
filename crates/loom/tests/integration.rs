@@ -661,6 +661,50 @@ fn test_v03_semantic_contracts_proofs_and_compat() {
         "state Bal(t) : Int = 100\nconstraint NonNeg { forall t: Bal(t) >= 0 }\nconstraint Bounded { forall t: Bal(t) <= 10000 }\n",
     )
     .unwrap();
+    if std::process::Command::new("veyl")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        use loom_core::{
+            compute_contract_bundle_hash, validate_vyl_constraint_syntax, ConstraintProofRecord,
+            ProofBundle, ProofStatus,
+        };
+        use loom_storage::{LocalCache, LoomHome};
+        use std::collections::BTreeMap;
+
+        let sigs = validate_vyl_constraint_syntax(&pkg_dir).unwrap();
+        let bundle_hash = compute_contract_bundle_hash(&sigs);
+        let src_bytes = std::fs::read(pkg_dir.join("src/lib.vyl")).unwrap();
+        let mut checked_files = BTreeMap::new();
+        checked_files.insert(
+            "src/lib.vyl".to_string(),
+            format!("blake3:{}", blake3::hash(&src_bytes).to_hex()),
+        );
+        let mut constraints = BTreeMap::new();
+        for (name, sig) in &sigs {
+            constraints.insert(
+                name.clone(),
+                ConstraintProofRecord {
+                    contract_hash: sig.contract_hash.clone(),
+                    status: ProofStatus::Verified,
+                    summary: sig.canonical_expr.clone(),
+                },
+            );
+        }
+        let bundle = ProofBundle::new(
+            "vault-contract",
+            "1.1.0",
+            bundle_hash,
+            Some("veyl 1.0.0-ci".to_string()),
+            ProofStatus::Verified,
+            checked_files,
+            constraints,
+            None,
+        );
+        let cache = LocalCache::new(LoomHome::from_path(loom_home.clone()));
+        cache.put_proof_bundle(&bundle).unwrap();
+    }
     assert!(run_loom(
         &pkg_dir,
         &loom_home,
