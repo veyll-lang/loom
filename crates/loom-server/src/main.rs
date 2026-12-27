@@ -12,11 +12,14 @@ use std::path::PathBuf;
     about = "Self-hostable sparse index, SQLite/Postgres registry server & migration CLI for Veyll Loom"
 )]
 struct Cli {
-    #[arg(long, default_value = "127.0.0.1:7420")]
+    #[arg(long, env = "LOOM_BIND", default_value = "127.0.0.1:7420")]
     bind: String,
 
-    #[arg(long, default_value = "./loom-data")]
+    #[arg(long, env = "LOOM_DATA_DIR", default_value = "./loom-data")]
     data_dir: PathBuf,
+
+    #[arg(long, env = "LOOM_CORS_ORIGIN")]
+    cors_origin: Option<String>,
 
     #[arg(long)]
     require_auth: bool,
@@ -136,8 +139,19 @@ fn main() -> anyhow::Result<()> {
         _ => None,
     };
 
+    let defaults = ServerConfig::default();
+    let bind = if cli.bind == "127.0.0.1:7420" {
+        std::env::var("PORT")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| format!("0.0.0.0:{}", p.trim()))
+            .unwrap_or(cli.bind)
+    } else {
+        cli.bind
+    };
+
     let handle = start_server(ServerConfig {
-        bind: cli.bind,
+        bind,
         data_dir: cli.data_dir,
         require_auth: cli.require_auth,
         bootstrap_token: cli.bootstrap_token,
@@ -148,7 +162,8 @@ fn main() -> anyhow::Result<()> {
         max_unpacked_bytes: cli.max_unpacked_bytes,
         audit_log_path: cli.audit_log,
         blob_store,
-        ..Default::default()
+        cors_origin: cli.cors_origin.or(defaults.cors_origin),
+        ..defaults
     })?;
     println!(
         "● Loom registry server listening on {} (Ctrl+C to stop)",

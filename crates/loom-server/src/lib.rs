@@ -1,6 +1,9 @@
 //! Self-hostable sparse index, HTTP registry server, RBAC/OIDC auth, metrics, and web portal (`loom-server`).
 
-use loom_core::{inspect_archive_with_limit, Advisory, PackageAttestation, PackageClass};
+use loom_core::{
+    check_knot_purity, extract_archive_text_files, inspect_archive_with_limit, Advisory,
+    PackageAttestation, PackageClass,
+};
 use loom_storage::{BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -30,10 +33,26 @@ pub struct ServerConfig {
     pub drain_timeout_ms: u64,
     pub strict_knot_purity: bool,
     pub strict_class_immutability: bool,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+    pub public_url: Option<String>,
+    pub cors_origin: Option<String>,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
+        let dotenv = read_dotenv_map();
+        let env_or_dotenv = |key: &str| -> Option<String> {
+            std::env::var(key)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| dotenv.get(key).cloned().filter(|s| !s.trim().is_empty()))
+        };
+        let creds_file = env_or_dotenv("LOOM_GOOGLE_CREDENTIALS_FILE");
+        let (file_cid, file_csec) = load_google_oauth_from_file(creds_file.as_deref());
+        let public_url = env_or_dotenv("LOOM_PUBLIC_URL");
+        let cors_origin = env_or_dotenv("LOOM_CORS_ORIGIN")
+            .or_else(|| public_url.as_deref().and_then(extract_origin));
         Self {
             bind: "127.0.0.1:7420".to_string(),
             data_dir: PathBuf::from("./loom-data"),
@@ -49,8 +68,65 @@ impl Default for ServerConfig {
             drain_timeout_ms: 5_000,
             strict_knot_purity: false,
             strict_class_immutability: false,
+            google_client_id: env_or_dotenv("LOOM_GOOGLE_CLIENT_ID").or(file_cid),
+            google_client_secret: env_or_dotenv("LOOM_GOOGLE_CLIENT_SECRET").or(file_csec),
+            public_url,
+            cors_origin,
         }
     }
+}
+
+fn read_dotenv_map() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(raw) = std::fs::read_to_string(".env") else {
+        return map;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let val = v.trim();
+            let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+                || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+            {
+                &val[1..val.len() - 1]
+            } else {
+                val
+            };
+            map.insert(key.to_string(), unquoted.to_string());
+        }
+    }
+    map
+}
+
+fn load_google_oauth_from_file(path_override: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(path) = path_override.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, None);
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, None);
+    };
+    let container = json.get("web").or_else(|| json.get("installed"));
+    let client_id = container
+        .and_then(|c| c.get("client_id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let client_secret = container
+        .and_then(|c| c.get("client_secret"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (client_id, client_secret)
 }
 
 /// Handle to a running `loom-server` instance.
@@ -228,6 +304,115 @@ struct RequestContext<'a> {
     inflight: &'a AtomicUsize,
     sessions: &'a Mutex<BTreeMap<String, UserProfile>>,
     user_settings: &'a Mutex<BTreeMap<String, UserSettings>>,
+    google_client_id: Option<&'a str>,
+    google_client_secret: Option<&'a str>,
+    public_url: Option<&'a str>,
+    cors_origin: Option<&'a str>,
+}
+
+fn verify_google_id_token(
+    id_token: &str,
+    expected_client_id: &str,
+) -> Result<(String, Option<String>), String> {
+    let url = format!(
+        "https://oauth2.googleapis.com/tokeninfo?id_token={}",
+        id_token.trim()
+    );
+    let resp = ureq::get(&url)
+        .call()
+        .map_err(|e| format!("Google token verification failed: {}", e))?;
+    let info: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| format!("invalid Google tokeninfo payload: {}", e))?;
+    let aud = info["aud"].as_str().unwrap_or("");
+    if aud != expected_client_id {
+        return Err("Google ID token audience mismatch".to_string());
+    }
+    let email_verified = info["email_verified"].as_str().unwrap_or("") == "true"
+        || info["email_verified"].as_bool() == Some(true);
+    if !email_verified {
+        return Err("Google account email is not verified".to_string());
+    }
+    let email = info["email"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.contains('@'))
+        .ok_or_else(|| "Google tokeninfo missing verified email".to_string())?;
+    let name = info["name"].as_str().map(str::to_string);
+    Ok((email, name))
+}
+
+fn issue_google_session(
+    ctx: &RequestContext<'_>,
+    email: String,
+    name: Option<String>,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let handle = email
+        .split('@')
+        .next()
+        .unwrap_or("user")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    let display_name = name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| handle.clone());
+    let initials: String = display_name
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let profile = UserProfile {
+        handle: handle.clone(),
+        name: display_name,
+        email: email.clone(),
+        provider: "google".to_string(),
+        verified: true,
+        avatar_initials: if initials.is_empty() {
+            "VL".to_string()
+        } else {
+            initials
+        },
+    };
+    let scopes = vec![
+        "read".to_string(),
+        "publish".to_string(),
+        "yank".to_string(),
+        "admin".to_string(),
+    ];
+    match ctx.storage.create_token(
+        &format!("google-{}", handle),
+        scopes,
+        Some(&email),
+        Some(86_400),
+    ) {
+        Ok(created) => {
+            ctx.sessions
+                .lock()
+                .unwrap()
+                .insert(created.token.clone(), profile.clone());
+            let _ = ctx.storage.append_audit_log(
+                &handle,
+                "auth.google",
+                &email,
+                "ok",
+                serde_json::json!({ "provider": "google" }),
+            );
+            json_ok(&serde_json::json!({
+                "user": profile,
+                "token": created.token,
+                "provider": "google",
+            }))
+        }
+        Err(e) => storage_err_response(e),
+    }
 }
 
 fn classify_tier(method: &Method, path: &str) -> RateTier {
@@ -277,6 +462,10 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     let max_archive_bytes = config.max_archive_bytes;
     let max_unpacked_bytes = config.max_unpacked_bytes;
     let drain_timeout_ms = config.drain_timeout_ms;
+    let google_client_id = config.google_client_id.clone();
+    let google_client_secret = config.google_client_secret.clone();
+    let public_url = config.public_url.clone();
+    let cors_origin = config.cors_origin.clone();
 
     let thread = std::thread::spawn(move || {
         while !shutdown_clone.load(Ordering::SeqCst) {
@@ -319,6 +508,10 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
                         inflight: &inflight,
                         sessions: &sessions,
                         user_settings: &user_settings,
+                        google_client_id: google_client_id.as_deref(),
+                        google_client_secret: google_client_secret.as_deref(),
+                        public_url: public_url.as_deref(),
+                        cors_origin: cors_origin.as_deref(),
                     };
                     handle_request(req, &ctx, limit, remaining);
                     inflight.fetch_sub(1, Ordering::SeqCst);
@@ -402,9 +595,14 @@ impl Default for UserSettings {
 
 #[derive(Deserialize)]
 struct GoogleAuthBody {
-    email: String,
-    #[serde(default)]
-    name: Option<String>,
+    id_token: String,
+}
+
+#[derive(Deserialize)]
+struct GoogleCallbackBody {
+    code: String,
+    code_verifier: String,
+    redirect_uri: String,
 }
 
 #[derive(Deserialize)]
@@ -465,8 +663,19 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     let storage = ctx.storage;
 
     let respond = |req: Request, resp: Response<std::io::Cursor<Vec<u8>>>| {
-        let _ = req.respond(with_rate_headers(resp, limit, remaining));
+        let _ = req.respond(with_cors_headers(
+            with_rate_headers(resp, limit, remaining),
+            ctx.cors_origin,
+        ));
     };
+
+    if method == Method::Options {
+        respond(
+            req,
+            Response::from_string("").with_status_code(StatusCode(204)),
+        );
+        return;
+    }
 
     // Web UI & static assets
     if method == Method::Get && path == "/" {
@@ -487,10 +696,37 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         );
         return;
     }
+    if method == Method::Get && path == "/assets/config.js" {
+        respond(
+            req,
+            asset_response(
+                "window.LOOM_API_BASE = \"\";\n",
+                "application/javascript; charset=utf-8",
+            ),
+        );
+        return;
+    }
     if method == Method::Get && path == "/assets/loom-icon.svg" {
         respond(
             req,
             asset_response(loom_web::LOOM_ICON_SVG, "image/svg+xml; charset=utf-8"),
+        );
+        return;
+    }
+    if method == Method::Get && path == "/assets/loom-icon-dark.svg" {
+        respond(
+            req,
+            asset_response(loom_web::LOOM_ICON_DARK_SVG, "image/svg+xml; charset=utf-8"),
+        );
+        return;
+    }
+    if method == Method::Get && path == "/assets/loom-icon-light.svg" {
+        respond(
+            req,
+            asset_response(
+                loom_web::LOOM_ICON_LIGHT_SVG,
+                "image/svg+xml; charset=utf-8",
+            ),
         );
         return;
     }
@@ -1062,7 +1298,36 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     }
 
     // Auth & User Profile / Settings routes
+    if method == Method::Get && path == "/api/v1/auth/config" {
+        let google_enabled = ctx.google_client_id.is_some() && ctx.google_client_secret.is_some();
+        let redirect_uri = ctx
+            .public_url
+            .map(|u| format!("{}/", u.trim_end_matches('/')))
+            .unwrap_or_default();
+        respond(
+            req,
+            json_ok(&serde_json::json!({
+                "google_enabled": google_enabled,
+                "google_client_id": ctx.google_client_id,
+                "google_auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
+                "redirect_uri": redirect_uri,
+                "github_oidc_enabled": true,
+            })),
+        );
+        return;
+    }
+
     if method == Method::Post && path == "/api/v1/auth/google" {
+        let Some(client_id) = ctx.google_client_id else {
+            respond(
+                req,
+                json_error(
+                    503,
+                    "Google OAuth is not configured (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET)",
+                ),
+            );
+            return;
+        };
         let mut body = String::new();
         if let Err(e) = req.as_reader().read_to_string(&mut body) {
             respond(req, json_error(400, &e.to_string()));
@@ -1075,80 +1340,72 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 return;
             }
         };
-        let email = parsed.email.trim().to_ascii_lowercase();
-        if !email.contains('@') {
-            respond(req, json_error(400, "valid Google email address required"));
+        match verify_google_id_token(&parsed.id_token, client_id) {
+            Ok((email, name)) => respond(req, issue_google_session(ctx, email, name)),
+            Err(msg) => respond(req, json_error(401, &msg)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/google/callback" {
+        let (Some(client_id), Some(client_secret)) =
+            (ctx.google_client_id, ctx.google_client_secret)
+        else {
+            respond(
+                req,
+                json_error(
+                    503,
+                    "Google OAuth is not configured (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET)",
+                ),
+            );
+            return;
+        };
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
             return;
         }
-        let handle = email
-            .split('@')
-            .next()
-            .unwrap_or("user")
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect::<String>();
-        let display_name = parsed
-            .name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| handle.clone());
-        let initials: String = display_name
-            .split_whitespace()
-            .filter_map(|w| w.chars().next())
-            .take(2)
-            .collect::<String>()
-            .to_ascii_uppercase();
-        let profile = UserProfile {
-            handle: handle.clone(),
-            name: display_name,
-            email: email.clone(),
-            provider: "google".to_string(),
-            verified: true,
-            avatar_initials: if initials.is_empty() {
-                "VL".to_string()
-            } else {
-                initials
-            },
+        let parsed: GoogleCallbackBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
         };
-        let scopes = vec![
-            "read".to_string(),
-            "publish".to_string(),
-            "yank".to_string(),
-            "admin".to_string(),
-        ];
-        match storage.create_token(
-            &format!("google-{}", handle),
-            scopes,
-            Some(&email),
-            Some(86_400),
-        ) {
-            Ok(created) => {
-                ctx.sessions
-                    .lock()
-                    .unwrap()
-                    .insert(created.token.clone(), profile.clone());
-                let _ = storage.append_audit_log(
-                    &handle,
-                    "auth.google",
-                    &email,
-                    "ok",
-                    serde_json::json!({ "provider": "google" }),
-                );
+        let token_resp = ureq::post("https://oauth2.googleapis.com/token").send_form(&[
+            ("code", parsed.code.trim()),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("redirect_uri", parsed.redirect_uri.trim()),
+            ("grant_type", "authorization_code"),
+            ("code_verifier", parsed.code_verifier.trim()),
+        ]);
+        let token_json: serde_json::Value = match token_resp {
+            Ok(r) => match r.into_json() {
+                Ok(v) => v,
+                Err(e) => {
+                    respond(req, json_error(502, &e.to_string()));
+                    return;
+                }
+            },
+            Err(e) => {
                 respond(
                     req,
-                    json_ok(&serde_json::json!({
-                        "user": profile,
-                        "token": created.token,
-                        "provider": "google",
-                    })),
+                    json_error(401, &format!("Google OAuth exchange failed: {}", e)),
                 );
+                return;
             }
-            Err(e) => respond(req, storage_err_response(e)),
+        };
+        let Some(id_token) = token_json["id_token"].as_str() else {
+            respond(
+                req,
+                json_error(401, "Google token response missing id_token"),
+            );
+            return;
+        };
+        match verify_google_id_token(id_token, client_id) {
+            Ok((email, name)) => respond(req, issue_google_session(ctx, email, name)),
+            Err(msg) => respond(req, json_error(401, &msg)),
         }
         return;
     }
@@ -1370,6 +1627,220 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             Ok(res) => respond(req, json_ok(&res)),
             Err(e) => respond(req, json_error(500, &e.to_string())),
         }
+        return;
+    }
+
+    // Publish Preflight Gatekeeper: POST /api/v1/packages/preflight
+    if method == Method::Post && path == "/api/v1/packages/preflight" {
+        let bytes = match read_bounded_bytes(req.as_reader(), ctx.max_archive_bytes) {
+            Ok(b) => b,
+            Err((code, msg)) => {
+                respond(req, json_error(code, &msg));
+                return;
+            }
+        };
+
+        let inspected = match inspect_archive_with_limit(&bytes, ctx.max_unpacked_bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                respond(
+                    req,
+                    json_ok(&serde_json::json!({
+                        "ready": false,
+                        "steps": [{
+                            "id": "archive",
+                            "status": "fail",
+                            "detail": e.to_string(),
+                        }]
+                    })),
+                );
+                return;
+            }
+        };
+
+        let pkg_name = inspected.manifest.package.name.clone();
+        let pkg_vers = inspected.manifest.package.version.clone();
+        let effective_class = if inspected.manifest.package.class == PackageClass::Weave {
+            inspected.inferred_class
+        } else {
+            inspected.manifest.package.class
+        };
+
+        let mut ready = true;
+        let mut steps = Vec::new();
+
+        // 1. Archive & Checksum
+        let hdr_cksum = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("X-Loom-Checksum"))
+            .map(|h| h.value.as_str().trim().to_string());
+        if let Some(ref c) = hdr_cksum {
+            if !c.is_empty() && c != &inspected.checksum {
+                ready = false;
+                steps.push(serde_json::json!({
+                    "id": "archive",
+                    "status": "fail",
+                    "detail": format!("X-Loom-Checksum '{}' != '{}'", c, inspected.checksum),
+                }));
+            } else {
+                steps.push(serde_json::json!({
+                    "id": "archive",
+                    "status": "ok",
+                    "detail": format!("Canonical tar.zst ({})", inspected.checksum),
+                }));
+            }
+        } else {
+            steps.push(serde_json::json!({
+                "id": "archive",
+                "status": "ok",
+                "detail": format!("Canonical tar.zst ({})", inspected.checksum),
+            }));
+        }
+
+        // 2. Classification
+        let hdr_class = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("X-Loom-Class"))
+            .map(|h| h.value.as_str().trim().to_string());
+        if let Some(ref raw_c) = hdr_class {
+            match raw_c.parse::<PackageClass>() {
+                Ok(pc)
+                    if pc == inspected.manifest.package.class || pc == inspected.inferred_class =>
+                {
+                    steps.push(serde_json::json!({
+                        "id": "classification",
+                        "status": "ok",
+                        "detail": format!("{} ({})", effective_class, inspected.classification_reason),
+                    }));
+                }
+                Ok(pc) => {
+                    ready = false;
+                    steps.push(serde_json::json!({
+                        "id": "classification",
+                        "status": "fail",
+                        "detail": format!("X-Loom-Class '{}' mismatches '{}'", pc, effective_class),
+                    }));
+                }
+                Err(e) => {
+                    ready = false;
+                    steps.push(serde_json::json!({
+                        "id": "classification",
+                        "status": "fail",
+                        "detail": e.to_string(),
+                    }));
+                }
+            }
+        } else {
+            steps.push(serde_json::json!({
+                "id": "classification",
+                "status": "ok",
+                "detail": format!("{} ({})", effective_class, inspected.classification_reason),
+            }));
+        }
+
+        // 3. Knot Purity
+        if effective_class == PackageClass::Knot {
+            let text_files = extract_archive_text_files(&bytes).unwrap_or_default();
+            let src_vec: Vec<(String, String)> = text_files.into_iter().collect();
+            let purity = check_knot_purity(&src_vec);
+            if purity.is_empty() {
+                steps.push(serde_json::json!({
+                    "id": "purity",
+                    "status": "ok",
+                    "detail": "Pure knot invariants verified (zero state/side effects)",
+                }));
+            } else {
+                ready = false;
+                steps.push(serde_json::json!({
+                    "id": "purity",
+                    "status": "fail",
+                    "detail": purity.join("; "),
+                }));
+            }
+        } else {
+            steps.push(serde_json::json!({
+                "id": "purity",
+                "status": "ok",
+                "detail": format!("Class '{}' permits temporal state/functions", effective_class),
+            }));
+        }
+
+        // 4. Immutability & Class Guard
+        match storage.get_package_detail(&pkg_name) {
+            Ok(detail) => {
+                if detail.versions.iter().any(|v| v.vers == pkg_vers) {
+                    ready = false;
+                    steps.push(serde_json::json!({
+                        "id": "immutability",
+                        "status": "fail",
+                        "detail": format!("{}@{} is already published (immutable)", pkg_name, pkg_vers),
+                    }));
+                } else {
+                    steps.push(serde_json::json!({
+                        "id": "immutability",
+                        "status": "ok",
+                        "detail": format!("Version {} is available for {}", pkg_vers, pkg_name),
+                    }));
+                }
+            }
+            Err(_) => {
+                steps.push(serde_json::json!({
+                    "id": "immutability",
+                    "status": "ok",
+                    "detail": format!("New package {}@{}", pkg_name, pkg_vers),
+                }));
+            }
+        }
+
+        // 5. Proof Bundle
+        if let Some(ref b) = inspected.proof_bundle {
+            steps.push(serde_json::json!({
+                "id": "proofs",
+                "status": "ok",
+                "detail": format!("META/proofs.json verified ({})", b.receipt_hash),
+            }));
+        } else {
+            steps.push(serde_json::json!({
+                "id": "proofs",
+                "status": "warn",
+                "detail": "No META/proofs.json attached (run `loom pack --with-proofs`)",
+            }));
+        }
+
+        // 6. ACL
+        match authorize(&req, ctx, "publish", Some(&pkg_name)) {
+            Ok(actor) => {
+                steps.push(serde_json::json!({
+                    "id": "acl",
+                    "status": "ok",
+                    "detail": format!("Publish authorized for '{}'", actor),
+                }));
+            }
+            Err(_) => {
+                ready = false;
+                steps.push(serde_json::json!({
+                    "id": "acl",
+                    "status": "fail",
+                    "detail": format!("Publish token or ownership required for '{}'", pkg_name),
+                }));
+            }
+        }
+
+        respond(
+            req,
+            json_ok(&serde_json::json!({
+                "ready": ready,
+                "name": pkg_name,
+                "version": pkg_vers,
+                "checksum": inspected.checksum,
+                "class": effective_class,
+                "inferred_class": inspected.inferred_class,
+                "classification_reason": inspected.classification_reason,
+                "steps": steps,
+            })),
+        );
         return;
     }
 
@@ -1927,6 +2398,42 @@ fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {
     )
     .unwrap();
     Response::from_string(body).with_header(hdr)
+}
+
+fn extract_origin(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let host_port = rest.split('/').next()?.trim();
+    if host_port.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host_port}"))
+}
+
+fn with_cors_headers(
+    mut resp: Response<std::io::Cursor<Vec<u8>>>,
+    cors_origin: Option<&str>,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    if let Some(origin) = cors_origin.map(str::trim).filter(|s| !s.is_empty()) {
+        for (name, val) in [
+            ("Access-Control-Allow-Origin", origin),
+            (
+                "Access-Control-Allow-Methods",
+                "GET, POST, PUT, DELETE, OPTIONS",
+            ),
+            (
+                "Access-Control-Allow-Headers",
+                "Authorization, Content-Type, X-Loom-Class",
+            ),
+            ("Access-Control-Max-Age", "86400"),
+            ("Vary", "Origin"),
+        ] {
+            if let Ok(hdr) = Header::from_bytes(name.as_bytes(), val.as_bytes()) {
+                resp = resp.with_header(hdr);
+            }
+        }
+    }
+    resp
 }
 
 fn json_error(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {
