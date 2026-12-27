@@ -277,7 +277,8 @@
   }
 
   try {
-    applyTheme(localStorage.getItem("loom_theme") || "dark");
+    const qpTheme = new URLSearchParams(window.location.search).get("theme");
+    applyTheme(qpTheme === "light" || qpTheme === "dark" ? qpTheme : (localStorage.getItem("loom_theme") || "dark"));
   } catch (_) {
     applyTheme("dark");
   }

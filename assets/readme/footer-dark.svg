@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 120" width="1280" height="120" fill="none" role="img" aria-label="Veyll Loom — Weave verified modules. Lock every constraint.">
+  <style>
+    @keyframes loomWeaveA {
+      0% { stroke-dashoffset: 640; }
+      100% { stroke-dashoffset: 0; }
+    }
+    @keyframes loomWeaveB {
+      0% { stroke-dashoffset: 0; }
+      100% { stroke-dashoffset: 640; }
+    }
+    @keyframes seamPulse {
+      0%, 100% { opacity: 0.35; }
+      50% { opacity: 1; }
+    }
+    @keyframes lockBeat {
+      0%, 100% { transform: scale(1); opacity: 0.85; }
+      50% { transform: scale(1.22); opacity: 1; }
+    }
+    .weave-a {
+      stroke-dasharray: 96 544;
+      animation: loomWeaveA 4.4s linear infinite;
+    }
+    .weave-b {
+      stroke-dasharray: 76 564;
+      animation: loomWeaveB 4.4s linear infinite;
+      animation-delay: -2.2s;
+    }
+    .seam {
+      animation: seamPulse 3.6s ease-in-out infinite;
+    }
+    .lock-node {
+      transform-origin: 640px 38px;
+      animation: lockBeat 2.8s ease-in-out infinite;
+    }
+  </style>
+
+  <!-- Ground -->
+  <rect width="1280" height="120" fill="#0A0C10"/>
+
+  <!-- Top hairline & interlaced warp/weft tracks -->
+  <line x1="0" y1="1" x2="1280" y2="1" stroke="#232A3B" stroke-width="1"/>
+  <path d="M0 38 L520 38 L576 22 L704 22 L760 38 L1280 38" stroke="#232A3B" stroke-width="1.25"/>
+  <path d="M520 38 L576 54 L704 54 L760 38" stroke="#232A3B" stroke-width="1.25"/>
+
+  <!-- Animated opposing weave pulses -->
+  <path class="weave-a" d="M0 38 L520 38 L576 22 L704 22 L760 38 L1280 38" stroke="#34D399" stroke-width="2" stroke-linecap="round"/>
+  <path class="weave-b" d="M0 38 L520 38 L576 54 L704 54 L760 38 L1280 38" stroke="#5B6BF8" stroke-width="1.75" stroke-linecap="round"/>
+
+  <!-- Center constraint lock seam -->
+  <line class="seam" x1="640" y1="10" x2="640" y2="66" stroke="#34D399" stroke-width="1.25" stroke-dasharray="3 3"/>
+
+  <!-- Center Verified Mint lock node -->
+  <rect class="lock-node" x="635" y="33" width="10" height="10" fill="#34D399"/>
+
+  <!-- Left micro Veyll Loom icon + wordmark -->
+  <g transform="translate(48, 70) scale(0.46)">
+    <path d="M10 14H18L30 38H22L10 14Z" fill="#F1F3F7"/>
+    <path d="M26 14H34L46 38H38L26 14Z" fill="#34D399"/>
+    <path d="M46 14H54L34 54H26L46 14Z" fill="#F1F3F7"/>
+    <path d="M16 44H32L28 52H12L16 44Z" fill="#34D399"/>
+  </g>
+  <text x="84" y="91" fill="#F1F3F7" font-family="'Space Grotesk', sans-serif" font-size="18" font-weight="500" letter-spacing="-0.02em">Veyll Loom</text>
+  <text x="184" y="90" fill="#5E667A" font-family="'JetBrains Mono', monospace" font-size="11">· Veyll package registry</text>
+
+  <!-- Right metadata -->
+  <text x="1232" y="90" text-anchor="end" fill="#5E667A" font-family="'JetBrains Mono', monospace" font-size="11">veyll-lang/loom · MIT / Apache-2.0 · v1.0.0</text>
+</svg>
