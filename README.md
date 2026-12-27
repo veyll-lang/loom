@@ -27,8 +27,7 @@
   <a href="docs/MIGRATION_AND_OPERATORS.md">Operators Guide</a> ·
   <a href="docs/SECURITY_AUDIT.md">Security Audit</a> ·
   <a href="docs/WCAG_AUDIT.md">WCAG Audit</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="ROADMAP.md">Roadmap</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 </div>
