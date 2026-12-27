@@ -200,6 +200,7 @@ jobs:
       - name: Generate deterministic CycloneDX SBOM
         run: |
           mkdir -p sbom
+          cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core lock --offline
           cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out sbom/loom.cdx.json
       - uses: actions/upload-artifact@v4
         with:
