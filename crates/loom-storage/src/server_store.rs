@@ -2468,7 +2468,7 @@ impl ServerStorage {
     }
 
     pub fn get_user_by_handle(&self, handle: &str) -> Result<Option<UserAccount>, StorageError> {
-        let h = handle.trim().to_ascii_lowercase();
+        let h = handle.trim().trim_start_matches('@').to_ascii_lowercase();
         let conn = self.conn.lock().unwrap();
         query_user_by_handle_unlocked(&conn, &h)
     }
@@ -2497,7 +2497,7 @@ impl ServerStorage {
 }
 
 fn normalize_user_handle(handle: &str) -> Result<String, StorageError> {
-    let h = handle.trim().to_ascii_lowercase();
+    let h = handle.trim().trim_start_matches('@').to_ascii_lowercase();
     if h.len() < 3
         || h.len() > 32
         || !h

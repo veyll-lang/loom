@@ -1032,10 +1032,11 @@
     setActiveNav("settings-nav-btn");
     hideAllViews();
     viewSettings.classList.remove("hidden");
+    const isAdminToken = Boolean(authToken && currentUser && currentUser.provider === "api-token");
     const [setRes, tokRes, oidcRes, meRes, sessRes] = await Promise.all([
       fetch(apiUrl("/api/v1/users/me/settings"), { headers: authHeaders() }).catch(function () { return null; }),
-      fetch(apiUrl("/api/v1/tokens"), { headers: authHeaders() }).catch(function () { return null; }),
-      fetch(apiUrl("/api/v1/oidc/policies"), { headers: authHeaders() }).catch(function () { return null; }),
+      authToken ? fetch(apiUrl("/api/v1/tokens"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
+      isAdminToken ? fetch(apiUrl("/api/v1/oidc/policies"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
       authToken ? fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
       authToken ? fetch(apiUrl("/api/v1/auth/sessions"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null)
     ]);
@@ -1192,9 +1193,11 @@
   const saveProfileBtn = document.getElementById("save-profile-btn");
   if (saveProfileBtn) {
     saveProfileBtn.addEventListener("click", async function () {
+      const rawHandle = document.getElementById("prof-edit-handle").value.trim().replace(/^@+/, "");
+      const rawName = document.getElementById("prof-edit-name").value.trim();
       const payload = {
-        handle: document.getElementById("prof-edit-handle").value.trim(),
-        name: document.getElementById("prof-edit-name").value.trim(),
+        handle: rawHandle,
+        name: rawName || rawHandle,
         bio: document.getElementById("prof-edit-bio").value.trim(),
         website: document.getElementById("prof-edit-website").value.trim()
       };
