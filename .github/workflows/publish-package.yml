@@ -39,7 +39,7 @@ jobs:
     name: Verify Contracts & Class Purity
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Loom CLI
         run: curl -fsSL https://raw.githubusercontent.com/veyll-lang/loom/main/scripts/loomup.sh | sh
@@ -59,7 +59,7 @@ jobs:
     needs: [verify]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Loom CLI
         run: curl -fsSL https://raw.githubusercontent.com/veyll-lang/loom/main/scripts/loomup.sh | sh
       - name: Pack canonical .vylpkg archive
@@ -72,7 +72,7 @@ jobs:
             args=(--manifest-dir "${{ inputs.manifest-dir }}" pack --with-proofs --out dist/package.vylpkg --json)
           fi
           loom "${args[@]}" | tee dist/pack-report.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packed-vylpkg
           path: dist/
@@ -83,8 +83,8 @@ jobs:
     needs: [pack]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: packed-vylpkg
           path: dist
@@ -102,7 +102,7 @@ jobs:
             args+=(--check-semver)
           fi
           loom "${args[@]}" | tee dist/publish-receipt.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: publish-receipt
           path: dist/publish-receipt.json

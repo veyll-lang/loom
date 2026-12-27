@@ -23,7 +23,7 @@ jobs:
     name: Assemble Static Portal
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build _site bundle
         run: |
           mkdir -p _site/assets _site/data
@@ -38,7 +38,7 @@ jobs:
           API_BASE_URL="${{ secrets.LOOM_API_BASE_URL || vars.LOOM_API_BASE_URL }}"
           jq -rRn --arg u "$API_BASE_URL" '"window.LOOM_API_BASE = " + ($u | @json) + ";"' > _site/assets/config.js
           touch _site/.nojekyll
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -51,4 +51,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
