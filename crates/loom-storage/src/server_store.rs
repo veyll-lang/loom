@@ -2257,9 +2257,8 @@ impl ServerStorage {
         };
 
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
         if target_handle != current_handle {
-            let taken: Option<String> = tx
+            let taken: Option<String> = conn
                 .query_row(
                     "SELECT handle FROM users WHERE handle = ?1",
                     params![&target_handle],
@@ -2272,41 +2271,46 @@ impl ServerStorage {
                     target_handle
                 )));
             }
-            tx.execute("PRAGMA foreign_keys=OFF;", [])?;
-            tx.execute(
-                "UPDATE users SET handle = ?1, name = ?2, bio = ?3, website = ?4 WHERE handle = ?5",
-                params![
-                    &target_handle,
-                    clean_name,
-                    clean_bio,
-                    clean_web,
-                    current_handle
-                ],
-            )?;
-            tx.execute(
-                "UPDATE owners SET owner = ?1 WHERE owner = ?2",
-                params![&target_handle, current_handle],
-            )?;
-            tx.execute(
-                "UPDATE user_sessions SET user_handle = ?1 WHERE user_handle = ?2",
-                params![&target_handle, current_handle],
-            )?;
-            tx.execute(
-                "UPDATE two_factor_challenges SET user_handle = ?1 WHERE user_handle = ?2",
-                params![&target_handle, current_handle],
-            )?;
-            tx.execute(
-                "UPDATE tokens SET subject = ?1 WHERE subject = ?2",
-                params![&target_handle, current_handle],
-            )?;
-            tx.execute("PRAGMA foreign_keys=ON;", [])?;
+            conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            let res: Result<(), StorageError> = (|| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE users SET handle = ?1, name = ?2, bio = ?3, website = ?4 WHERE handle = ?5",
+                    params![
+                        &target_handle,
+                        clean_name,
+                        clean_bio,
+                        clean_web,
+                        current_handle
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE owners SET owner = ?1 WHERE owner = ?2",
+                    params![&target_handle, current_handle],
+                )?;
+                tx.execute(
+                    "UPDATE user_sessions SET user_handle = ?1 WHERE user_handle = ?2",
+                    params![&target_handle, current_handle],
+                )?;
+                tx.execute(
+                    "UPDATE two_factor_challenges SET user_handle = ?1 WHERE user_handle = ?2",
+                    params![&target_handle, current_handle],
+                )?;
+                tx.execute(
+                    "UPDATE tokens SET subject = ?1 WHERE subject = ?2",
+                    params![&target_handle, current_handle],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })();
+            let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+            res?;
         } else {
-            tx.execute(
+            conn.execute(
                 "UPDATE users SET name = ?1, bio = ?2, website = ?3 WHERE handle = ?4",
                 params![clean_name, clean_bio, clean_web, current_handle],
             )?;
         }
-        tx.commit()?;
         query_user_by_handle_unlocked(&conn, &target_handle)?
             .ok_or_else(|| StorageError::NotFound(format!("user '{}' not found", target_handle)))
     }

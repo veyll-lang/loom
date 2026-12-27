@@ -109,7 +109,8 @@ fn test_user_account_registration_login_and_sessions() {
     assert_eq!(g_user.handle, "alice_dev");
     assert!(g_user.verified);
 
-    // Profile editing & handle rename
+    // Profile editing & handle rename while holding an active session (tests FK migration)
+    let (active_sess, _) = storage.create_user_session("alice_dev", 3600).unwrap();
     let renamed = storage
         .update_user_profile(
             "alice_dev",
@@ -121,6 +122,13 @@ fn test_user_account_registration_login_and_sessions() {
         .unwrap();
     assert_eq!(renamed.handle, "alice-vyl");
     assert_eq!(renamed.bio, "Temporal proofs author");
+    assert_eq!(
+        storage
+            .authenticate_user_session(&active_sess)
+            .unwrap()
+            .handle,
+        "alice-vyl"
+    );
 
     // 2FA setup, enable, challenge verification, and single-use recovery code
     let (sec, uri) = storage.begin_totp_setup("alice-vyl").unwrap();
