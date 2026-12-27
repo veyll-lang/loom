@@ -955,35 +955,64 @@
     });
   }
 
-  async function showProfilePage() {
+  async function showProfilePage(targetHandle) {
     setActiveNav("");
     hideAllViews();
     viewProfile.classList.remove("hidden");
-    const handle = currentUser ? currentUser.handle : "public-publisher";
-    const prof = await fetchJsonOrStatic("/api/v1/users/" + encodeURIComponent(handle), function (cat) {
-      const pkgs = cat.packages || [];
-      const total = pkgs.reduce(function (acc, p) { return acc + Number(p.downloads || 0); }, 0);
-      return { handle: handle, packages: pkgs, total_downloads: total };
-    });
-    const meRes = authToken ? await fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; }) : null;
-    const me = meRes && meRes.ok ? await meRes.json() : null;
-    const u = (me && me.user) || { handle: handle, name: handle, email: handle + "@loom.veyll.org", provider: "guest", avatar_initials: handle.slice(0, 2).toUpperCase() };
+    const handle = targetHandle ? String(targetHandle).trim() : (currentUser ? currentUser.handle : "");
+    if (!handle) {
+      profileContent.innerHTML = '<div class="con-row muted">Sign in to view your developer profile, or open a public profile at <code>#/u/&lt;handle&gt;</code>.</div>';
+      return;
+    }
+
+    let prof = null;
+    try {
+      const r = await fetch(apiUrl("/api/v1/users/" + encodeURIComponent(handle)));
+      if (!r.ok) {
+        const err = await r.json().catch(function () { return {}; });
+        profileContent.innerHTML = '<div class="con-row badge-err mono">✕ ' + esc(err.error || ("Developer '@" + handle + "' not found")) + "</div>";
+        return;
+      }
+      prof = await r.json();
+    } catch (_) {
+      profileContent.innerHTML = '<div class="con-row badge-err mono">✕ Unable to load developer profile from Loom registry.</div>';
+      return;
+    }
+
+    const isSelf = Boolean(currentUser && currentUser.handle === prof.handle);
+    let meUser = null;
+    if (isSelf && authToken) {
+      const meRes = await fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; });
+      if (meRes && meRes.ok) {
+        const me = await meRes.json();
+        meUser = me && me.user;
+      }
+    }
+    const displayName = (meUser && meUser.name) || prof.name || prof.handle;
+    const initials = displayName.split(/\s+/).filter(Boolean).map(function (w) { return w[0]; }).join("").slice(0, 2).toUpperCase() || prof.handle.slice(0, 2).toUpperCase();
+    const bio = (meUser && meUser.bio) !== undefined ? meUser.bio : (prof.bio || "");
+    const website = (meUser && meUser.website) !== undefined ? meUser.website : (prof.website || "");
+    const verified = Boolean(meUser ? meUser.verified : prof.verified);
+    const totpEnabled = Boolean(meUser ? meUser.totp_enabled : prof.totp_enabled);
+
     const pkgs = prof.packages || [];
     const counts = { knot: 0, strand: 0, weave: 0 };
     pkgs.forEach(function (p) { counts[classifyPackage(p)] += 1; });
 
-    const twofaBadge = u.totp_enabled
-      ? '<span class="badge-ok mono">● 2FA Enabled</span>'
-      : '<span class="badge-warn mono">▲ 2FA Off</span>';
-    const bioHtml = u.bio ? '<div class="muted" style="margin-top:4px">' + esc(u.bio) + "</div>" : "";
-    const webHtml = u.website ? '<div class="mono muted">' + esc(u.website) + "</div>" : "";
-    const editBtnHtml = currentUser ? '<button type="button" class="btn-ghost" id="edit-profile-shortcut-btn">Edit Profile &amp; Security</button>' : "";
+    const verBadge = verified ? '<span class="badge-ok mono">● Verified</span>' : '<span class="badge-warn mono">▲ Unverified</span>';
+    const twofaBadge = totpEnabled ? '<span class="badge-ok mono">● 2FA Enabled</span>' : "";
+    const emailPart = isSelf && meUser && meUser.email ? " · " + esc(meUser.email) : "";
+    const bioHtml = bio ? '<div class="muted" style="margin-top:4px">' + esc(bio) + "</div>" : "";
+    const webHtml = website && website.startsWith("http")
+      ? '<div class="mono" style="margin-top:4px"><a class="btn-link" style="padding:0" href="' + esc(website) + '" target="_blank" rel="noopener noreferrer">' + esc(website) + "</a></div>"
+      : "";
+    const editBtnHtml = isSelf ? '<button type="button" class="btn-ghost" id="edit-profile-shortcut-btn">Edit Profile &amp; Security</button>' : "";
 
     profileContent.innerHTML =
       '<div class="profile-hero glass-inner">' +
-      '<div class="profile-id"><div class="avatar-lg mono">' + esc(u.avatar_initials) + "</div>" +
-      '<div><h3 style="margin:0">' + esc(u.name) + ' <span class="badge-ok mono">● Verified</span> ' + twofaBadge + "</h3>" +
-      '<div class="mono muted">@' + esc(u.handle) + " · " + esc(u.email) + "</div>" + bioHtml + webHtml + "</div></div>" +
+      '<div class="profile-id"><div class="avatar-lg mono">' + esc(initials) + "</div>" +
+      '<div><h3 style="margin:0">' + esc(displayName) + " " + verBadge + (twofaBadge ? " " + twofaBadge : "") + "</h3>" +
+      '<div class="mono muted">@' + esc(prof.handle) + emailPart + "</div>" + bioHtml + webHtml + "</div></div>" +
       '<div class="pkg-meta">' + editBtnHtml + '<span class="class-pill class-knot">' + counts.knot + ' Knots</span><span class="class-pill class-strand">' + counts.strand + ' Strands</span><span class="class-pill class-weave">' + counts.weave + ' Weaves</span><span class="mono muted">' + (prof.total_downloads || 0) + " installs</span></div>" +
       "</div>" +
       '<div class="con-list">' +
@@ -1359,6 +1388,7 @@
       '<div class="pkg-head"><span class="pkg-name"><img src="assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + "</span>" +
       '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + statusBadge + '<span class="pkg-ver mono">v' + esc(latest.vers) + " · " + pkg.downloads + " installs</span></div></div>" +
       '<p class="pkg-desc">' + esc(pkg.description || "") + "</p>" +
+      '<div id="pkg-owners-row" class="pill-bar" style="margin-bottom:10px"></div>' +
       '<div class="snippet-grid">' +
       '<div class="detail-cmd"><span>' + esc(addCmd) + '</span><button type="button" class="btn-ghost" id="copy-add-btn">Copy CLI</button></div>' +
       '<div class="detail-cmd"><span>' + esc(tomlSnippet) + '</span><button type="button" class="btn-ghost" id="copy-toml-btn">Copy veyl.toml</button></div>' +
@@ -1389,6 +1419,23 @@
     });
 
     renderTab(activeTab);
+
+    fetch(apiUrl("/api/v1/owners/" + pkg.name.split("/").map(encodeURIComponent).join("/")))
+      .then(function (r) { return r.ok ? r.json() : []; })
+      .then(function (owners) {
+        const row = document.getElementById("pkg-owners-row");
+        if (!row || !Array.isArray(owners) || !owners.length) return;
+        row.innerHTML = '<span class="mono muted" style="font-size:12px">Maintainers:</span> ' +
+          owners.map(function (o) {
+            return '<button type="button" class="pill-btn owner-link-btn mono" data-handle="' + esc(o) + '">@' + esc(o) + "</button>";
+          }).join("");
+        row.querySelectorAll(".owner-link-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            navigateHash("#/u/" + encodeURIComponent(btn.getAttribute("data-handle")));
+          });
+        });
+      })
+      .catch(function () {});
   }
 
   async function renderTab(tab) {
@@ -1919,6 +1966,8 @@
       showAdvisories();
     } else if (h === "#/profile") {
       showProfilePage();
+    } else if (h.startsWith("#/u/")) {
+      showProfilePage(decodeURIComponent(h.slice("#/u/".length)));
     } else if (h === "#/settings") {
       loadSettingsPage();
     } else if (h.startsWith("#/pkg/")) {
