@@ -2651,7 +2651,8 @@ fn test_v100_conformance_suite_vectors() {
 
     let conf_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
 
-    // 1. Verify loom CLI version reports 1.0.0
+    // 1. Verify loom CLI version matches CARGO_PKG_VERSION
+    let expected_version = env!("CARGO_PKG_VERSION");
     let version_out = std::process::Command::new(loom_bin())
         .arg("--version")
         .output()
@@ -2659,8 +2660,8 @@ fn test_v100_conformance_suite_vectors() {
     assert!(version_out.status.success());
     let version_str = String::from_utf8_lossy(&version_out.stdout);
     assert!(
-        version_str.contains("1.0.0"),
-        "expected 1.0.0 in loom --version, got: {version_str}"
+        version_str.contains(expected_version),
+        "expected {expected_version} in loom --version, got: {version_str}"
     );
 
     // 2. Sparse index & package naming conformance vectors
