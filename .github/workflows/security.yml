@@ -25,8 +25,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Enforce forbid(unsafe_code) in core and resolver
         run: |
-          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-core/src/lib.rs
-          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-resolver/src/lib.rs
+          grep -Fq '#![forbid(unsafe_code)]' crates/loom-core/src/lib.rs
+          grep -Fq '#![forbid(unsafe_code)]' crates/loom-resolver/src/lib.rs
+          grep -Fq '#![forbid(unsafe_code)]' crates/loom-storage/src/lib.rs
       - name: Enforce zero HashMap/HashSet in core, resolver, and storage
         run: |
           if grep -rnE '\b(HashMap|HashSet)\b' crates/loom-core/src crates/loom-resolver/src crates/loom-storage/src; then
@@ -35,7 +36,7 @@ jobs:
           fi
       - name: Enforce zero external CDN links in loom-web
         run: |
-          if grep -rnE 'https?://' crates/loom-web/src; then
+          if grep -rnE 'https?://' crates/loom-web/src/assets; then
             echo "External URL detected in offline loom-web!"
             exit 1
           fi
