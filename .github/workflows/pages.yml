@@ -35,7 +35,7 @@ jobs:
           cp assets/veyll-loom-icon-light.svg _site/assets/loom-icon-light.svg
           cp assets/icons/veyll-vylpkg-icon.svg _site/assets/vylpkg-icon.svg
           cp crates/loom-web/src/assets/registry.json _site/data/registry.json
-          API_BASE_URL="${{ vars.LOOM_API_BASE_URL }}"
+          API_BASE_URL="${{ vars.LOOM_API_BASE_URL || 'https://loom-ahzk.onrender.com' }}"
           jq -Rn --arg u "$API_BASE_URL" '"window.LOOM_API_BASE = " + ($u | @json) + ";"' > _site/assets/config.js
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
