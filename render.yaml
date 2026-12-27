@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: veyll-loom-registry
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: LOOM_DATA_DIR
+        value: /data
+      - key: LOOM_PUBLIC_URL
+        value: https://veyll-lang.github.io/loom/
+      - key: LOOM_CORS_ORIGIN
+        value: https://veyll-lang.github.io
+      - key: LOOM_GOOGLE_CLIENT_ID
+        sync: false
+      - key: LOOM_GOOGLE_CLIENT_SECRET
+        sync: false
+    

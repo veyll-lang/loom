@@ -5,3 +5,9 @@ loom-data/
 .loom/
 *.vylpkg
 vendor/
+.env
+.env.*
+!.env.example
+secrets/
+client_secret_*.json
+*.secret.json
