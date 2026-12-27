@@ -324,7 +324,8 @@ fn verify_google_id_token(
         .call()
         .map_err(|e| format!("Google token verification failed: {}", e))?;
     let info: serde_json::Value = resp
-        .into_json()
+        .into_body()
+        .read_json()
         .map_err(|e| format!("invalid Google tokeninfo payload: {}", e))?;
     let aud = info["aud"].as_str().unwrap_or("");
     if aud != expected_client_id {
@@ -1586,7 +1587,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 return;
             }
         };
-        let token_resp = ureq::post("https://oauth2.googleapis.com/token").send_form(&[
+        let token_resp = ureq::post("https://oauth2.googleapis.com/token").send_form([
             ("code", parsed.code.trim()),
             ("client_id", client_id),
             ("client_secret", client_secret),
@@ -1595,7 +1596,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             ("code_verifier", parsed.code_verifier.trim()),
         ]);
         let token_json: serde_json::Value = match token_resp {
-            Ok(r) => match r.into_json() {
+            Ok(r) => match r.into_body().read_json() {
                 Ok(v) => v,
                 Err(e) => {
                     respond(req, json_error(502, &e.to_string()));

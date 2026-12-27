@@ -102,9 +102,9 @@ impl RegistryClient {
 
         let rel = sparse_index_rel_path(name);
         let url = format!("{}/index/{}", self.registry_url, rel);
-        let mut req = ureq::get(&url);
+        let mut req = http_agent().get(&url);
         if let Some(etag) = self.cache.get_index_etag(name) {
-            req = req.set("If-None-Match", &etag);
+            req = req.header("If-None-Match", &etag);
         }
         let resp = req.call();
         match resp {
@@ -114,12 +114,19 @@ impl RegistryClient {
                 }
                 Ok((Vec::new(), true))
             }
+            Ok(r) if r.status() == 404 => Ok((Vec::new(), false)),
+            Ok(r) if r.status().as_u16() >= 400 => {
+                let status = r.status().as_u16();
+                let message = r.into_body().read_to_string().unwrap_or_default();
+                Err(StorageError::Registry { status, message })
+            }
             Ok(r) => {
-                let etag_opt = r.header("ETag").map(str::to_string);
-                let text = r.into_string().map_err(|e| StorageError::Http {
-                    url: url.clone(),
-                    message: e.to_string(),
-                })?;
+                let etag_opt = r
+                    .headers()
+                    .get("ETag")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let text = read_resp_string(&url, r)?;
                 self.cache.put_index_ndjson(name, &text)?;
                 if let Some(et) = etag_opt {
                     let _ = self.cache.put_index_etag(name, &et);
@@ -133,15 +140,7 @@ impl RegistryClient {
                 }
                 Ok((entries, false))
             }
-            Err(ureq::Error::Status(404, _)) => Ok((Vec::new(), false)),
-            Err(ureq::Error::Status(code, r)) => Err(StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            }),
-            Err(e) => Err(StorageError::Http {
-                url,
-                message: e.to_string(),
-            }),
+            Err(e) => Err(map_ureq_err(&url, e)),
         }
     }
 
@@ -171,20 +170,15 @@ impl RegistryClient {
             "{}/api/v1/packages/{}/{}/download",
             self.registry_url, name, version
         );
-        let resp = ureq::get(&url).call().map_err(|e| match e {
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
 
         let mut bytes = Vec::new();
         std::io::Read::take(
-            resp.into_reader(),
+            resp.into_body().into_reader(),
             loom_core::MAX_UNPACKED_ARCHIVE_BYTES.saturating_add(1),
         )
         .read_to_end(&mut bytes)?;
@@ -219,42 +213,39 @@ impl RegistryClient {
             hex::encode(blake3::hash(archive_bytes).as_bytes())
         );
         let url = format!("{}/api/v1/packages/publish", self.registry_url);
-        let mut req = ureq::put(&url)
-            .set("Content-Type", "application/octet-stream")
-            .set("X-Loom-Checksum", &checksum);
+        let mut req = http_agent()
+            .put(&url)
+            .header("Content-Type", "application/octet-stream")
+            .header("X-Loom-Checksum", &checksum);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         if let Some(att) = attestation_json {
-            req = req.set("X-Loom-Attestation", att);
+            req = req.header("X-Loom-Attestation", att);
         }
         if let Some(ms) = multisig_json {
-            req = req.set("X-Loom-MultiSig", ms);
+            req = req.header("X-Loom-MultiSig", ms);
         }
-        let resp = req.send_bytes(archive_bytes).map_err(|e| match e {
-            ureq::Error::Status(409, r) => {
-                let msg = r.into_string().unwrap_or_default();
-                StorageError::Registry {
-                    status: 409,
-                    message: msg,
-                }
-            }
-            ureq::Error::Status(401 | 403, r) => {
-                StorageError::Unauthorized(r.into_string().unwrap_or_default())
-            }
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = req.send(archive_bytes).map_err(|e| map_ureq_err(&url, e))?;
+        let status = resp.status().as_u16();
+        if status == 409 {
+            return Err(StorageError::Registry {
+                status: 409,
+                message: resp.into_body().read_to_string().unwrap_or_default(),
+            });
+        }
+        if matches!(status, 401 | 403) {
+            return Err(StorageError::Unauthorized(
+                resp.into_body().read_to_string().unwrap_or_default(),
+            ));
+        }
+        if status >= 400 {
+            return Err(StorageError::Registry {
+                status,
+                message: resp.into_body().read_to_string().unwrap_or_default(),
+            });
+        }
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -265,27 +256,17 @@ impl RegistryClient {
         class: PackageClass,
     ) -> Result<serde_json::Value, StorageError> {
         let url = format!("{}/api/v1/packages/preflight", self.registry_url);
-        let mut req = ureq::post(&url)
-            .set("Content-Type", "application/octet-stream")
-            .set("X-Loom-Checksum", checksum)
-            .set("X-Loom-Class", &class.to_string());
+        let mut req = http_agent()
+            .post(&url)
+            .header("Content-Type", "application/octet-stream")
+            .header("X-Loom-Checksum", checksum)
+            .header("X-Loom-Class", &class.to_string());
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
-        let resp = req.send_bytes(archive_bytes).map_err(|e| match e {
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = req.send(archive_bytes).map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -296,16 +277,13 @@ impl RegistryClient {
     ) -> Result<String, StorageError> {
         let aud_url = format!("{}&audience={}", req_url, url_encode(audience));
         let resp = ureq::get(&aud_url)
-            .set("Authorization", &format!("Bearer {}", req_tok))
+            .header("Authorization", &format!("Bearer {}", req_tok))
             .call()
             .map_err(|e| StorageError::Http {
                 url: aud_url.clone(),
                 message: e.to_string(),
             })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url: aud_url,
-            message: e.to_string(),
-        })?;
+        let text = read_resp_string(&aud_url, resp)?;
         let val: serde_json::Value = serde_json::from_str(&text)?;
         val["value"]
             .as_str()
@@ -327,32 +305,30 @@ impl RegistryClient {
             version,
             if undo { "?undo=true" } else { "" }
         );
-        let mut req = ureq::delete(&url);
+        let mut req = http_agent().delete(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = if let Some(r) = reason {
-            req.send_json(serde_json::json!({ "reason": r }))
+            req.force_send_body()
+                .send_json(serde_json::json!({ "reason": r }))
         } else {
             req.call()
         }
-        .map_err(|e| match e {
-            ureq::Error::Status(401 | 403, r) => {
-                StorageError::Unauthorized(r.into_string().unwrap_or_default())
-            }
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        .map_err(|e| map_ureq_err(&url, e))?;
+        let status = resp.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(StorageError::Unauthorized(
+                resp.into_body().read_to_string().unwrap_or_default(),
+            ));
+        }
+        if status >= 400 {
+            return Err(StorageError::Registry {
+                status,
+                message: resp.into_body().read_to_string().unwrap_or_default(),
+            });
+        }
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -375,40 +351,26 @@ impl RegistryClient {
         if let Some(cls) = class_filter {
             url.push_str(&format!("&class={}", cls));
         }
-        let resp = ureq::get(&url).call().map_err(|e| match e {
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn package_info(&self, name: &str) -> Result<PackageDetailResponse, StorageError> {
         let url = format!("{}/api/v1/packages/{}", self.registry_url, name);
-        let resp = ureq::get(&url).call().map_err(|e| match e {
-            ureq::Error::Status(404, _) => StorageError::NotFound(name.to_string()),
-            ureq::Error::Status(code, r) => StorageError::Registry {
-                status: code,
-                message: r.into_string().unwrap_or_default(),
-            },
-            other => StorageError::Http {
-                url: url.clone(),
-                message: other.to_string(),
-            },
-        })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        if resp.status() == 404 {
+            return Err(StorageError::NotFound(name.to_string()));
+        }
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -417,11 +379,12 @@ impl RegistryClient {
             return Ok(self.cache.get_advisories()?.unwrap_or_default());
         }
         let url = format!("{}/api/v1/advisories", self.registry_url);
-        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         let advs: Vec<Advisory> = serde_json::from_str(&text)?;
         let _ = self.cache.put_advisories(&advs);
         Ok(advs)
@@ -429,52 +392,41 @@ impl RegistryClient {
 
     pub fn owner_list(&self, target: &str) -> Result<Vec<String>, StorageError> {
         let url = format!("{}/api/v1/owners/{}", self.registry_url, target);
-        let resp = ureq::get(&url).call().map_err(|e| StorageError::Http {
-            url: url.clone(),
-            message: e.to_string(),
-        })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn owner_add(&self, target: &str, owner: &str) -> Result<Vec<String>, StorageError> {
         let url = format!("{}/api/v1/owners/{}", self.registry_url, target);
-        let mut req = ureq::put(&url);
+        let mut req = http_agent().put(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({ "owner": owner }))
-            .map_err(|e| StorageError::Http {
-                url: url.clone(),
-                message: e.to_string(),
-            })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn owner_remove(&self, target: &str, owner: &str) -> Result<Vec<String>, StorageError> {
         let url = format!("{}/api/v1/owners/{}", self.registry_url, target);
-        let mut req = ureq::delete(&url);
+        let mut req = http_agent().delete(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
+            .force_send_body()
             .send_json(serde_json::json!({ "owner": owner }))
-            .map_err(|e| StorageError::Http {
-                url: url.clone(),
-                message: e.to_string(),
-            })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -485,20 +437,15 @@ impl RegistryClient {
         to: &str,
     ) -> Result<Vec<String>, StorageError> {
         let url = format!("{}/api/v1/owners/{}/transfer", self.registry_url, target);
-        let mut req = ureq::post(&url);
+        let mut req = http_agent().post(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({ "from": from, "to": to }))
-            .map_err(|e| StorageError::Http {
-                url: url.clone(),
-                message: e.to_string(),
-            })?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -510,9 +457,9 @@ impl RegistryClient {
         ttl_secs: Option<u64>,
     ) -> Result<crate::auth::CreatedToken, StorageError> {
         let url = format!("{}/api/v1/tokens", self.registry_url);
-        let mut req = ureq::post(&url);
+        let mut req = http_agent().post(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({
@@ -522,38 +469,32 @@ impl RegistryClient {
                 "ttl_secs": ttl_secs,
             }))
             .map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn list_tokens(&self) -> Result<Vec<crate::auth::TokenInfo>, StorageError> {
         let url = format!("{}/api/v1/tokens", self.registry_url);
-        let mut req = ureq::get(&url);
+        let mut req = http_agent().get(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn revoke_token(&self, id: &str) -> Result<crate::auth::TokenInfo, StorageError> {
         let url = format!("{}/api/v1/tokens/{}", self.registry_url, id);
-        let mut req = ureq::delete(&url);
+        let mut req = http_agent().delete(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -565,9 +506,9 @@ impl RegistryClient {
         scopes: &[String],
     ) -> Result<crate::auth::OidcTrustPolicy, StorageError> {
         let url = format!("{}/api/v1/oidc/policies", self.registry_url);
-        let mut req = ureq::post(&url);
+        let mut req = http_agent().post(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({
@@ -577,34 +518,31 @@ impl RegistryClient {
                 "scopes": scopes,
             }))
             .map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn list_oidc_policies(&self) -> Result<Vec<crate::auth::OidcTrustPolicy>, StorageError> {
         let url = format!("{}/api/v1/oidc/policies", self.registry_url);
-        let mut req = ureq::get(&url);
+        let mut req = http_agent().get(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn remove_oidc_policy(&self, id: &str) -> Result<(), StorageError> {
         let url = format!("{}/api/v1/oidc/policies/{}", self.registry_url, id);
-        let mut req = ureq::delete(&url);
+        let mut req = http_agent().delete(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
-        req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        check_status(&url, resp)?;
         Ok(())
     }
 
@@ -615,9 +553,9 @@ impl RegistryClient {
         public_key_b64: &str,
     ) -> Result<crate::auth::OidcJwk, StorageError> {
         let url = format!("{}/api/v1/oidc/jwks", self.registry_url);
-        let mut req = ureq::post(&url);
+        let mut req = http_agent().post(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({
@@ -626,10 +564,8 @@ impl RegistryClient {
                 "public_key_b64": public_key_b64,
             }))
             .map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -640,17 +576,16 @@ impl RegistryClient {
         ttl_secs: Option<u64>,
     ) -> Result<crate::auth::OidcExchangeResponse, StorageError> {
         let url = format!("{}/api/v1/oidc/exchange", self.registry_url);
-        let resp = ureq::post(&url)
+        let resp = http_agent()
+            .post(&url)
             .send_json(serde_json::json!({
                 "jwt": jwt,
                 "audience": audience,
                 "ttl_secs": ttl_secs,
             }))
             .map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -659,35 +594,35 @@ impl RegistryClient {
         limit: usize,
     ) -> Result<Vec<crate::auth::AuditLogEntry>, StorageError> {
         let url = format!("{}/api/v1/audit-logs?limit={}", self.registry_url, limit);
-        let mut req = ureq::get(&url);
+        let mut req = http_agent().get(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn tlog_checkpoint(&self) -> Result<loom_core::TlogCheckpoint, StorageError> {
         let url = format!("{}/api/v1/tlog/checkpoint", self.registry_url);
-        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
     pub fn tlog_entries(&self, limit: usize) -> Result<Vec<loom_core::TlogEntry>, StorageError> {
         let url = format!("{}/api/v1/tlog/entries?limit={}", self.registry_url, limit);
-        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -699,11 +634,12 @@ impl RegistryClient {
             "{}/api/v1/tlog/proof/inclusion/{}",
             self.registry_url, index
         );
-        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -716,11 +652,12 @@ impl RegistryClient {
             "{}/api/v1/tlog/proof/consistency?first={}&second={}",
             self.registry_url, first_size, second_size
         );
-        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -731,9 +668,9 @@ impl RegistryClient {
         pubkey_hex: &str,
     ) -> Result<loom_core::MaintainerKeyRecord, StorageError> {
         let url = format!("{}/api/v1/keys", self.registry_url);
-        let mut req = ureq::post(&url);
+        let mut req = http_agent().post(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({
@@ -742,10 +679,8 @@ impl RegistryClient {
                 "pubkey_hex": pubkey_hex,
             }))
             .map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -756,9 +691,9 @@ impl RegistryClient {
         new_pubkey_hex: &str,
     ) -> Result<loom_core::MaintainerKeyRecord, StorageError> {
         let url = format!("{}/api/v1/keys/{}/rotate", self.registry_url, old_key_id);
-        let mut req = ureq::post(&url);
+        let mut req = http_agent().post(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req
             .send_json(serde_json::json!({
@@ -766,10 +701,8 @@ impl RegistryClient {
                 "new_pubkey_hex": new_pubkey_hex,
             }))
             .map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -778,15 +711,13 @@ impl RegistryClient {
         key_id: &str,
     ) -> Result<loom_core::MaintainerKeyRecord, StorageError> {
         let url = format!("{}/api/v1/keys/{}", self.registry_url, key_id);
-        let mut req = ureq::delete(&url);
+        let mut req = http_agent().delete(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -794,11 +725,12 @@ impl RegistryClient {
         &self,
     ) -> Result<Vec<loom_core::MaintainerKeyRecord>, StorageError> {
         let url = format!("{}/api/v1/keys", self.registry_url);
-        let resp = ureq::get(&url).call().map_err(|e| map_ureq_err(&url, e))?;
-        let text = resp.into_string().map_err(|e| StorageError::Http {
-            url,
-            message: e.to_string(),
-        })?;
+        let resp = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -808,21 +740,55 @@ impl RegistryClient {
         threshold: usize,
     ) -> Result<(), StorageError> {
         let url = format!("{}/api/v1/policies/multisig/{}", self.registry_url, target);
-        let mut req = ureq::put(&url);
+        let mut req = http_agent().put(&url);
         if let Some(tok) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {}", tok));
+            req = req.header("Authorization", &format!("Bearer {}", tok));
         }
-        req.send_json(serde_json::json!({ "threshold": threshold }))
+        let resp = req
+            .send_json(serde_json::json!({ "threshold": threshold }))
             .map_err(|e| map_ureq_err(&url, e))?;
+        check_status(&url, resp)?;
         Ok(())
     }
 }
 
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+fn read_resp_string(
+    url: &str,
+    resp: ureq::http::Response<ureq::Body>,
+) -> Result<String, StorageError> {
+    resp.into_body()
+        .read_to_string()
+        .map_err(|e| StorageError::Http {
+            url: url.to_string(),
+            message: e.to_string(),
+        })
+}
+
+fn check_status(
+    url: &str,
+    resp: ureq::http::Response<ureq::Body>,
+) -> Result<ureq::http::Response<ureq::Body>, StorageError> {
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let message = resp.into_body().read_to_string().unwrap_or_default();
+        return Err(StorageError::Registry { status, message });
+    }
+    let _ = url;
+    Ok(resp)
+}
+
 fn map_ureq_err(url: &str, e: ureq::Error) -> StorageError {
     match e {
-        ureq::Error::Status(code, r) => StorageError::Registry {
+        ureq::Error::StatusCode(code) => StorageError::Registry {
             status: code,
-            message: r.into_string().unwrap_or_default(),
+            message: String::new(),
         },
         other => StorageError::Http {
             url: url.to_string(),

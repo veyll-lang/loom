@@ -95,20 +95,26 @@ impl BlobStore {
                 bearer_token,
             } => {
                 let url = Self::s3_url(endpoint, bucket, prefix, &key);
-                let mut req = ureq::put(&url).set("Content-Type", "application/octet-stream");
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .into();
+                let mut req = agent
+                    .put(&url)
+                    .header("Content-Type", "application/octet-stream");
                 if let Some(tok) = bearer_token {
-                    req = req.set("Authorization", &format!("Bearer {}", tok));
+                    req = req.header("Authorization", &format!("Bearer {}", tok));
                 }
-                req.send_bytes(bytes).map_err(|e| match e {
-                    ureq::Error::Status(code, r) => StorageError::Registry {
-                        status: code,
-                        message: r.into_string().unwrap_or_default(),
-                    },
-                    other => StorageError::Http {
-                        url,
-                        message: other.to_string(),
-                    },
+                let resp = req.send(bytes).map_err(|e| StorageError::Http {
+                    url,
+                    message: e.to_string(),
                 })?;
+                if resp.status().as_u16() >= 400 {
+                    return Err(StorageError::Registry {
+                        status: resp.status().as_u16(),
+                        message: resp.into_body().read_to_string().unwrap_or_default(),
+                    });
+                }
                 Ok(())
             }
         }
@@ -131,25 +137,29 @@ impl BlobStore {
                 bearer_token,
             } => {
                 let url = Self::s3_url(endpoint, bucket, prefix, &key);
-                let mut req = ureq::get(&url);
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .into();
+                let mut req = agent.get(&url);
                 if let Some(tok) = bearer_token {
-                    req = req.set("Authorization", &format!("Bearer {}", tok));
+                    req = req.header("Authorization", &format!("Bearer {}", tok));
                 }
-                let resp = req.call().map_err(|e| match e {
-                    ureq::Error::Status(404, _) => {
-                        StorageError::NotFound(format!("blob {}", checksum))
-                    }
-                    ureq::Error::Status(code, r) => StorageError::Registry {
-                        status: code,
-                        message: r.into_string().unwrap_or_default(),
-                    },
-                    other => StorageError::Http {
-                        url: url.clone(),
-                        message: other.to_string(),
-                    },
+                let resp = req.call().map_err(|e| StorageError::Http {
+                    url,
+                    message: e.to_string(),
                 })?;
+                if resp.status() == 404 {
+                    return Err(StorageError::NotFound(format!("blob {}", checksum)));
+                }
+                if resp.status().as_u16() >= 400 {
+                    return Err(StorageError::Registry {
+                        status: resp.status().as_u16(),
+                        message: resp.into_body().read_to_string().unwrap_or_default(),
+                    });
+                }
                 let mut out = Vec::new();
-                std::io::Read::read_to_end(&mut resp.into_reader(), &mut out)?;
+                std::io::Read::read_to_end(&mut resp.into_body().into_reader(), &mut out)?;
                 Ok(out)
             }
         }
@@ -166,11 +176,15 @@ impl BlobStore {
                 bearer_token,
             } => {
                 let url = Self::s3_url(endpoint, bucket, prefix, &key);
-                let mut req = ureq::head(&url);
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .into();
+                let mut req = agent.head(&url);
                 if let Some(tok) = bearer_token {
-                    req = req.set("Authorization", &format!("Bearer {}", tok));
+                    req = req.header("Authorization", &format!("Bearer {}", tok));
                 }
-                req.call().is_ok_and(|r| r.status() < 400)
+                req.call().is_ok_and(|r| r.status().as_u16() < 400)
             }
         }
     }

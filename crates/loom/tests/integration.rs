@@ -41,7 +41,8 @@ fn test_end_to_end_registry_workflow() {
     let html = ureq::get(&format!("{}/", reg_url))
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(html.contains("Loom"));
     assert!(!html.contains("https://cdn."));
@@ -49,7 +50,8 @@ fn test_end_to_end_registry_workflow() {
     let css = ureq::get(&format!("{}/assets/loom.css", reg_url))
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(css.contains("#34D399"));
 
@@ -506,7 +508,11 @@ fn test_v02_patch_hardening_and_fixtures() {
         .call()
         .unwrap();
     assert_eq!(icon_resp.status(), 200);
-    assert!(icon_resp.into_string().unwrap().contains("<svg"));
+    assert!(icon_resp
+        .into_body()
+        .read_to_string()
+        .unwrap()
+        .contains("<svg"));
 
     // 2. Publish fixture package and test ETag + 304 Not Modified on sparse index
     let pkg_dir = tmp.path().join("etag-pkg");
@@ -534,12 +540,14 @@ fn test_v02_patch_hardening_and_fixtures() {
     let first = ureq::get(&idx_url).call().unwrap();
     assert_eq!(first.status(), 200);
     let etag = first
-        .header("ETag")
+        .headers()
+        .get("ETag")
+        .and_then(|v| v.to_str().ok())
         .expect("expected ETag header")
         .to_string();
 
     let second = ureq::get(&idx_url)
-        .set("If-None-Match", &etag)
+        .header("If-None-Match", &etag)
         .call()
         .unwrap();
     assert_eq!(second.status(), 304);
@@ -875,7 +883,8 @@ fn test_v03_patch_cycle_regressions() {
         ureq::get(&format!("{}/api/v1/packages?q=reg-pkg", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     assert_eq!(search_json["packages"][0]["proof_verified"], true);
 
@@ -937,7 +946,11 @@ fn test_v04_federation_scopes_owners_mirror_and_bundle() {
         .call()
         .unwrap();
     assert_eq!(idx_resp.status(), 200);
-    assert!(idx_resp.into_string().unwrap().contains("@acme/vault-core"));
+    assert!(idx_resp
+        .into_body()
+        .read_to_string()
+        .unwrap()
+        .contains("@acme/vault-core"));
 
     // 2. Owner management (`loom owner add|list|transfer|remove`)
     assert!(run_loom(
@@ -1144,7 +1157,8 @@ fn test_v04_patch_cycle_regressions() {
         .unwrap();
     assert_eq!(detail_resp.status(), 200);
     assert!(detail_resp
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap()
         .contains("@acme/vault-core"));
 
@@ -1359,7 +1373,7 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
     let signing_key = SigningKey::from_bytes(&[9u8; 32]);
     let pub_b64 = URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes());
     let jwk_resp = ureq::post(&format!("{}/api/v1/oidc/jwks", reg_url))
-        .set("Authorization", "Bearer boot-admin")
+        .header("Authorization", "Bearer boot-admin")
         .send_json(serde_json::json!({
             "kid": "ci-key-1",
             "alg": "EdDSA",
@@ -1446,11 +1460,11 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
     // 3. Archive size quota returns 413 Payload Too Large
     let big_payload = vec![b'A'; 70 * 1024];
     let big_res = ureq::put(&format!("{}/api/v1/packages/new", reg_url))
-        .set("Authorization", "Bearer boot-admin")
-        .set("Content-Type", "application/octet-stream")
-        .send_bytes(&big_payload);
+        .header("Authorization", "Bearer boot-admin")
+        .header("Content-Type", "application/octet-stream")
+        .send(&big_payload);
     match big_res {
-        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 413),
+        Err(ureq::Error::StatusCode(code)) => assert_eq!(code, 413),
         other => panic!("expected 413 Payload Too Large, got {:?}", other),
     }
 
@@ -1458,17 +1472,19 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
     let metrics_text = ureq::get(&format!("{}/metrics", reg_url))
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(metrics_text.contains("loom_http_requests_total"));
     assert!(metrics_text.contains("loom_oidc_exchanges_total 1"));
     assert!(metrics_text.contains("loom_packages_total 2"));
 
     let audit_text = ureq::get(&format!("{}/api/v1/audit-logs?limit=20", reg_url))
-        .set("Authorization", "Bearer boot-admin")
+        .header("Authorization", "Bearer boot-admin")
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(audit_text.contains("package.publish"));
     assert!(audit_text.contains("oidc.exchange"));
@@ -1550,7 +1566,7 @@ fn test_v05_patch_cycle_regressions() {
             "published_at": "2026-12-26T00:00:00Z",
         }));
     match bad_adv {
-        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 400),
+        Err(ureq::Error::StatusCode(code)) => assert_eq!(code, 400),
         other => panic!("expected 400 for bad advisory semver, got {:?}", other),
     }
 
@@ -1592,16 +1608,31 @@ fn test_v05_patch_cycle_regressions() {
     .call()
     .unwrap();
     assert_eq!(dl1.status(), 200);
-    assert_eq!(dl1.header("X-Content-Type-Options"), Some("nosniff"));
-    assert_eq!(dl1.header("X-Frame-Options"), Some("DENY"));
-    let etag = dl1.header("ETag").unwrap().to_string();
+    assert_eq!(
+        dl1.headers()
+            .get("X-Content-Type-Options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        dl1.headers()
+            .get("X-Frame-Options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let etag = dl1
+        .headers()
+        .get("ETag")
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
     assert!(etag.starts_with("\"blake3:"));
 
     let dl2 = ureq::get(&format!(
         "{}/api/v1/packages/@acme/vault-core/1.0.0/download",
         reg_url
     ))
-    .set("If-None-Match", &etag)
+    .header("If-None-Match", &etag)
     .call()
     .unwrap();
     assert_eq!(dl2.status(), 304);
@@ -1901,11 +1932,11 @@ fn test_v06_patch_cycle_regressions() {
     let att2 = sign_attestation(&k2, "ms-pkg", "1.0.0", &packed.checksum, true);
 
     let single_res = ureq::put(&format!("{}/api/v1/packages/new", reg_url))
-        .set("Content-Type", "application/octet-stream")
-        .set("X-Loom-Attestation", &serde_json::to_string(&att1).unwrap())
-        .send_bytes(&packed.bytes);
+        .header("Content-Type", "application/octet-stream")
+        .header("X-Loom-Attestation", &serde_json::to_string(&att1).unwrap())
+        .send(&packed.bytes);
     match single_res {
-        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 403),
+        Err(ureq::Error::StatusCode(code)) => assert_eq!(code, 403),
         other => panic!(
             "expected 403 when multisig threshold=2 not met, got {:?}",
             other
@@ -1922,9 +1953,9 @@ fn test_v06_patch_cycle_regressions() {
         oidc_issuer: None,
     };
     let ms_res = ureq::put(&format!("{}/api/v1/packages/new", reg_url))
-        .set("Content-Type", "application/octet-stream")
-        .set("X-Loom-MultiSig", &serde_json::to_string(&ms).unwrap())
-        .send_bytes(&packed.bytes)
+        .header("Content-Type", "application/octet-stream")
+        .header("X-Loom-MultiSig", &serde_json::to_string(&ms).unwrap())
+        .send(&packed.bytes)
         .unwrap();
     assert_eq!(ms_res.status(), 200);
 
@@ -1987,7 +2018,7 @@ fn test_v06_patch_cycle_regressions() {
     adv.title = "Tampered title".to_string();
     let bad_adv = ureq::post(&format!("{}/api/v1/advisories", reg_url)).send_json(&adv);
     match bad_adv {
-        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 400),
+        Err(ureq::Error::StatusCode(code)) => assert_eq!(code, 400),
         other => panic!("expected 400 for tampered advisory, got {:?}", other),
     }
 
@@ -2100,7 +2131,8 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
         ureq::get(&format!("{}/api/v1/constraints?q=Bounded", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     let con_arr = con_resp.as_array().unwrap();
     assert_eq!(con_arr.len(), 1);
@@ -2111,7 +2143,8 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
         ureq::get(&format!("{}/api/v1/packages/base-math/dependents", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     let dep_arr = dep_resp.as_array().unwrap();
     assert_eq!(dep_arr.len(), 2);
@@ -2121,7 +2154,8 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
         ureq::get(&format!("{}/api/v1/packages/top-app/1.0.0/graph", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     let nodes = graph_resp["nodes"].as_array().unwrap();
     let base_node = nodes.iter().find(|n| n["name"] == "base-math").unwrap();
@@ -2135,7 +2169,8 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
     ))
     .call()
     .unwrap()
-    .into_json()
+    .into_body()
+    .read_json()
     .unwrap();
     assert_eq!(diff_resp["compat"]["overall"], "strengthening");
     assert!(!diff_resp["file_diffs"].as_array().unwrap().is_empty());
@@ -2145,7 +2180,8 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
         ureq::get(&format!("{}/api/v1/packages/base-math/1.1.0/docs", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     assert!(docs_resp["readme"].as_str().unwrap().contains("base-math"));
     assert_eq!(docs_resp["modules"].as_array().unwrap().len(), 1);
@@ -2154,13 +2190,15 @@ fn test_v07_web_portal_graph_diff_docs_dependents_and_constraint_explorer() {
     let html = ureq::get(&format!("{}/", reg_url))
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(html.contains("view-constraints"));
     let js = ureq::get(&format!("{}/assets/loom.js", reg_url))
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(js.contains("renderInteractiveDag"));
     assert!(!js.contains("https://"));
@@ -2216,7 +2254,8 @@ fn test_v07_patch_cycle_regressions() {
     ))
     .call()
     .unwrap()
-    .into_json()
+    .into_body()
+    .read_json()
     .unwrap();
     assert!(deps_res.as_array().unwrap().is_empty());
 
@@ -2226,7 +2265,8 @@ fn test_v07_patch_cycle_regressions() {
     ))
     .call()
     .unwrap()
-    .into_json()
+    .into_body()
+    .read_json()
     .unwrap();
     assert_eq!(graph_res["root"], "@acme/portal-lib@1.0.0");
 
@@ -2236,7 +2276,8 @@ fn test_v07_patch_cycle_regressions() {
     ))
     .call()
     .unwrap()
-    .into_json()
+    .into_body()
+    .read_json()
     .unwrap();
     assert_eq!(docs_res["package"], "@acme/portal-lib");
 
@@ -2246,7 +2287,8 @@ fn test_v07_patch_cycle_regressions() {
     ))
     .call()
     .unwrap()
-    .into_json()
+    .into_body()
+    .read_json()
     .unwrap();
     assert_eq!(same_diff["compat"]["overall"], "preserving");
     assert!(same_diff["file_diffs"].as_array().unwrap().is_empty());
@@ -2256,7 +2298,8 @@ fn test_v07_patch_cycle_regressions() {
         ureq::get(&format!("{}/api/v1/packages?constraint=Bal(t)", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     assert_eq!(search_res["total"], 1);
 
@@ -2264,7 +2307,8 @@ fn test_v07_patch_cycle_regressions() {
     let con_res: serde_json::Value = ureq::get(&format!("{}/api/v1/constraints", reg_url))
         .call()
         .unwrap()
-        .into_json()
+        .into_body()
+        .read_json()
         .unwrap();
     let arr = con_res.as_array().unwrap();
     assert_eq!(arr.len(), 2);
@@ -2535,7 +2579,9 @@ fn test_v09_rc_completions_manpage_csp_nocolor_and_upgrade_drill() {
     // 3. CSP header check on GET /
     let home_resp = ureq::get(&format!("{}/", reg_url)).call().unwrap();
     let csp = home_resp
-        .header("Content-Security-Policy")
+        .headers()
+        .get("Content-Security-Policy")
+        .and_then(|v| v.to_str().ok())
         .expect("missing Content-Security-Policy header");
     assert!(csp.contains("default-src 'self'"));
     assert!(csp.contains("frame-ancestors 'none'"));
@@ -2811,7 +2857,8 @@ fn test_v100_package_class_taxonomy_end_to_end() {
     let stats: serde_json::Value = ureq::get(&format!("{}/api/v1/stats", reg_url))
         .call()
         .unwrap()
-        .into_json()
+        .into_body()
+        .read_json()
         .unwrap();
     assert_eq!(stats["total"], 3);
     assert_eq!(stats["by_class"]["knot"], 1);
@@ -2823,7 +2870,8 @@ fn test_v100_package_class_taxonomy_end_to_end() {
         ureq::get(&format!("{}/api/v1/search?class=knot", reg_url))
             .call()
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     assert_eq!(knot_search["total"], 1);
     assert_eq!(knot_search["packages"][0]["name"], "nonneg-knot");
@@ -2831,14 +2879,14 @@ fn test_v100_package_class_taxonomy_end_to_end() {
 
     // Invalid ?class=bogus must return 400 Bad Request
     let bad_cls = ureq::get(&format!("{}/api/v1/packages?class=bogus", reg_url)).call();
-    assert!(matches!(bad_cls, Err(ureq::Error::Status(400, _))));
+    assert!(matches!(bad_cls, Err(ureq::Error::StatusCode(400))));
 
     // 3. Verify X-Loom-Class header mismatch returns 400 Bad Request on PUT /api/v1/packages/publish
     let packed = loom_core::pack_package(&knot_dir).unwrap();
     let mismatch_res = ureq::put(&format!("{}/api/v1/packages/publish", reg_url))
-        .set("X-Loom-Class", "weave")
-        .send_bytes(&packed.bytes);
-    assert!(matches!(mismatch_res, Err(ureq::Error::Status(400, _))));
+        .header("X-Loom-Class", "weave")
+        .send(&packed.bytes);
+    assert!(matches!(mismatch_res, Err(ureq::Error::StatusCode(400))));
 
     // 4. Create a weave app depending on nonneg-knot and tick-strand; test search, info, tree, check, sbom
     let app_dir = tmp.path().join("ledger-weave");
@@ -3097,11 +3145,12 @@ fn test_v101_publish_preflight_and_github_workflow_scaffold() {
     // 2. POST /api/v1/packages/preflight succeeds for valid knot, fails on checksum mismatch
     let packed = loom_core::pack_package(&pkg_dir).unwrap();
     let pf_ok: serde_json::Value = ureq::post(&format!("{}/api/v1/packages/preflight", reg_url))
-        .set("X-Loom-Checksum", &packed.checksum)
-        .set("X-Loom-Class", "knot")
-        .send_bytes(&packed.bytes)
+        .header("X-Loom-Checksum", &packed.checksum)
+        .header("X-Loom-Class", "knot")
+        .send(&packed.bytes)
         .unwrap()
-        .into_json()
+        .into_body()
+        .read_json()
         .unwrap();
     assert_eq!(pf_ok["ready"], true);
     assert_eq!(pf_ok["class"], "knot");
@@ -3109,10 +3158,11 @@ fn test_v101_publish_preflight_and_github_workflow_scaffold() {
 
     let pf_bad_cksum: serde_json::Value =
         ureq::post(&format!("{}/api/v1/packages/preflight", reg_url))
-            .set("X-Loom-Checksum", &format!("blake3:{}", "0".repeat(64)))
-            .send_bytes(&packed.bytes)
+            .header("X-Loom-Checksum", &format!("blake3:{}", "0".repeat(64)))
+            .send(&packed.bytes)
             .unwrap()
-            .into_json()
+            .into_body()
+            .read_json()
             .unwrap();
     assert_eq!(pf_bad_cksum["ready"], false);
 
@@ -3127,9 +3177,10 @@ fn test_v101_publish_preflight_and_github_workflow_scaffold() {
     .success());
 
     let pf_dup: serde_json::Value = ureq::post(&format!("{}/api/v1/packages/preflight", reg_url))
-        .send_bytes(&packed.bytes)
+        .send(&packed.bytes)
         .unwrap()
-        .into_json()
+        .into_body()
+        .read_json()
         .unwrap();
     assert_eq!(pf_dup["ready"], false);
 
