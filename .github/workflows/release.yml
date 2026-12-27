@@ -28,7 +28,7 @@ jobs:
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Resolve release tag & verify Cargo.toml + CHANGELOG.md
         id: meta
         shell: bash
@@ -56,7 +56,7 @@ jobs:
     needs: [preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -76,7 +76,7 @@ jobs:
           - x86_64-unknown-linux-gnu
           - aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -104,7 +104,7 @@ jobs:
           cp -r spec "$DIR/"
           tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -C dist -czf "loom-${TAG}-${{ matrix.target }}.tar.gz" "loom-${TAG}-${{ matrix.target }}"
           sha256sum "loom-${TAG}-${{ matrix.target }}.tar.gz" > "loom-${TAG}-${{ matrix.target }}.tar.gz.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: archive-linux-${{ matrix.target }}
           path: |
@@ -116,7 +116,7 @@ jobs:
     needs: [preflight]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -138,7 +138,7 @@ jobs:
           Compress-Archive -Path $dir -DestinationPath $zip -Force
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: archive-windows-x86_64-pc-windows-msvc
           path: |
@@ -151,8 +151,8 @@ jobs:
     needs: [preflight, build-linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: archive-linux-x86_64-unknown-linux-gnu
           path: dist
@@ -173,8 +173,8 @@ jobs:
     needs: [preflight, build-windows]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: archive-windows-x86_64-pc-windows-msvc
           path: dist
@@ -194,7 +194,7 @@ jobs:
     needs: [preflight, verify-gate]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Generate deterministic CycloneDX SBOM
@@ -202,7 +202,7 @@ jobs:
           mkdir -p sbom
           cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core lock --offline
           cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out "$PWD/sbom/loom.cdx.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-sbom
           path: sbom/loom.cdx.json
@@ -214,12 +214,12 @@ jobs:
     needs: [verify-gate, smoke-test-linux, smoke-test-windows, sbom-generate]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: archive-*
           path: artifacts
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-sbom
           path: artifacts
@@ -234,7 +234,7 @@ jobs:
           else
             echo "Skipping keyless cosign outside GitHub OIDC environment"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: signed-release-bundle
           path: artifacts/*
@@ -246,8 +246,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: signed-release-bundle
           path: release-assets

@@ -20,7 +20,7 @@ jobs:
     name: Preflight & Workspace Graph
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify workspace metadata
         run: cargo metadata --locked --no-deps > /dev/null
@@ -36,7 +36,7 @@ jobs:
     needs: [preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -47,7 +47,7 @@ jobs:
     needs: [preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -59,7 +59,7 @@ jobs:
     needs: [preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Enforce forbid(unsafe_code) in core crates
@@ -80,7 +80,7 @@ jobs:
         # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p loom-core -p loom-resolver --locked
@@ -95,7 +95,7 @@ jobs:
         # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p loom-storage -p loom-server --locked
@@ -111,7 +111,7 @@ jobs:
         # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p loom --test integration --locked
@@ -121,7 +121,7 @@ jobs:
     needs: [clippy, unit-core-resolver]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p loom --test integration test_v100_conformance_suite_vectors --locked
@@ -140,7 +140,7 @@ jobs:
         # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Pack fixture twice and verify intra-OS bit-identity
@@ -154,7 +154,7 @@ jobs:
           test -n "$sum1"
           test "$sum1" = "$sum2"
           cmp -s target/det1.vylpkg target/det2.vylpkg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: determinism-${{ matrix.os }}
           path: target/pack-${{ matrix.os }}.json
@@ -165,7 +165,7 @@ jobs:
     needs: [determinism-pack]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: determinism-*
           merge-multiple: true
