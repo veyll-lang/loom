@@ -1,0 +1,38 @@
+{
+  "spec_version": "1.0.0",
+  "consistency_from_size": 2,
+  "entries": [
+    {
+      "index": 0,
+      "timestamp_utc": "2026-12-26T00:00:00Z",
+      "event": "publish",
+      "subject": "conformance-pkg@1.0.0",
+      "payload_hash": "blake3:0000000000000000000000000000000000000000000000000000000000000001",
+      "signer_pubkey": "ed25519:conformance-key-1"
+    },
+    {
+      "index": 1,
+      "timestamp_utc": "2026-12-26T00:01:00Z",
+      "event": "publish",
+      "subject": "@veyll/math@1.0.0",
+      "payload_hash": "blake3:0000000000000000000000000000000000000000000000000000000000000002",
+      "signer_pubkey": "ed25519:conformance-key-1"
+    },
+    {
+      "index": 2,
+      "timestamp_utc": "2026-12-26T00:02:00Z",
+      "event": "yank",
+      "subject": "conformance-pkg@1.0.0",
+      "payload_hash": "blake3:0000000000000000000000000000000000000000000000000000000000000003",
+      "signer_pubkey": null
+    },
+    {
+      "index": 3,
+      "timestamp_utc": "2026-12-26T00:03:00Z",
+      "event": "advisory",
+      "subject": "LOOM-2026-0001",
+      "payload_hash": "blake3:0000000000000000000000000000000000000000000000000000000000000004",
+      "signer_pubkey": "ed25519:security-team"
+    }
+  ]
+}

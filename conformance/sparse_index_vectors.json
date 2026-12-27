@@ -1,0 +1,46 @@
+{
+  "spec_version": "1.0.0",
+  "valid_names": [
+    {
+      "name": "a",
+      "prefix": "1",
+      "rel_path": "1/a"
+    },
+    {
+      "name": "ab",
+      "prefix": "2",
+      "rel_path": "2/ab"
+    },
+    {
+      "name": "foo",
+      "prefix": "3/f",
+      "rel_path": "3/f/foo"
+    },
+    {
+      "name": "chrono",
+      "prefix": "ch/ro",
+      "rel_path": "ch/ro/chrono"
+    },
+    {
+      "name": "@org/io",
+      "prefix": "@org/2",
+      "rel_path": "@org/2/io"
+    },
+    {
+      "name": "@veyll/math",
+      "prefix": "@veyll/ma/th",
+      "rel_path": "@veyll/ma/th/math"
+    }
+  ],
+  "invalid_names": [
+    "",
+    "Foo",
+    "-bad",
+    "_bad",
+    "a/b",
+    "@Org/pkg",
+    "@org/",
+    "@/pkg",
+    "a b"
+  ]
+}

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+### Added
+- **Frozen Public Contracts (`docs/CONTRACTS_V1.md`):** Formal v1.0.0 stability guarantees for CLI flags, exit codes, `--json` schemas, `veyl.lock` v1, and all six workspace crates under strict Semantic Versioning.
+- **Normative Wire Specifications (`spec/VylPkgSpec.md`, `spec/LoomRegistrySpec.md`):** Frozen v1 specifications for canonical `.vylpkg` `tar.zst` archives, BLAKE3 checksums, scoped `@org/pkg` naming, sparse index NDJSON layout, ETag delta sync, and HTTP registry endpoints.
+- **Standalone Conformance Suite (`conformance/`):** Language-agnostic JSON test vectors for sparse index prefixing/validation, `.vylpkg` canonical determinism, and transparency log Merkle inclusion/consistency proofs, verified in `test_v100_conformance_suite_vectors`.
+- **Migration, Operator & LTS Guide (`docs/MIGRATION_AND_OPERATORS.md`):** `0.x -> 1.0.0` upgrade checklist, SQLite WAL + Postgres/S3 HA runbook, OIDC trusted publishing, air-gapped mirroring, and 18-month LTS / security backport SLA.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

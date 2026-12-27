@@ -1,0 +1,22 @@
+{
+  "spec_version": "1.0.0",
+  "checksum_prefix": "blake3:",
+  "checksum_hex_length": 64,
+  "excluded_dirs": [
+    ".git",
+    "target",
+    ".veyll-cache"
+  ],
+  "cases": [
+    {
+      "id": "canonical-lf-vs-crlf",
+      "manifest_toml": "[package]\nname = \"conformance-pkg\"\nversion = \"1.0.0\"\nedition = \"2026\"\ndescription = \"Canonical archive test\"\n\n[constraints]\nmonotonic_clock = \"always(t >= prev(t))\"\n",
+      "source_rel_path": "src/lib.vyl",
+      "source_lf": "fn tick(t: Int) -> Int {\n    t + 1\n}\n",
+      "source_crlf": "fn tick(t: Int) -> Int {\r\n    t + 1\r\n}\r\n",
+      "expected_constraints": [
+        "monotonic_clock"
+      ]
+    }
+  ]
+}

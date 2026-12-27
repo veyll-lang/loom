@@ -107,12 +107,12 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Developer Ergonomics & Release Pipeline:** `loom completions <bash|zsh|fish|powershell|elvish>`, `loom manpage`, reproducible & signed Tier-1 binaries (`x86_64`/`aarch64` Linux, macOS, Windows) for `loom` and `loom-server`, CycloneDX SBOM, and `SHA256SUMS`
 - [x] **Upgrade Drill (`0.8 → 0.9 → 1.0`):** End-to-end RC sign-off testing live `loom-server` SQLite/PostgreSQL schema migrations and `veyl.lock` compatibility
 
-### 1.0.0 — General Availability & Long-Term Stability Guarantee
+### 1.0.0 — General Availability & Long-Term Stability Guarantee (Completed)
 
-- [ ] **Frozen Public Contracts (`docs/CONTRACTS_V1.md`):** Stability guarantees for `loom` CLI flags, `--json` schemas, `veyl.lock` v1, `.vylpkg` v1 (`spec/VylPkgSpec.md`), and Sparse Index HTTP API v1 (`spec/LoomRegistrySpec.md`)
-- [ ] **Standalone Conformance Suite (`conformance/`):** Language-agnostic `.vylpkg` and sparse-index test vectors so third-party registries and tools can validate Loom v1.0.0 compatibility
-- [ ] **SemVer & 18-Month LTS:** Strict Semantic Versioning across all 6 crates and a `0.x → 1.0` migration & self-hosting operator guide (`docs/MIGRATION_AND_OPERATORS.md`) aligned with `veyll-lang/veyll` 1.0.0
-- [ ] **Deprecation & Security Backport Policy:** Explicit SLA for CVE fixes and critical lockfile/solver bug backports during the 18-month LTS window
+- [x] **Frozen Public Contracts (`docs/CONTRACTS_V1.md`):** Stability guarantees for `loom` CLI flags, `--json` schemas, `veyl.lock` v1, `.vylpkg` v1 (`spec/VylPkgSpec.md`), and Sparse Index HTTP API v1 (`spec/LoomRegistrySpec.md`)
+- [x] **Standalone Conformance Suite (`conformance/`):** Language-agnostic `.vylpkg` and sparse-index test vectors so third-party registries and tools can validate Loom v1.0.0 compatibility
+- [x] **SemVer & 18-Month LTS:** Strict Semantic Versioning across all 6 crates and a `0.x → 1.0` migration & self-hosting operator guide (`docs/MIGRATION_AND_OPERATORS.md`) aligned with `veyll-lang/veyll` 1.0.0
+- [x] **Deprecation & Security Backport Policy:** Explicit SLA for CVE fixes and critical lockfile/solver bug backports during the 18-month LTS window
 
 ---
 

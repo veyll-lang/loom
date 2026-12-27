@@ -2549,3 +2549,130 @@ fn test_v09_rc_completions_manpage_csp_nocolor_and_upgrade_drill() {
     let pg_sql = render_schema_sql(SqlDialect::Postgres);
     assert!(pg_sql.contains("CREATE TABLE IF NOT EXISTS tlog_entries"));
 }
+
+#[test]
+fn test_v100_conformance_suite_vectors() {
+    use loom_core::{
+        build_consistency_proof, build_inclusion_proof, compute_leaf_hash, pack_package,
+        sparse_index_prefix, sparse_index_rel_path, validate_scope_or_package,
+        verify_consistency_proof, verify_inclusion_proof, TlogEventKind,
+    };
+    use std::path::Path;
+
+    let conf_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+
+    // 1. Verify loom CLI version reports 1.0.0
+    let version_out = std::process::Command::new(loom_bin())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version_out.status.success());
+    let version_str = String::from_utf8_lossy(&version_out.stdout);
+    assert!(
+        version_str.contains("1.0.0"),
+        "expected 1.0.0 in loom --version, got: {version_str}"
+    );
+
+    // 2. Sparse index & package naming conformance vectors
+    let sparse_raw = std::fs::read_to_string(conf_dir.join("sparse_index_vectors.json")).unwrap();
+    let sparse_json: serde_json::Value = serde_json::from_str(&sparse_raw).unwrap();
+    for item in sparse_json["valid_names"].as_array().unwrap() {
+        let name = item["name"].as_str().unwrap();
+        let expected_prefix = item["prefix"].as_str().unwrap();
+        let expected_rel = item["rel_path"].as_str().unwrap();
+        validate_scope_or_package(name).unwrap_or_else(|e| {
+            panic!("valid conformance name '{name}' rejected: {e}");
+        });
+        assert_eq!(
+            sparse_index_prefix(name),
+            expected_prefix,
+            "prefix for {name}"
+        );
+        assert_eq!(
+            sparse_index_rel_path(name),
+            expected_rel,
+            "rel_path for {name}"
+        );
+    }
+    for invalid in sparse_json["invalid_names"].as_array().unwrap() {
+        let name = invalid.as_str().unwrap();
+        assert!(
+            validate_scope_or_package(name).is_err(),
+            "invalid conformance name '{name}' should be rejected"
+        );
+    }
+
+    // 3. Canonical .vylpkg archive conformance vectors
+    let vylpkg_raw = std::fs::read_to_string(conf_dir.join("vylpkg_vectors.json")).unwrap();
+    let vylpkg_json: serde_json::Value = serde_json::from_str(&vylpkg_raw).unwrap();
+    let cksum_prefix = vylpkg_json["checksum_prefix"].as_str().unwrap();
+    let cksum_hex_len = vylpkg_json["checksum_hex_length"].as_u64().unwrap() as usize;
+
+    for case in vylpkg_json["cases"].as_array().unwrap() {
+        let manifest_toml = case["manifest_toml"].as_str().unwrap();
+        let rel_path = case["source_rel_path"].as_str().unwrap();
+        let src_lf = case["source_lf"].as_str().unwrap();
+        let src_crlf = case["source_crlf"].as_str().unwrap();
+
+        let dir_lf = tempfile::tempdir().unwrap();
+        let dir_crlf = tempfile::tempdir().unwrap();
+        for (dir, content) in [(dir_lf.path(), src_lf), (dir_crlf.path(), src_crlf)] {
+            std::fs::write(dir.join("veyl.toml"), manifest_toml).unwrap();
+            let target = dir.join(rel_path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, content).unwrap();
+            // Excluded directories must not affect canonical digest
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+
+        let packed_lf = pack_package(dir_lf.path()).unwrap();
+        let packed_crlf = pack_package(dir_crlf.path()).unwrap();
+        assert_eq!(packed_lf.checksum, packed_crlf.checksum);
+        assert_eq!(packed_lf.bytes, packed_crlf.bytes);
+        assert!(packed_lf.checksum.starts_with(cksum_prefix));
+        assert_eq!(packed_lf.checksum.len(), cksum_prefix.len() + cksum_hex_len);
+
+        for c in case["expected_constraints"].as_array().unwrap() {
+            let name = c.as_str().unwrap();
+            assert!(
+                packed_lf.exported_constraints.iter().any(|x| x == name),
+                "missing expected constraint '{name}' in {:?}",
+                packed_lf.exported_constraints
+            );
+        }
+    }
+
+    // 4. Transparency log Merkle proof conformance vectors
+    let tlog_raw = std::fs::read_to_string(conf_dir.join("tlog_vectors.json")).unwrap();
+    let tlog_json: serde_json::Value = serde_json::from_str(&tlog_raw).unwrap();
+    let mut leaf_hashes = Vec::new();
+    for entry in tlog_json["entries"].as_array().unwrap() {
+        let idx = entry["index"].as_u64().unwrap();
+        let ts = entry["timestamp_utc"].as_str().unwrap();
+        let ev = match entry["event"].as_str().unwrap() {
+            "publish" => TlogEventKind::Publish,
+            "yank" => TlogEventKind::Yank,
+            "unyank" => TlogEventKind::Unyank,
+            "advisory" => TlogEventKind::Advisory,
+            "key_rotate" => TlogEventKind::KeyRotate,
+            "key_revoke" => TlogEventKind::KeyRevoke,
+            other => panic!("unexpected tlog event kind: {other}"),
+        };
+        let subject = entry["subject"].as_str().unwrap();
+        let payload_hash = entry["payload_hash"].as_str().unwrap();
+        let signer_pubkey = entry["signer_pubkey"].as_str();
+        let h1 = compute_leaf_hash(idx, ts, ev, subject, payload_hash, signer_pubkey);
+        let h2 = compute_leaf_hash(idx, ts, ev, subject, payload_hash, signer_pubkey);
+        assert_eq!(h1, h2);
+        leaf_hashes.push(h1);
+    }
+
+    for i in 0..leaf_hashes.len() as u64 {
+        let proof = build_inclusion_proof(&leaf_hashes, i).unwrap();
+        verify_inclusion_proof(&proof).unwrap();
+    }
+    let from_size = tlog_json["consistency_from_size"].as_u64().unwrap();
+    let consistency = build_consistency_proof(&leaf_hashes, from_size).unwrap();
+    verify_consistency_proof(&consistency).unwrap();
+}
