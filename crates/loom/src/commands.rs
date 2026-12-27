@@ -83,7 +83,7 @@ fn make_federated_client(
     cache: LocalCache,
     offline: bool,
     config: &LoomConfig,
-) -> FederatedClient {
+) -> loom_resolver::MemoizedPackageIndex<FederatedClient> {
     let token = resolve_token(home, reg_url);
     let manifest_regs = load_workspace(dir)
         .ok()
@@ -91,14 +91,14 @@ fn make_federated_client(
         .map(|w| w.config.registries)
         .or_else(|| load_manifest(dir).ok().map(|m| m.registries))
         .unwrap_or_default();
-    FederatedClient::new(
+    loom_resolver::MemoizedPackageIndex::new(FederatedClient::new(
         reg_url,
         cache,
         offline,
         token,
         config.clone(),
         manifest_regs,
-    )
+    ))
 }
 
 fn resolve_target(

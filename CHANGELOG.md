@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
+### Performance
+- **Memoized Federated Index (`loom`)**: Wrapped `make_federated_client` in `loom_resolver::MemoizedPackageIndex` so `loom lock` and `loom check` memoize repeated index lookups across backtracking passes.
+
+### Tests
+- **Advisory File Lock Contention (`loom-storage`)**: Added `test_cache_file_lock_contention_and_release` verifying contention timeout and clean lockfile cleanup on drop.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

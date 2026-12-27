@@ -252,3 +252,20 @@ fn test_constant_time_eq_and_advisory_semver_validation() {
     };
     assert!(storage.add_advisory(good_adv).is_ok());
 }
+
+#[test]
+fn test_cache_file_lock_contention_and_release() {
+    use loom_storage::CacheFileLock;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let lock_path = tmp.path().join("pkg.lock");
+
+    let guard1 = CacheFileLock::acquire(&lock_path, Duration::from_millis(200)).unwrap();
+    assert!(CacheFileLock::acquire(&lock_path, Duration::from_millis(50)).is_err());
+    drop(guard1);
+
+    let guard2 = CacheFileLock::acquire(&lock_path, Duration::from_millis(200)).unwrap();
+    drop(guard2);
+    assert!(!lock_path.exists());
+}
