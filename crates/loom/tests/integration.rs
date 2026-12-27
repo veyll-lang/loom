@@ -2676,3 +2676,334 @@ fn test_v100_conformance_suite_vectors() {
     let consistency = build_consistency_proof(&leaf_hashes, from_size).unwrap();
     verify_consistency_proof(&consistency).unwrap();
 }
+
+#[test]
+fn test_v100_package_class_taxonomy_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Scaffold & publish one package of each class: knot, strand, weave, spool
+    let knot_dir = tmp.path().join("nonneg-knot");
+    assert!(run_loom(
+        &knot_dir,
+        &loom_home,
+        &reg_url,
+        &["init", "--name", "nonneg-knot", "--class", "knot", "--lib"]
+    )
+    .status
+    .success());
+    assert!(run_loom(
+        &knot_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let strand_dir = tmp.path().join("tick-strand");
+    assert!(run_loom(
+        &strand_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "init",
+            "--name",
+            "tick-strand",
+            "--class",
+            "strand",
+            "--lib"
+        ]
+    )
+    .status
+    .success());
+    assert!(run_loom(
+        &strand_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    let spool_dir = tmp.path().join("sarif-spool");
+    assert!(run_loom(
+        &spool_dir,
+        &loom_home,
+        &reg_url,
+        &["init", "--name", "sarif-spool", "--class", "spool", "--lib"]
+    )
+    .status
+    .success());
+    std::fs::write(
+        spool_dir.join("src/lib.vyl"),
+        "// Tooling/adapter weave\nfn format_report(v: Int) -> Int {\n  v\n}\n",
+    )
+    .unwrap();
+    assert!(run_loom(
+        &spool_dir,
+        &loom_home,
+        &reg_url,
+        &["publish", "--skip-verify"]
+    )
+    .status
+    .success());
+
+    // 2. Verify GET /api/v1/stats and ?class= filtering on /api/v1/packages and /api/v1/search
+    let stats: serde_json::Value = ureq::get(&format!("{}/api/v1/stats", reg_url))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(stats["total"], 3);
+    assert_eq!(stats["by_class"]["knot"], 1);
+    assert_eq!(stats["by_class"]["strand"], 1);
+    assert_eq!(stats["by_class"]["weave"], 1);
+    assert!(stats["by_class"].get("spool").is_none());
+
+    let knot_search: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/search?class=knot", reg_url))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+    assert_eq!(knot_search["total"], 1);
+    assert_eq!(knot_search["packages"][0]["name"], "nonneg-knot");
+    assert_eq!(knot_search["packages"][0]["class"], "knot");
+
+    // Invalid ?class=bogus must return 400 Bad Request
+    let bad_cls = ureq::get(&format!("{}/api/v1/packages?class=bogus", reg_url)).call();
+    assert!(matches!(bad_cls, Err(ureq::Error::Status(400, _))));
+
+    // 3. Verify X-Loom-Class header mismatch returns 400 Bad Request on PUT /api/v1/packages/publish
+    let packed = loom_core::pack_package(&knot_dir).unwrap();
+    let mismatch_res = ureq::put(&format!("{}/api/v1/packages/publish", reg_url))
+        .set("X-Loom-Class", "weave")
+        .send_bytes(&packed.bytes);
+    assert!(matches!(mismatch_res, Err(ureq::Error::Status(400, _))));
+
+    // 4. Create a weave app depending on nonneg-knot and tick-strand; test search, info, tree, check, sbom
+    let app_dir = tmp.path().join("ledger-weave");
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["init", "--name", "ledger-weave", "--class", "weave"]
+    )
+    .status
+    .success());
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &[
+            "add",
+            "nonneg-knot@^0.1.0",
+            "--require-constraint",
+            "NonNeg"
+        ]
+    )
+    .status
+    .success());
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["add", "tick-strand@^0.1.0"]
+    )
+    .status
+    .success());
+
+    let check_out = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["check", "--strict-classes"],
+    );
+    assert!(check_out.status.success());
+
+    let tree_knot = run_loom(&app_dir, &loom_home, &reg_url, &["tree", "--class", "knot"]);
+    assert!(tree_knot.status.success());
+    let tree_txt = String::from_utf8_lossy(&tree_knot.stdout);
+    assert!(tree_txt.contains("nonneg-knot@0.1.0 [knot]"));
+    assert!(!tree_txt.contains("tick-strand@0.1.0"));
+
+    let search_cli = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["search", "--class", "strand", "tick"],
+    );
+    assert!(search_cli.status.success());
+    assert!(String::from_utf8_lossy(&search_cli.stdout).contains("[strand]"));
+
+    let info_cli = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["info", "--json", "nonneg-knot"],
+    );
+    assert!(info_cli.status.success());
+    let info_json: serde_json::Value = serde_json::from_slice(&info_cli.stdout).unwrap();
+    assert_eq!(info_json["class"], "knot");
+
+    let sbom_cli = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["sbom", "--format", "cyclonedx", "--deterministic"],
+    );
+    assert!(sbom_cli.status.success());
+    let sbom_str = String::from_utf8_lossy(&sbom_cli.stdout);
+    assert!(sbom_str.contains("veyll:class"));
+
+    server.shutdown();
+}
+
+#[test]
+fn test_v101_doctor_self_update_reminders_and_uninstall() {
+    let tmp = tempfile::tempdir().unwrap();
+    let loom_home = tmp.path().join("loom-home");
+    std::fs::create_dir_all(&loom_home).unwrap();
+
+    // 1. `loom doctor --json`
+    let doc_out = std::process::Command::new(loom_bin())
+        .current_dir(tmp.path())
+        .env("LOOM_HOME", &loom_home)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_out.status.success());
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    assert_eq!(doc_json["healthy"], true);
+    let checks = doc_json["checks"].as_array().unwrap();
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "loom" && c["status"] == "ok"));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "loom_home" && c["status"] == "ok"));
+
+    // 2. Cached update-check.json triggers reminder on normal command, suppressed by LOOM_NO_UPDATE_CHECK / CI
+    std::fs::write(
+        loom_home.join("update-check.json"),
+        r#"{"latest_loom": "9.9.9"}"#,
+    )
+    .unwrap();
+
+    let proj = tmp.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let init_with_reminder = std::process::Command::new(loom_bin())
+        .current_dir(&proj)
+        .env("LOOM_HOME", &loom_home)
+        .env_remove("CI")
+        .env_remove("LOOM_NO_UPDATE_CHECK")
+        .args(["init", "--name", "rem-pkg"])
+        .output()
+        .unwrap();
+    assert!(init_with_reminder.status.success());
+    let stderr_str = String::from_utf8_lossy(&init_with_reminder.stderr);
+    assert!(
+        stderr_str.contains("Update available: loom") && stderr_str.contains("9.9.9"),
+        "expected update reminder on stderr, got: {stderr_str}"
+    );
+
+    let suppressed = std::process::Command::new(loom_bin())
+        .current_dir(&proj)
+        .env("LOOM_HOME", &loom_home)
+        .env("LOOM_NO_UPDATE_CHECK", "1")
+        .args(["cache", "stats"])
+        .output()
+        .unwrap();
+    assert!(suppressed.status.success());
+    assert!(
+        !String::from_utf8_lossy(&suppressed.stderr).contains("Update available"),
+        "reminder should be suppressed when LOOM_NO_UPDATE_CHECK=1"
+    );
+
+    // 3. `loom self-update --check --json` and `loom update --check`
+    let upd_json_out = std::process::Command::new(loom_bin())
+        .current_dir(&proj)
+        .env("LOOM_HOME", &loom_home)
+        .args(["self-update", "--check", "--json"])
+        .output()
+        .unwrap();
+    assert!(upd_json_out.status.success());
+    let upd_json: serde_json::Value = serde_json::from_slice(&upd_json_out.stdout).unwrap();
+    assert_eq!(upd_json["update_available"], true);
+    assert_eq!(upd_json["target"], "9.9.9");
+
+    let upd_alias = std::process::Command::new(loom_bin())
+        .current_dir(&proj)
+        .env("LOOM_HOME", &loom_home)
+        .args(["update", "--check"])
+        .output()
+        .unwrap();
+    assert!(upd_alias.status.success());
+    assert!(String::from_utf8_lossy(&upd_alias.stdout).contains("9.9.9"));
+
+    // 4. `loom uninstall` dry-run, --keep-cache, and full removal
+    let prefix = tmp.path().join("install-prefix");
+    let bin_dir = prefix.join("bin");
+    let cache_dir = prefix.join("cache");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let loom_exe = bin_dir.join(format!("loom{}", exe_suffix));
+    let server_exe = bin_dir.join(format!("loom-server{}", exe_suffix));
+    std::fs::write(&loom_exe, b"bin").unwrap();
+    std::fs::write(&server_exe, b"srv").unwrap();
+    std::fs::write(prefix.join("toolchain.json"), "{}").unwrap();
+    std::fs::write(cache_dir.join("marker.txt"), "keep").unwrap();
+
+    let dry = std::process::Command::new(loom_bin())
+        .env("LOOM_HOME", &loom_home)
+        .args([
+            "uninstall",
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(dry.status.success());
+    assert!(loom_exe.exists() && cache_dir.exists());
+
+    let keep_cache = std::process::Command::new(loom_bin())
+        .env("LOOM_HOME", &loom_home)
+        .args([
+            "uninstall",
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--keep-cache",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(keep_cache.status.success());
+    assert!(!loom_exe.exists());
+    assert!(!server_exe.exists());
+    assert!(cache_dir.exists());
+
+    let full = std::process::Command::new(loom_bin())
+        .env("LOOM_HOME", &loom_home)
+        .args(["uninstall", "--prefix", prefix.to_str().unwrap(), "--yes"])
+        .output()
+        .unwrap();
+    assert!(full.status.success());
+    assert!(!cache_dir.exists());
+}

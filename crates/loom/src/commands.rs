@@ -12,10 +12,11 @@ use loom_core::{
     compare_contracts, compute_contract_bundle_hash, compute_package_checksum,
     detect_lockfile_conflicts, extract_conflict_hints, inspect_archive, load_lockfile,
     load_manifest, load_workspace, pack_package_with_proofs, parse_constraint_signature,
-    sign_attestation, validate_package_name, validate_vyl_constraint_syntax,
-    verify_archive_checksum, write_lockfile, write_manifest, CompatLevel, ConstraintProofRecord,
-    ConstraintSignature, DependencySpec, DetailedDependency, LockedPackage, PackageMeta,
-    ProofBundle, ProofStatus, SemverBump, SigningKeyPair, VeylLockfile, VeylManifest, Workspace,
+    sign_attestation, validate_package_class_rules, validate_package_name,
+    validate_vyl_constraint_syntax, verify_archive_checksum, write_lockfile, write_manifest,
+    CompatLevel, ConstraintProofRecord, ConstraintSignature, DependencySpec, DetailedDependency,
+    LockedPackage, PackageClass, PackageMeta, ProofBundle, ProofStatus, SemverBump, SigningKeyPair,
+    VeylLockfile, VeylManifest, Workspace,
 };
 use loom_resolver::{
     diff_lockfiles, explain_why_constraint, explain_why_package, resolve_project,
@@ -38,7 +39,35 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
     let manifest_regs = load_manifest(dir).map(|m| m.registries).unwrap_or_default();
     let reg_url = config.resolve_registry_url(None, &manifest_regs, cli.registry.as_deref());
 
-    match cli.command {
+    let suppress_reminder = matches!(
+        &cli.command,
+        Command::Completions(_)
+            | Command::Manpage(_)
+            | Command::Doctor(_)
+            | Command::SelfUpdate(_)
+            | Command::Uninstall(_)
+            | Command::Serve(_)
+    ) || match &cli.command {
+        Command::Add(a) => a.json,
+        Command::Remove(a) => a.json,
+        Command::Install(a) => a.json,
+        Command::Lock(a) => a.json,
+        Command::Update(a) => a.json,
+        Command::Check(a) => a.json,
+        Command::Verify(a) => a.json,
+        Command::Tree(a) => matches!(a.format, crate::cli::TreeFormat::Json),
+        Command::Why(a) => a.json,
+        Command::Compat(a) => a.json,
+        Command::Pack(a) => a.json,
+        Command::Publish(a) => a.json,
+        Command::Yank(a) => a.json,
+        Command::Search(a) => a.json,
+        Command::Info(a) => a.json,
+        Command::Audit(a) => !matches!(a.format, crate::cli::AuditFormat::Text),
+        _ => false,
+    };
+
+    let res = match cli.command {
         Command::Init(args) => cmd_init(dir, args),
         Command::Add(args) => cmd_add(dir, &reg_url, &home, cache, args),
         Command::Remove(args) => cmd_remove(dir, &reg_url, &home, cache, args),
@@ -71,7 +100,26 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Completions(args) => cmd_completions(args),
         Command::Manpage(args) => cmd_manpage(dir, args),
         Command::Serve(args) => cmd_serve(args),
+        Command::Doctor(args) => crate::toolchain::cmd_doctor(&home, args.json),
+        Command::SelfUpdate(args) => crate::toolchain::cmd_self_update(
+            &home,
+            args.version,
+            args.force,
+            args.check,
+            args.json,
+        ),
+        Command::Uninstall(args) => crate::toolchain::cmd_uninstall(
+            &home,
+            args.prefix,
+            args.keep_cache,
+            args.yes,
+            args.dry_run,
+        ),
+    };
+    if res.is_ok() {
+        crate::toolchain::maybe_print_update_reminder(&home, suppress_reminder);
     }
+    res
 }
 
 fn make_client(reg_url: &str, home: &LoomHome, cache: LocalCache, offline: bool) -> RegistryClient {
@@ -178,14 +226,25 @@ fn cmd_init(dir: &Path, args: InitArgs) -> anyhow::Result<()> {
     validate_package_name(&name)?;
 
     let mut constraints = BTreeMap::new();
-    constraints.insert("NonNeg".to_string(), "forall t: State(t) >= 0".to_string());
+    match args.class {
+        PackageClass::Knot => {
+            constraints.insert("NonNeg".to_string(), "forall t: Value(t) >= 0".to_string());
+        }
+        PackageClass::Strand => {
+            constraints.insert("Bounded".to_string(), "forall t: Steps(t) >= 0".to_string());
+        }
+        PackageClass::Weave => {
+            constraints.insert("NonNeg".to_string(), "forall t: State(t) >= 0".to_string());
+        }
+    }
 
     let manifest = VeylManifest {
         package: PackageMeta {
             name: name.clone(),
             version: "0.1.0".to_string(),
             edition: "2026".to_string(),
-            description: format!("Veyll temporal module '{}'", name),
+            class: args.class,
+            description: format!("Veyll {} module '{}'", args.class, name),
             license: Some("MIT OR Apache-2.0".to_string()),
             repository: None,
             authors: Vec::new(),
@@ -198,20 +257,29 @@ fn cmd_init(dir: &Path, args: InitArgs) -> anyhow::Result<()> {
     };
     write_manifest(dir, &manifest)?;
 
-    let src_file = if args.lib && !args.bin {
+    let src_file = if (args.lib && !args.bin) || args.class == PackageClass::Knot {
         dir.join("src/lib.vyl")
     } else {
         dir.join("src/main.vyl")
     };
     if !src_file.exists() {
-        std::fs::write(
-            &src_file,
-            "state State(t) : Int = 0\n\nconstraint NonNeg {\n  forall t: State(t) >= 0\n}\n",
-        )?;
+        let starter = match args.class {
+            PackageClass::Knot => {
+                "// Pure constraint & invariant pack (knot)\nconstraint NonNeg {\n  forall t: Value(t) >= 0\n}\n"
+            }
+            PackageClass::Strand => {
+                "// Temporal state & reversible transition primitive (strand)\nstate Steps(t) : Int = 0\n\nconstraint Bounded {\n  forall t: Steps(t) >= 0\n}\n\nSteps(t) ~> Steps(t) + 1\n"
+            }
+            PackageClass::Weave => {
+                "// Verified domain module, math kernel, or tooling (weave)\nstate State(t) : Int = 0\n\nconstraint NonNeg {\n  forall t: State(t) >= 0\n}\n"
+            }
+        };
+        std::fs::write(&src_file, starter)?;
     }
 
     println!(
-        "● Initialized Veyll package '{}' in {}",
+        "● Initialized Veyll {} package '{}' in {}",
+        args.class,
         name,
         dir.display()
     );
@@ -455,6 +523,7 @@ fn cmd_lock(
                             version,
                             source: String::new(),
                             checksum: String::new(),
+                            class: PackageClass::default(),
                             exported_constraints: Vec::new(),
                             dependencies: Vec::new(),
                         },
@@ -481,6 +550,7 @@ fn cmd_lock(
             existing_lock: existing.clone(),
             upgrade_targets: None,
             allow_yanked_from_lock: true,
+            strict_classes: args.strict_classes,
             ..Default::default()
         },
         args.workspace,
@@ -531,6 +601,15 @@ fn cmd_update(
     cache: LocalCache,
     args: UpdateArgs,
 ) -> anyhow::Result<()> {
+    if args.self_update || args.check || args.version.is_some() {
+        return crate::toolchain::cmd_self_update(
+            home,
+            args.version,
+            args.force,
+            args.check,
+            args.json,
+        );
+    }
     let client = make_client(reg_url, home, cache, false);
     let existing = load_lockfile(dir).ok();
     let mut targets = BTreeSet::new();
@@ -590,6 +669,17 @@ fn cmd_check(
 ) -> anyhow::Result<()> {
     let client = make_federated_client(dir, reg_url, home, cache, false, config);
     let existing = load_lockfile(dir).ok();
+    let (_, member_dirs) = resolve_member_dirs(dir, args.workspace, args.package.as_deref())?;
+    let mut class_warnings = Vec::new();
+    for mdir in &member_dirs {
+        let m = load_manifest(mdir)?;
+        let cw = validate_package_class_rules(mdir, &m)?;
+        if args.strict_classes && !cw.is_empty() {
+            anyhow::bail!("✕ knot purity violation: {}", cw.join("; "));
+        }
+        class_warnings.extend(cw);
+    }
+
     let res = resolve_target(
         dir,
         &client,
@@ -597,6 +687,7 @@ fn cmd_check(
             existing_lock: existing,
             upgrade_targets: None,
             allow_yanked_from_lock: true,
+            strict_classes: args.strict_classes,
             ..Default::default()
         },
         args.workspace,
@@ -610,9 +701,13 @@ fn cmd_check(
                 "status": "ok",
                 "checks": res.constraint_checks,
                 "warnings": res.warnings,
+                "class_warnings": class_warnings,
             }))?
         );
     } else {
+        for cw in &class_warnings {
+            println!("▲ {}", cw);
+        }
         for w in &res.warnings {
             println!("{}", w);
         }
@@ -792,6 +887,7 @@ fn cmd_tree(dir: &Path, args: TreeArgs) -> anyhow::Result<()> {
         args.constraints,
         args.duplicates,
         ws_mode,
+        args.class,
     )?;
     print!("{}", rendered);
     Ok(())
@@ -1021,6 +1117,13 @@ fn cmd_pack(dir: &Path, cache: LocalCache, args: PackArgs) -> anyhow::Result<()>
     let mut packed_items = Vec::new();
 
     for mdir in &member_dirs {
+        let m = load_manifest(mdir)?;
+        let class_warnings = validate_package_class_rules(mdir, &m)?;
+        if !args.json {
+            for cw in &class_warnings {
+                println!("▲ {}", cw);
+            }
+        }
         let proof_opt = if args.with_proofs {
             let (bundle, cache_hit) = build_or_load_proof_bundle(mdir, &cache, false, true)?;
             if !args.json && cache_hit {
@@ -1226,7 +1329,12 @@ fn cmd_search(
     args: SearchArgs,
 ) -> anyhow::Result<()> {
     let client = make_client(reg_url, home, cache, false);
-    let res = client.search(&args.query, args.constraint.as_deref(), args.limit)?;
+    let res = client.search(
+        &args.query,
+        args.constraint.as_deref(),
+        args.class,
+        args.limit,
+    )?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&res)?);
     } else if res.packages.is_empty() {
@@ -1235,10 +1343,11 @@ fn cmd_search(
         for p in &res.packages {
             let marker = if p.yanked { "▲" } else { "●" };
             println!(
-                "{} {}@{} [{}] — {}",
+                "{} {}@{} [{}] [{}] — {}",
                 marker,
                 p.name,
                 p.latest_version,
+                p.class,
                 p.exported_constraints.join(", "),
                 p.description
             );
@@ -1263,6 +1372,7 @@ fn cmd_info(
         println!("{}", serde_json::to_string_pretty(&detail)?);
     } else {
         println!("● {} — {}", detail.name, detail.description);
+        println!("  Class: {}", detail.class);
         for v in &detail.versions {
             if ver.is_some_and(|want| want != v.vers) {
                 continue;
@@ -1643,6 +1753,7 @@ fn cmd_mirror(reg_url: &str, cache: LocalCache, args: MirrorArgs) -> anyhow::Res
                     out_dir: out,
                     allowlist: allowlist.into_iter().collect(),
                     denylist: denylist.into_iter().collect(),
+                    class_allowlist: BTreeSet::new(),
                 },
                 &cache,
             )?;

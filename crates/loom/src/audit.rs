@@ -1,5 +1,5 @@
 use crate::cli::AuditFormat;
-use loom_core::{Advisory, AdvisorySeverity, VeylLockfile};
+use loom_core::{Advisory, AdvisorySeverity, PackageClass, VeylLockfile};
 use loom_storage::RegistryClient;
 use semver::{Version, VersionReq};
 use serde::Serialize;
@@ -17,6 +17,7 @@ pub struct AuditFinding {
     pub severity: String,
     pub package: String,
     pub version: String,
+    pub class: PackageClass,
     pub id: String,
     pub message: String,
 }
@@ -45,6 +46,7 @@ pub fn run_audit(
                 severity: "high".to_string(),
                 package: pkg.name.clone(),
                 version: pkg.version.clone(),
+                class: pkg.class,
                 id: "LOOM-CKSUM-001".to_string(),
                 message: format!(
                     "Package {}@{} is missing a BLAKE3 checksum",
@@ -75,6 +77,7 @@ pub fn run_audit(
                         severity: adv.severity.to_string(),
                         package: pkg.name.clone(),
                         version: pkg.version.clone(),
+                        class: pkg.class,
                         id: adv.id.clone(),
                         message: format!("{}: {}", adv.title, adv.description),
                     });
@@ -99,6 +102,7 @@ pub fn run_audit(
                             severity: "medium".to_string(),
                             package: pkg.name.clone(),
                             version: pkg.version.clone(),
+                            class: pkg.class,
                             id: "LOOM-YANK-001".to_string(),
                             message: format!(
                                 "Version {}@{} is yanked{}",
@@ -123,6 +127,7 @@ pub fn run_audit(
                             severity: "high".to_string(),
                             package: pkg.name.clone(),
                             version: pkg.version.clone(),
+                            class: pkg.class,
                             id: "LOOM-PROV-001".to_string(),
                             message: format!(
                                 "Version {}@{} has neither proof receipt nor signed attestation",

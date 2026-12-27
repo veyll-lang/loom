@@ -1,6 +1,7 @@
 mod audit;
 mod cli;
 mod commands;
+mod toolchain;
 mod tree;
 
 use clap::Parser;

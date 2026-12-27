@@ -1,5 +1,5 @@
 use crate::cli::TreeFormat;
-use loom_core::VeylLockfile;
+use loom_core::{PackageClass, VeylLockfile};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn render_tree(
@@ -8,16 +8,18 @@ pub fn render_tree(
     show_constraints: bool,
     duplicates_only: bool,
     workspace_mode: bool,
+    class_filter: Option<PackageClass>,
 ) -> anyhow::Result<String> {
     match format {
         TreeFormat::Json => Ok(serde_json::to_string_pretty(lock)?),
-        TreeFormat::Dot => Ok(render_dot(lock, show_constraints)),
-        TreeFormat::Mermaid => Ok(render_mermaid(lock, show_constraints)),
+        TreeFormat::Dot => Ok(render_dot(lock, show_constraints, class_filter)),
+        TreeFormat::Mermaid => Ok(render_mermaid(lock, show_constraints, class_filter)),
         TreeFormat::Text => Ok(render_text(
             lock,
             show_constraints,
             duplicates_only,
             workspace_mode,
+            class_filter,
         )),
     }
 }
@@ -27,6 +29,7 @@ fn render_text(
     show_constraints: bool,
     duplicates_only: bool,
     workspace_mode: bool,
+    class_filter: Option<PackageClass>,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!("● {}\n", lock.root_package));
@@ -71,6 +74,7 @@ fn render_text(
             &parents,
             show_constraints,
             duplicates_only,
+            class_filter,
             &mut visited,
             &mut out,
         );
@@ -87,6 +91,7 @@ fn print_node<'a>(
     parents: &BTreeMap<&'a str, BTreeSet<&'a str>>,
     show_constraints: bool,
     duplicates_only: bool,
+    class_filter: Option<PackageClass>,
     visited: &mut BTreeSet<&'a str>,
     out: &mut String,
 ) {
@@ -94,7 +99,8 @@ fn print_node<'a>(
         return;
     };
     let is_diamond = parents.get(name).is_some_and(|p| p.len() > 1);
-    if duplicates_only && !is_diamond {
+    let class_mismatch = class_filter.is_some_and(|cf| pkg.class != cf);
+    if (duplicates_only && !is_diamond) || class_mismatch {
         for dep in &pkg.dependencies {
             print_node(
                 dep,
@@ -104,6 +110,7 @@ fn print_node<'a>(
                 parents,
                 show_constraints,
                 duplicates_only,
+                class_filter,
                 visited,
                 out,
             );
@@ -121,8 +128,8 @@ fn print_node<'a>(
     let dedup_suffix = if !visited.insert(name) { " (*)" } else { "" };
 
     out.push_str(&format!(
-        "{}{}{} {}@{}{}{}\n",
-        prefix, branch, marker, pkg.name, pkg.version, constraint_suffix, dedup_suffix
+        "{}{}{} {}@{} [{}]{}{}\n",
+        prefix, branch, marker, pkg.name, pkg.version, pkg.class, constraint_suffix, dedup_suffix
     ));
 
     if dedup_suffix.is_empty() {
@@ -137,6 +144,7 @@ fn print_node<'a>(
                 parents,
                 show_constraints,
                 duplicates_only,
+                class_filter,
                 visited,
                 out,
             );
@@ -144,7 +152,11 @@ fn print_node<'a>(
     }
 }
 
-fn render_dot(lock: &VeylLockfile, show_constraints: bool) -> String {
+fn render_dot(
+    lock: &VeylLockfile,
+    show_constraints: bool,
+    class_filter: Option<PackageClass>,
+) -> String {
     let mut out = String::from(
         "digraph loom {\n  rankdir=LR;\n  node [shape=box, fontname=\"JetBrains Mono\"];\n",
     );
@@ -162,15 +174,19 @@ fn render_dot(lock: &VeylLockfile, show_constraints: bool) -> String {
     }
 
     for (name, pkg) in &lock.packages {
+        if class_filter.is_some_and(|cf| pkg.class != cf) {
+            continue;
+        }
         let label = if show_constraints && !pkg.exported_constraints.is_empty() {
             format!(
-                "{}@{}\\n[{}]",
+                "{}@{} [{}]\\n[{}]",
                 pkg.name,
                 pkg.version,
+                pkg.class,
                 pkg.exported_constraints.join(", ")
             )
         } else {
-            format!("{}@{}", pkg.name, pkg.version)
+            format!("{}@{} [{}]", pkg.name, pkg.version, pkg.class)
         };
         out.push_str(&format!(
             "  \"{}\" [label=\"{}\"];\n",
@@ -196,7 +212,11 @@ fn render_dot(lock: &VeylLockfile, show_constraints: bool) -> String {
     out
 }
 
-fn render_mermaid(lock: &VeylLockfile, show_constraints: bool) -> String {
+fn render_mermaid(
+    lock: &VeylLockfile,
+    show_constraints: bool,
+    class_filter: Option<PackageClass>,
+) -> String {
     let mut out = String::from("flowchart LR\n");
     let root_id = sanitize_id(&lock.root_package);
     out.push_str(&format!("  {}[\"{}\"]\n", root_id, lock.root_package));
@@ -209,16 +229,20 @@ fn render_mermaid(lock: &VeylLockfile, show_constraints: bool) -> String {
     }
 
     for (name, pkg) in &lock.packages {
+        if class_filter.is_some_and(|cf| pkg.class != cf) {
+            continue;
+        }
         let nid = sanitize_id(name);
         let label = if show_constraints && !pkg.exported_constraints.is_empty() {
             format!(
-                "{}@{} [{}]",
+                "{}@{} [{}] [{}]",
                 pkg.name,
                 pkg.version,
+                pkg.class,
                 pkg.exported_constraints.join(", ")
             )
         } else {
-            format!("{}@{}", pkg.name, pkg.version)
+            format!("{}@{} [{}]", pkg.name, pkg.version, pkg.class)
         };
         out.push_str(&format!("  {}[\"{}\"]\n", nid, label));
         if !referenced.contains(name.as_str()) {

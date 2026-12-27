@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[command(
     name = "loom",
     version,
-    about = "Loom — Weave verified modules. Lock every constraint.",
+    about = "Package registry and constraint-aware dependency manager for Veyll.",
     long_about = "Official package registry, constraint-aware dependency resolver, and temporal module manager for Veyll."
 )]
 pub struct Cli {
@@ -87,6 +87,49 @@ pub enum Command {
     Manpage(ManpageArgs),
     /// Launch a self-hosted Loom registry + offline web portal
     Serve(ServeArgs),
+    /// Check Loom toolchain, companion tools (veyl, veyl-trace, loom-server), and LOOM_HOME health
+    Doctor(DoctorArgs),
+    /// Update Loom CLI & loom-server via loomup (or check for updates)
+    SelfUpdate(SelfUpdateArgs),
+    /// Uninstall Loom CLI, loom-server, and optional cache from LOOM_HOME
+    Uninstall(UninstallArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SelfUpdateArgs {
+    /// Target version tag (e.g. v1.0.1)
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Check for available updates without downloading
+    #[arg(long)]
+    pub check: bool,
+    /// Reinstall even if already at target version
+    #[arg(long)]
+    pub force: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Custom installation prefix (defaults to LOOM_PREFIX or LOOM_HOME)
+    #[arg(long)]
+    pub prefix: Option<PathBuf>,
+    /// Preserve ~/.loom/cache when uninstalling binaries
+    #[arg(long)]
+    pub keep_cache: bool,
+    /// Skip interactive confirmation prompt
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Print planned removals without modifying files
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -99,6 +142,8 @@ pub struct JsonArgs {
 pub struct InitArgs {
     #[arg(long)]
     pub name: Option<String>,
+    #[arg(long, default_value = "weave")]
+    pub class: loom_core::PackageClass,
     #[arg(long, conflicts_with = "bin")]
     pub lib: bool,
     #[arg(long, conflicts_with = "lib")]
@@ -152,6 +197,8 @@ pub struct LockArgs {
     pub offline: bool,
     #[arg(long)]
     pub workspace: bool,
+    #[arg(long)]
+    pub strict_classes: bool,
     #[arg(short = 'p', long = "package")]
     pub package: Option<String>,
     #[arg(long)]
@@ -163,6 +210,18 @@ pub struct UpdateArgs {
     pub package: Option<String>,
     #[arg(long)]
     pub dry_run: bool,
+    /// Update the Loom CLI toolchain itself via loomup
+    #[arg(long = "self", alias = "self-update")]
+    pub self_update: bool,
+    /// Check for available Loom CLI updates without installing
+    #[arg(long)]
+    pub check: bool,
+    /// Reinstall even if already at target version
+    #[arg(long)]
+    pub force: bool,
+    /// Target Loom CLI version tag for --self update
+    #[arg(long)]
+    pub version: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -171,6 +230,8 @@ pub struct UpdateArgs {
 pub struct CheckArgs {
     #[arg(long)]
     pub workspace: bool,
+    #[arg(long)]
+    pub strict_classes: bool,
     #[arg(short = 'p', long = "package")]
     pub package: Option<String>,
     #[arg(long)]
@@ -199,6 +260,7 @@ pub struct VerifyArgs {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum TreeFormat {
+    #[value(alias = "ascii")]
     Text,
     Dot,
     Mermaid,
@@ -213,6 +275,8 @@ pub struct TreeArgs {
     pub constraints: bool,
     #[arg(long)]
     pub workspace: bool,
+    #[arg(long)]
+    pub class: Option<loom_core::PackageClass>,
     #[arg(long, value_enum, default_value_t = TreeFormat::Text)]
     pub format: TreeFormat,
 }
@@ -292,6 +356,8 @@ pub struct SearchArgs {
     pub limit: usize,
     #[arg(long)]
     pub constraint: Option<String>,
+    #[arg(long)]
+    pub class: Option<loom_core::PackageClass>,
     #[arg(long)]
     pub json: bool,
 }
