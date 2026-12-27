@@ -86,7 +86,22 @@ pub struct UserAccount {
     pub name: String,
     pub provider: String,
     pub verified: bool,
+    pub bio: String,
+    pub website: String,
+    pub totp_enabled: bool,
+    pub has_password: bool,
     pub created_at: String,
+}
+
+/// Active developer session metadata (never includes raw session secret).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserSessionInfo {
+    pub id: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub last_seen_at: String,
+    pub user_agent: String,
+    pub current: bool,
 }
 
 /// Check whether `granted_scopes` permits `required_action` on optional `target`.
@@ -325,4 +340,204 @@ fn derive_password_digest(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32]
         state = *step.finalize().as_bytes();
     }
     state
+}
+
+const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// Generate a random 160-bit Base32-encoded TOTP secret (RFC 6238).
+pub fn generate_totp_secret() -> String {
+    let mut bytes = [0u8; 20];
+    OsRng.fill_bytes(&mut bytes);
+    base32_encode(&bytes)
+}
+
+/// Generate `count` single-use recovery codes (`XXXX-XXXX`) and their BLAKE3 hashes.
+pub fn generate_recovery_codes(count: usize) -> (Vec<String>, Vec<String>) {
+    let mut plain = Vec::with_capacity(count);
+    let mut hashed = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut bytes = [0u8; 4];
+        OsRng.fill_bytes(&mut bytes);
+        let h = hex::encode_upper(bytes);
+        let code = format!("{}-{}", &h[0..4], &h[4..8]);
+        let digest = blake3::hash(code.as_bytes()).to_hex().to_string();
+        plain.push(code);
+        hashed.push(digest);
+    }
+    (plain, hashed)
+}
+
+/// Build an `otpauth://` URI for authenticator apps.
+pub fn build_totp_uri(handle: &str, secret_b32: &str) -> String {
+    format!(
+        "otpauth://totp/Veyll%20Loom:{}?secret={}&issuer=Veyll%20Loom&digits=6&period=30",
+        handle, secret_b32
+    )
+}
+
+/// Compute a 6-digit TOTP code at `unix_secs` (30s period, SHA-1).
+pub fn totp_code_at(secret_b32: &str, unix_secs: u64) -> Option<String> {
+    let key = base32_decode(secret_b32)?;
+    if key.is_empty() {
+        return None;
+    }
+    let counter = unix_secs / 30;
+    let mac = hmac_sha1(&key, &counter.to_be_bytes());
+    let offset = (mac[19] & 0x0f) as usize;
+    let bin = ((u32::from(mac[offset]) & 0x7f) << 24)
+        | (u32::from(mac[offset + 1]) << 16)
+        | (u32::from(mac[offset + 2]) << 8)
+        | u32::from(mac[offset + 3]);
+    Some(format!("{:06}", bin % 1_000_000))
+}
+
+/// Verify a 6-digit TOTP code with +/- 1 step (30s) clock-skew tolerance.
+pub fn verify_totp_code(secret_b32: &str, code: &str, unix_secs: u64) -> bool {
+    let clean: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+    if clean.len() != 6 {
+        return false;
+    }
+    for delta in [-30i64, 0, 30] {
+        let ts = if delta < 0 {
+            unix_secs.saturating_sub(delta.unsigned_abs())
+        } else {
+            unix_secs.saturating_add(delta as u64)
+        };
+        if let Some(expected) = totp_code_at(secret_b32, ts) {
+            if constant_time_eq(clean.as_bytes(), expected.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn base32_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    let mut buf: u16 = 0;
+    let mut bits: u8 = 0;
+    for &b in data {
+        buf = (buf << 8) | u16::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(BASE32_ALPHABET[((buf >> bits) & 0x1f) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(BASE32_ALPHABET[((buf << (5 - bits)) & 0x1f) as usize] as char);
+    }
+    out
+}
+
+fn base32_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in s.bytes() {
+        if b == b'=' || b == b' ' || b == b'-' {
+            continue;
+        }
+        let val = match b.to_ascii_uppercase() {
+            b'A'..=b'Z' => b - b'A',
+            b'2'..=b'7' => b - b'2' + 26,
+            _ => return None,
+        };
+        buf = (buf << 5) | u32::from(val);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn hmac_sha1(key: &[u8], msg: &[u8]) -> [u8; 20] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha1_digest(key);
+        k[..20].copy_from_slice(&hashed);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Vec::with_capacity(64 + msg.len());
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(msg);
+    let inner_hash = sha1_digest(&inner);
+
+    let mut outer = Vec::with_capacity(64 + 20);
+    outer.extend_from_slice(&opad);
+    outer.extend_from_slice(&inner_hash);
+    sha1_digest(&outer)
+}
+
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x67452301;
+    let mut h1: u32 = 0xEFCDAB89;
+    let mut h2: u32 = 0x98BADCFE;
+    let mut h3: u32 = 0x10325476;
+    let mut h4: u32 = 0xC3D2E1F0;
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
 }
