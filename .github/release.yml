@@ -1,0 +1,39 @@
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+    authors:
+      - dependabot[bot]
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+    - title: Features
+      labels:
+        - feat
+        - enhancement
+        - crate:core
+        - crate:resolver
+        - crate:storage
+        - crate:server
+        - crate:web
+        - crate:cli
+    - title: Security & Supply Chain
+      labels:
+        - security
+    - title: Bug Fixes
+      labels:
+        - fix
+        - bug
+    - title: Documentation & Specifications
+      labels:
+        - docs
+        - spec
+    - title: CI, Deployment & Dependencies
+      labels:
+        - ci
+        - deploy
+        - dependencies
+    - title: Other Changes
+      labels:
+        - '*'

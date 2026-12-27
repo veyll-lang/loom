@@ -1,0 +1,39 @@
+crate:core:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/loom-core/**']
+
+crate:resolver:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/loom-resolver/**']
+
+crate:storage:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/loom-storage/**']
+
+crate:server:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/loom-server/**']
+
+crate:web:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/loom-web/**']
+
+crate:cli:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/loom/**']
+
+spec:
+  - changed-files:
+      - any-glob-to-any-file: ['spec/**', 'conformance/**']
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file: ['docs/**', 'README.md', 'CHANGELOG.md', 'ROADMAP.md', 'PATCHES.md']
+
+deploy:
+  - changed-files:
+      - any-glob-to-any-file: ['Dockerfile', 'render.yaml', '.env.example', 'scripts/**']
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**']

@@ -1,0 +1,21 @@
+# Default owners for Veyll Loom
+* @veyll-lang/maintainers
+
+# Core, Resolver & Storage
+/crates/loom-core/ @veyll-lang/maintainers
+/crates/loom-resolver/ @veyll-lang/maintainers
+/crates/loom-storage/ @veyll-lang/maintainers
+
+# Registry Server, Web Portal & CLI
+/crates/loom-server/ @veyll-lang/maintainers
+/crates/loom-web/ @veyll-lang/maintainers
+/crates/loom/ @veyll-lang/maintainers
+
+# Specifications, Conformance, Fixtures, Installers & Deployment
+/spec/ @veyll-lang/maintainers
+/conformance/ @veyll-lang/maintainers
+/fixtures/ @veyll-lang/maintainers
+/scripts/ @veyll-lang/maintainers
+/Dockerfile @veyll-lang/maintainers
+/render.yaml @veyll-lang/maintainers
+/.github/ @veyll-lang/maintainers

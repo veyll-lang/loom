@@ -1,0 +1,53 @@
+name: Docker Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'render.yaml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/loom-core/**'
+      - 'crates/loom-resolver/**'
+      - 'crates/loom-storage/**'
+      - 'crates/loom-web/**'
+      - 'crates/loom-server/**'
+      - '.github/workflows/docker.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'render.yaml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/loom-core/**'
+      - 'crates/loom-resolver/**'
+      - 'crates/loom-storage/**'
+      - 'crates/loom-web/**'
+      - 'crates/loom-server/**'
+      - '.github/workflows/docker.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-build:
+    name: Verify loom-server Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: veyll-loom-registry:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-test container binary
+        run: docker run --rm --entrypoint /usr/local/bin/loom-server veyll-loom-registry:ci --help > /dev/null
