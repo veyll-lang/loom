@@ -30,14 +30,16 @@ pub use error::LoomError;
 pub use index::{
     format_unix_rfc3339, sparse_index_prefix, sparse_index_rel_path, utc_now_plus_secs_rfc3339,
     utc_now_rfc3339, utc_now_unix_secs, Advisory, AdvisorySeverity, IndexDep, IndexEntry,
-    DEFAULT_REGISTRY_URL,
+    SearchQuery, DEFAULT_REGISTRY_URL,
 };
 pub use manifest::{
-    collect_exported_constraints, compute_package_checksum, detect_lockfile_conflicts,
-    extract_conflict_hints, load_lockfile, load_manifest, normalize_manifest, normalize_rel_path,
-    scan_vyl_constraints, split_package_scope, validate_package_name, validate_scope_or_package,
-    write_lockfile, write_manifest, DependencySpec, DetailedDependency, LockedPackage, PackageMeta,
-    VeylLockfile, VeylManifest,
+    check_knot_purity, collect_exported_constraints, compute_package_checksum,
+    detect_lockfile_conflicts, extract_conflict_hints, infer_package_class,
+    infer_package_class_from_dir, load_lockfile, load_manifest, normalize_manifest,
+    normalize_rel_path, scan_vyl_constraints, split_package_scope, validate_package_class_rules,
+    validate_package_name, validate_scope_or_package, write_lockfile, write_manifest,
+    DependencySpec, DetailedDependency, LockedPackage, PackageClass, PackageMeta, VeylLockfile,
+    VeylManifest,
 };
 pub use pkg::{
     extract_archive_text_files, inspect_archive, inspect_archive_with_limit, pack_package,

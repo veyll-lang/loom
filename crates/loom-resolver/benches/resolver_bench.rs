@@ -20,6 +20,7 @@ fn bench_resolver_scale(c: &mut Criterion) {
         idx.add_entry(IndexEntry {
             name,
             vers: "1.0.0".to_string(),
+            class: Default::default(),
             deps,
             cksum: format!("blake3:{}", "a".repeat(64)),
             exported_constraints: vec!["Inv".to_string()],

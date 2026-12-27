@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::attestation::{MultiSigAttestation, PackageAttestation};
+use crate::manifest::PackageClass;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,6 +25,8 @@ pub struct IndexEntry {
     pub name: String,
     pub vers: String,
     #[serde(default)]
+    pub class: PackageClass,
+    #[serde(default)]
     pub deps: Vec<IndexDep>,
     pub cksum: String,
     #[serde(default)]
@@ -45,6 +48,18 @@ pub struct IndexEntry {
     pub tlog_index: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multisig: Option<MultiSigAttestation>,
+}
+
+/// Structured registry search query parameters.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchQuery {
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub constraint: Option<String>,
+    #[serde(default)]
+    pub class: Option<PackageClass>,
+    pub limit: usize,
 }
 
 /// Compute the Cargo-style sparse index prefix for a package name (supporting `@org/pkg`).

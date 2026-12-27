@@ -6,7 +6,8 @@ use crate::contracts::{
 };
 use crate::error::LoomError;
 use crate::manifest::{
-    extract_constraints_from_source, is_ignored_dir, load_manifest, VeylManifest,
+    extract_constraints_from_source, infer_package_class, is_ignored_dir, load_manifest,
+    PackageClass, VeylManifest,
 };
 use crate::proof::ProofBundle;
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,6 +83,8 @@ pub struct PackedArchive {
     pub bytes: Vec<u8>,
     pub checksum: String,
     pub manifest: VeylManifest,
+    pub inferred_class: PackageClass,
+    pub classification_reason: String,
     pub exported_constraints: BTreeSet<String>,
     pub contract_signatures: BTreeMap<String, ConstraintSignature>,
     pub proof_bundle: Option<ProofBundle>,
@@ -101,6 +104,8 @@ pub struct UnpackReport {
 pub struct ArchiveInspection {
     pub checksum: String,
     pub manifest: VeylManifest,
+    pub inferred_class: PackageClass,
+    pub classification_reason: String,
     pub exported_constraints: BTreeSet<String>,
     pub contract_signatures: BTreeMap<String, ConstraintSignature>,
     pub proof_bundle: Option<ProofBundle>,
@@ -222,11 +227,23 @@ pub fn pack_package_with_proofs(
         "blake3:{}",
         hex::encode(blake3::hash(&compressed).as_bytes())
     );
+    let source_texts: Vec<(String, String)> = entries_map
+        .iter()
+        .filter(|(rel, _)| rel.ends_with(".vyl") || rel.ends_with(".vylspec"))
+        .filter_map(|(rel, bytes)| {
+            std::str::from_utf8(bytes)
+                .ok()
+                .map(|s| (rel.clone(), s.to_string()))
+        })
+        .collect();
+    let (inferred_class, classification_reason) = infer_package_class(&manifest, &source_texts);
 
     Ok(PackedArchive {
         bytes: compressed,
         checksum,
         manifest,
+        inferred_class,
+        classification_reason,
         exported_constraints,
         contract_signatures,
         proof_bundle: proofs.cloned(),
@@ -363,6 +380,7 @@ pub fn inspect_archive_with_limit(
     let mut exported_constraints = BTreeSet::new();
     let mut contract_signatures = BTreeMap::new();
     let mut proof_bundle: Option<ProofBundle> = None;
+    let mut source_texts: Vec<(String, String)> = Vec::new();
 
     for (idx, entry_res) in archive.entries()?.enumerate() {
         if idx >= MAX_ARCHIVE_FILES {
@@ -403,8 +421,9 @@ pub fn inspect_archive_with_limit(
             let bundle: ProofBundle = serde_json::from_slice(&content)?;
             bundle.verify_integrity()?;
             proof_bundle = Some(bundle);
-        } else if rel_str.ends_with(".vyl") {
+        } else if rel_str.ends_with(".vyl") || rel_str.ends_with(".vylspec") {
             if let Ok(src) = std::str::from_utf8(&content) {
+                source_texts.push((rel_str.clone(), src.to_string()));
                 extract_constraints_from_source(src, &mut exported_constraints);
                 if let Ok(blocks) = extract_constraint_blocks(src) {
                     for (c_name, c_body) in blocks {
@@ -420,10 +439,13 @@ pub fn inspect_archive_with_limit(
     let manifest = manifest_opt.ok_or_else(|| {
         LoomError::InvalidArchive("archive does not contain veyl.toml".to_string())
     })?;
+    let (inferred_class, classification_reason) = infer_package_class(&manifest, &source_texts);
 
     Ok(ArchiveInspection {
         checksum,
         manifest,
+        inferred_class,
+        classification_reason,
         exported_constraints,
         contract_signatures,
         proof_bundle,

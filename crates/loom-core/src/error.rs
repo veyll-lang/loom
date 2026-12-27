@@ -31,6 +31,9 @@ pub enum LoomError {
     #[error("Invalid package name '{0}': must start with ASCII alphanumeric and contain only [a-z0-9_-]")]
     InvalidPackageName(String),
 
+    #[error("Invalid package class '{0}': valid classes are knot, strand, weave")]
+    InvalidPackageClass(String),
+
     #[error("Manifest not found at '{0}'")]
     ManifestNotFound(String),
 

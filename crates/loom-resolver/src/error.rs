@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use loom_core::LoomError;
+use loom_core::{LoomError, PackageClass};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use thiserror::Error;
@@ -16,6 +16,15 @@ pub enum ResolveError {
 
     #[error("Registry index error for '{package}': {message}")]
     IndexError { package: String, message: String },
+
+    #[error("✕ {message}")]
+    ClassLayeringViolation {
+        parent: String,
+        parent_class: PackageClass,
+        dependency: String,
+        dependency_class: PackageClass,
+        message: String,
+    },
 }
 
 impl From<ConflictReport> for ResolveError {
@@ -140,6 +149,13 @@ pub enum ResolutionWarning {
         package: String,
         source: String,
     },
+    ClassLayering {
+        parent: String,
+        parent_class: PackageClass,
+        dependency: String,
+        dependency_class: PackageClass,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for ResolutionWarning {
@@ -172,6 +188,7 @@ impl std::fmt::Display for ResolutionWarning {
                 "▲ Dependency '{}' overridden by [patch] ({})",
                 package, source
             ),
+            ResolutionWarning::ClassLayering { message, .. } => write!(f, "▲ {}", message),
         }
     }
 }

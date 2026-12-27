@@ -296,6 +296,7 @@ pub invariant PublicMonotonic { forall t: X(t + 1) >= X(t) }
             name: "norm-pkg".to_string(),
             version: "0.1.0".to_string(),
             edition: "2026".to_string(),
+            class: Default::default(),
             description: String::new(),
             license: None,
             repository: None,
@@ -550,6 +551,7 @@ fn test_multisig_key_revocation_signed_advisory_and_sboms() {
             version: "1.0.0".to_string(),
             source: "registry+https://loom.veyll.org".to_string(),
             checksum: cksum,
+            class: Default::default(),
             exported_constraints: vec!["NonNeg".to_string()],
             dependencies: vec![],
         },
@@ -627,4 +629,71 @@ fn test_decompression_bomb_ratio_and_streaming_unpack() {
         unpack_package_streaming(&packed.bytes, out_tiny.path(), Some(&packed.checksum), 64)
             .is_err()
     );
+}
+
+#[test]
+fn test_package_class_parsing_defaults_and_knot_purity() {
+    use loom_core::{
+        check_knot_purity, infer_package_class, PackageClass, VeylLockfile, VeylManifest,
+    };
+    use std::str::FromStr;
+
+    assert_eq!(PackageClass::default(), PackageClass::Weave);
+    assert_eq!(PackageClass::from_str("KNOT").unwrap(), PackageClass::Knot);
+    assert_eq!(
+        PackageClass::from_str("strand").unwrap(),
+        PackageClass::Strand
+    );
+    assert_eq!(
+        PackageClass::from_str("Weave").unwrap(),
+        PackageClass::Weave
+    );
+    // Legacy `spool` maps seamlessly to `weave`
+    assert_eq!(
+        PackageClass::from_str("spool").unwrap(),
+        PackageClass::Weave
+    );
+    let err = PackageClass::from_str("unknown").unwrap_err().to_string();
+    assert!(err.contains("knot, strand, weave"));
+
+    // Legacy veyl.toml without `class` defaults to `weave`, and `spool` deserializes as `weave`
+    let legacy_toml = "[package]\nname = \"legacy-pkg\"\nversion = \"0.1.0\"\n";
+    let parsed: VeylManifest = toml::from_str(legacy_toml).unwrap();
+    assert_eq!(parsed.package.class, PackageClass::Weave);
+
+    let spool_toml = "[package]\nname = \"tool-pkg\"\nversion = \"0.1.0\"\nclass = \"spool\"\n";
+    let parsed_spool: VeylManifest = toml::from_str(spool_toml).unwrap();
+    assert_eq!(parsed_spool.package.class, PackageClass::Weave);
+
+    // Legacy veyl.lock without `class` defaults to `weave`
+    let legacy_lock = r#"
+version = 1
+root_package = "app@0.1.0"
+root_checksum = "blake3:0000"
+
+[packages.dep]
+name = "dep"
+version = "0.1.0"
+source = "registry+https://loom.veyll.org"
+checksum = "blake3:1111"
+"#;
+    let lock: VeylLockfile = toml::from_str(legacy_lock).unwrap();
+    assert_eq!(lock.packages["dep"].class, PackageClass::Weave);
+
+    // Knot purity scanner catches mutable transitions / side effects
+    let pure_src = vec![(
+        "src/lib.vyl".to_string(),
+        "constraint NonNeg { forall t: X(t) >= 0 }\n".to_string(),
+    )];
+    assert!(check_knot_purity(&pure_src).is_empty());
+    let (cls_knot, _) = infer_package_class(&parsed, &pure_src);
+    assert_eq!(cls_knot, PackageClass::Knot);
+
+    let impure_src = vec![(
+        "src/lib.vyl".to_string(),
+        "state X(t) : Int = 0\nX(t) ~> X(t) + 1\n".to_string(),
+    )];
+    assert!(!check_knot_purity(&impure_src).is_empty());
+    let (cls_strand, _) = infer_package_class(&parsed, &impure_src);
+    assert_eq!(cls_strand, PackageClass::Strand);
 }

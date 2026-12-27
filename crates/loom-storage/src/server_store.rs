@@ -9,12 +9,12 @@ use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
 use crate::error::StorageError;
 use crate::migrations::{migrate_up, open_sqlite_wal};
 use loom_core::{
-    build_consistency_proof, build_inclusion_proof, compute_leaf_hash, inspect_archive_with_limit,
-    merkle_root, split_package_scope, utc_now_plus_secs_rfc3339, utc_now_rfc3339,
-    utc_now_unix_secs, verify_advisory_signature, verify_attestation, verify_multisig_attestation,
-    Advisory, ConsistencyProof, InclusionProof, IndexDep, IndexEntry, MaintainerKeyRecord,
-    MultiSigAttestation, PackageAttestation, TlogCheckpoint, TlogEntry, TlogEventKind,
-    MAX_UNPACKED_ARCHIVE_BYTES,
+    build_consistency_proof, build_inclusion_proof, check_knot_purity, compute_leaf_hash,
+    extract_archive_text_files, inspect_archive_with_limit, merkle_root, split_package_scope,
+    utc_now_plus_secs_rfc3339, utc_now_rfc3339, utc_now_unix_secs, verify_advisory_signature,
+    verify_attestation, verify_multisig_attestation, Advisory, ConsistencyProof, InclusionProof,
+    IndexDep, IndexEntry, MaintainerKeyRecord, MultiSigAttestation, PackageAttestation,
+    PackageClass, TlogCheckpoint, TlogEntry, TlogEventKind, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -62,6 +62,12 @@ pub struct HealthStats {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClassStats {
+    pub total: usize,
+    pub by_class: BTreeMap<PackageClass, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReverseDepRecord {
     pub package: String,
     pub version: String,
@@ -74,6 +80,8 @@ pub struct GraphNode {
     pub id: String,
     pub name: String,
     pub version: String,
+    #[serde(default)]
+    pub class: PackageClass,
     pub depth: usize,
     pub yanked: bool,
     pub diamond: bool,
@@ -148,6 +156,8 @@ pub struct ServerStorageConfig {
     pub blob_store: Option<BlobStoreConfig>,
     pub max_unpacked_bytes: u64,
     pub audit_log_path: Option<PathBuf>,
+    pub strict_knot_purity: bool,
+    pub strict_class_immutability: bool,
 }
 
 impl Default for ServerStorageConfig {
@@ -157,6 +167,8 @@ impl Default for ServerStorageConfig {
             blob_store: None,
             max_unpacked_bytes: MAX_UNPACKED_ARCHIVE_BYTES,
             audit_log_path: None,
+            strict_knot_purity: false,
+            strict_class_immutability: false,
         }
     }
 }
@@ -169,6 +181,8 @@ pub struct ServerStorage {
     max_unpacked_bytes: u64,
     audit_log_path: Option<PathBuf>,
     audit_file_lock: Mutex<()>,
+    strict_knot_purity: bool,
+    strict_class_immutability: bool,
 }
 
 impl ServerStorage {
@@ -203,6 +217,8 @@ impl ServerStorage {
             max_unpacked_bytes: config.max_unpacked_bytes,
             audit_log_path: config.audit_log_path,
             audit_file_lock: Mutex::new(()),
+            strict_knot_purity: config.strict_knot_purity,
+            strict_class_immutability: config.strict_class_immutability,
         })
     }
 
@@ -800,6 +816,51 @@ impl ServerStorage {
         if let Some(bundle) = &inspection.proof_bundle {
             bundle.verify_integrity()?;
         }
+        let pkg_class = if inspection.manifest.package.class == PackageClass::Weave {
+            inspection.inferred_class
+        } else {
+            inspection.manifest.package.class
+        };
+        if self.strict_knot_purity && pkg_class == PackageClass::Knot {
+            let text_files = extract_archive_text_files(archive_bytes)?;
+            let src_vec: Vec<(String, String)> = text_files.into_iter().collect();
+            let purity_issues = check_knot_purity(&src_vec);
+            if !purity_issues.is_empty() {
+                return Err(StorageError::InvalidInput(format!(
+                    "knot purity violation: {}",
+                    purity_issues.join("; ")
+                )));
+            }
+        }
+        if self.strict_class_immutability {
+            let prev_raw: Option<String> = {
+                let conn = self.conn.lock().unwrap();
+                conn.query_row(
+                    "SELECT index_json FROM versions WHERE package_name = ?1 ORDER BY seq DESC LIMIT 1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .optional()?
+            };
+            if let Some(raw) = prev_raw {
+                if let Ok(prev_entry) = serde_json::from_str::<IndexEntry>(&raw) {
+                    if prev_entry.class != pkg_class {
+                        let new_major = semver::Version::parse(&vers).map(|v| v.major).unwrap_or(0);
+                        let old_major = semver::Version::parse(&prev_entry.vers)
+                            .map(|v| v.major)
+                            .unwrap_or(0);
+                        if new_major <= old_major {
+                            return Err(StorageError::ClassChangeConflict {
+                                name: name.clone(),
+                                version: vers.clone(),
+                                previous_class: prev_entry.class.to_string(),
+                                new_class: pkg_class.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
 
         let deps: Vec<IndexDep> = inspection
             .manifest
@@ -833,6 +894,7 @@ impl ServerStorage {
         let mut entry = IndexEntry {
             name: name.clone(),
             vers: vers.clone(),
+            class: pkg_class,
             deps,
             cksum: inspection.checksum.clone(),
             exported_constraints: inspection.exported_constraints.into_iter().collect(),
@@ -995,6 +1057,7 @@ impl ServerStorage {
         &self,
         query: &str,
         constraint: Option<&str>,
+        class_filter: Option<PackageClass>,
         limit: usize,
     ) -> Result<SearchResponse, StorageError> {
         let conn = self.conn.lock().unwrap();
@@ -1047,9 +1110,15 @@ impl ServerStorage {
                     continue;
                 }
             }
+            if let Some(cf) = class_filter {
+                if latest.class != cf {
+                    continue;
+                }
+            }
             results.push(PackageSummary {
                 name,
                 latest_version: latest.vers,
+                class: latest.class,
                 description,
                 exported_constraints: latest.exported_constraints,
                 yanked: latest.yanked,
@@ -1088,14 +1157,42 @@ impl ServerStorage {
         }
         let (description, license, repository, downloads) =
             pkg_row.unwrap_or_else(|| (String::new(), None, None, 0));
+        let pkg_class = versions
+            .last()
+            .map(|v| v.class)
+            .unwrap_or(PackageClass::Weave);
         Ok(PackageDetailResponse {
             name: name.to_string(),
+            class: pkg_class,
             description,
             license,
             repository,
             downloads: downloads as u64,
             versions,
         })
+    }
+
+    pub fn class_stats(&self) -> Result<ClassStats, StorageError> {
+        let mut by_class = BTreeMap::new();
+        by_class.insert(PackageClass::Knot, 0usize);
+        by_class.insert(PackageClass::Strand, 0usize);
+        by_class.insert(PackageClass::Weave, 0usize);
+
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT (SELECT v.index_json FROM versions v WHERE v.package_name = p.name ORDER BY v.seq DESC LIMIT 1) FROM packages p",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0))?;
+        let mut total = 0usize;
+        for row in rows {
+            if let Some(raw) = row? {
+                if let Ok(entry) = serde_json::from_str::<IndexEntry>(&raw) {
+                    total += 1;
+                    *by_class.entry(entry.class).or_insert(0) += 1;
+                }
+            }
+        }
+        Ok(ClassStats { total, by_class })
     }
 
     pub fn list_advisories(&self) -> Result<Vec<Advisory>, StorageError> {
@@ -1515,6 +1612,7 @@ impl ServerStorage {
                 id: root_id.clone(),
                 name: root_entry.name.clone(),
                 version: root_entry.vers.clone(),
+                class: root_entry.class,
                 depth: 0,
                 yanked: root_entry.yanked,
                 diamond: false,
@@ -1574,6 +1672,7 @@ impl ServerStorage {
                             id: to_id,
                             name: target.name.clone(),
                             version: target.vers.clone(),
+                            class: target.class,
                             depth: depth + 1,
                             yanked: target.yanked,
                             diamond: false,

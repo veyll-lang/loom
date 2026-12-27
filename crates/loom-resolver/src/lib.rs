@@ -14,7 +14,7 @@ pub use error::{
 };
 pub use index::{InMemoryIndex, MemoizedPackageIndex, PackageIndex};
 pub use solver::{
-    collect_active_patches, resolve_project, resolve_workspace, ConstraintCheckResult,
-    ResolveOptions, ResolveResult,
+    collect_active_patches, evaluate_class_layering, resolve_project, resolve_workspace,
+    ClassLayeringCheck, ConstraintCheckResult, ResolveOptions, ResolveResult,
 };
 pub use why::{explain_why_constraint, explain_why_package, WhyConstraintReport, WhyPackageReport};

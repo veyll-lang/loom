@@ -3,7 +3,7 @@
 use crate::cache::LocalCache;
 use crate::config::LoomConfig;
 use crate::error::StorageError;
-use loom_core::{sparse_index_rel_path, Advisory, IndexEntry};
+use loom_core::{sparse_index_rel_path, Advisory, IndexEntry, PackageClass};
 use loom_resolver::{PackageIndex, ResolveError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -14,6 +14,8 @@ use std::io::Read;
 pub struct PackageSummary {
     pub name: String,
     pub latest_version: String,
+    #[serde(default)]
+    pub class: PackageClass,
     pub description: String,
     pub exported_constraints: Vec<String>,
     pub yanked: bool,
@@ -32,6 +34,8 @@ pub struct SearchResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageDetailResponse {
     pub name: String,
+    #[serde(default)]
+    pub class: PackageClass,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
@@ -295,6 +299,7 @@ impl RegistryClient {
         &self,
         query: &str,
         constraint: Option<&str>,
+        class_filter: Option<PackageClass>,
         limit: usize,
     ) -> Result<SearchResponse, StorageError> {
         let mut url = format!(
@@ -305,6 +310,9 @@ impl RegistryClient {
         );
         if let Some(c) = constraint {
             url.push_str(&format!("&constraint={}", url_encode(c)));
+        }
+        if let Some(cls) = class_filter {
+            url.push_str(&format!("&class={}", cls));
         }
         let resp = ureq::get(&url).call().map_err(|e| match e {
             ureq::Error::Status(code, r) => StorageError::Registry {

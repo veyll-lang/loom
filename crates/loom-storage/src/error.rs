@@ -33,6 +33,14 @@ pub enum StorageError {
     #[error("Package '{name}@{version}' already exists on registry (versions are immutable)")]
     AlreadyPublished { name: String, version: String },
 
+    #[error("Class change conflict for '{name}': cannot change class from '{previous_class}' to '{new_class}' in '{version}' without a SemVer major version bump")]
+    ClassChangeConflict {
+        name: String,
+        version: String,
+        previous_class: String,
+        new_class: String,
+    },
+
     #[error("Package '{0}' not found")]
     NotFound(String),
 

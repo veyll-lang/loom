@@ -17,6 +17,7 @@ fn entry(
     IndexEntry {
         name: name.to_string(),
         vers: vers.to_string(),
+        class: Default::default(),
         deps: deps
             .into_iter()
             .map(|(n, r, c)| IndexDep {
@@ -520,6 +521,7 @@ fn test_memoized_index_large_graph_scalability() {
             attestation: None,
             tlog_index: None,
             multisig: None,
+            class: Default::default(),
         });
     }
 
@@ -536,4 +538,80 @@ fn test_memoized_index_large_graph_scalability() {
     let res = resolve_project(tmp.path(), &memo, &ResolveOptions::default()).unwrap();
     assert_eq!(res.lockfile.packages.len(), 60);
     assert_eq!(memo.cached_count(), 60);
+}
+
+#[test]
+fn test_class_layering_policy_strict_and_warnings() {
+    use loom_core::{IndexEntry, PackageClass};
+    use std::collections::BTreeMap;
+
+    let mut idx = InMemoryIndex::default();
+    idx.add_entry(IndexEntry {
+        name: "core-weave".to_string(),
+        vers: "1.0.0".to_string(),
+        class: PackageClass::Weave,
+        deps: vec![],
+        cksum: format!("blake3:{}", "a".repeat(64)),
+        exported_constraints: vec!["Inv".to_string()],
+        constraint_defs: BTreeMap::new(),
+        contract_hashes: BTreeMap::new(),
+        proof_receipt_hash: None,
+        yanked: false,
+        yanked_reason: None,
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+        attestation: None,
+        tlog_index: None,
+        multisig: None,
+    });
+    idx.add_entry(IndexEntry {
+        name: "pure-knot".to_string(),
+        vers: "1.0.0".to_string(),
+        class: PackageClass::Knot,
+        deps: vec![],
+        cksum: format!("blake3:{}", "b".repeat(64)),
+        exported_constraints: vec!["NonNeg".to_string()],
+        constraint_defs: BTreeMap::new(),
+        contract_hashes: BTreeMap::new(),
+        proof_receipt_hash: None,
+        yanked: false,
+        yanked_reason: None,
+        published_at: "2026-12-26T00:00:00Z".to_string(),
+        attestation: None,
+        tlog_index: None,
+        multisig: None,
+    });
+
+    // Knot depending on Weave fails under strict_classes=true, warns under strict_classes=false
+    let knot_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        knot_dir.path().join("veyl.toml"),
+        "[package]\nname = \"my-knot\"\nversion = \"1.0.0\"\nclass = \"knot\"\n\n[dependencies]\ncore-weave = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    let non_strict = resolve_project(knot_dir.path(), &idx, &ResolveOptions::default()).unwrap();
+    assert!(non_strict
+        .warnings
+        .iter()
+        .any(|w| matches!(w, ResolutionWarning::ClassLayering { .. })));
+
+    let strict_opts = ResolveOptions {
+        strict_classes: true,
+        ..Default::default()
+    };
+    let err = resolve_project(knot_dir.path(), &idx, &strict_opts).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("knot my-knot@1.0.0 cannot depend on weave core-weave@1.0.0"));
+
+    // Knot depending on Knot succeeds under strict_classes=true
+    let pure_knot_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        pure_knot_dir.path().join("veyl.toml"),
+        "[package]\nname = \"good-knot\"\nversion = \"1.0.0\"\nclass = \"knot\"\n\n[dependencies]\npure-knot = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    let ok_res = resolve_project(pure_knot_dir.path(), &idx, &strict_opts).unwrap();
+    assert_eq!(
+        ok_res.lockfile.packages["pure-knot"].class,
+        PackageClass::Knot
+    );
 }

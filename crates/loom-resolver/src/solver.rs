@@ -7,7 +7,7 @@ use crate::index::PackageIndex;
 use loom_core::{
     collect_exported_constraints, compute_package_checksum, load_manifest, normalize_rel_path,
     parse_constraint_signature, signatures_compatible, validate_vyl_constraint_syntax,
-    DependencySpec, IndexEntry, LockedPackage, VeylLockfile, Workspace,
+    DependencySpec, IndexEntry, LockedPackage, PackageClass, VeylLockfile, Workspace,
 };
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ pub struct ResolveOptions {
     pub allow_yanked_from_lock: bool,
     pub patches: BTreeMap<String, DependencySpec>,
     pub patch_base_dir: Option<PathBuf>,
+    pub strict_classes: bool,
 }
 
 impl Default for ResolveOptions {
@@ -32,7 +33,35 @@ impl Default for ResolveOptions {
             allow_yanked_from_lock: true,
             patches: BTreeMap::new(),
             patch_base_dir: None,
+            strict_classes: false,
         }
+    }
+}
+
+/// Outcome of evaluating the 4-class Loom layering policy for a dependency edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassLayeringCheck {
+    Allowed,
+    Warning,
+    Violation,
+}
+
+/// Evaluate whether `parent_class` may depend on `dep_class`:
+/// - `knot` -> `knot` only (violation otherwise)
+/// - `strand` -> `knot`, `strand` (violation otherwise)
+/// - `weave` -> all 3 classes allowed
+pub fn evaluate_class_layering(
+    parent_class: PackageClass,
+    dep_class: PackageClass,
+) -> ClassLayeringCheck {
+    match (parent_class, dep_class) {
+        (PackageClass::Knot, PackageClass::Knot) => ClassLayeringCheck::Allowed,
+        (PackageClass::Knot, _) => ClassLayeringCheck::Violation,
+        (PackageClass::Strand, PackageClass::Knot | PackageClass::Strand) => {
+            ClassLayeringCheck::Allowed
+        }
+        (PackageClass::Strand, _) => ClassLayeringCheck::Violation,
+        (PackageClass::Weave, _) => ClassLayeringCheck::Allowed,
     }
 }
 
@@ -211,14 +240,17 @@ pub fn resolve_project(
         &mut patched_recorded,
     )?;
 
+    let root_direct_deps: Vec<String> = root_manifest.dependencies.keys().cloned().collect();
     finalize_lockfile(
         root_label,
         root_checksum,
+        Some((root_manifest.package.class, root_direct_deps)),
         path_packages,
         chosen,
         active_reqs,
         constraint_checks,
         warnings,
+        options.strict_classes,
     )
 }
 
@@ -273,6 +305,7 @@ pub fn resolve_workspace(
                 version: member.version.clone(),
                 source: format!("workspace+{}", member.rel_path),
                 checksum: cksum,
+                class: member.manifest.package.class,
                 exported_constraints: exported.into_iter().collect(),
                 dependencies: deps,
             },
@@ -461,11 +494,13 @@ pub fn resolve_workspace(
     finalize_lockfile(
         root_label,
         root_checksum,
+        None,
         packages,
         chosen,
         active_reqs,
         constraint_checks,
         warnings,
+        options.strict_classes,
     )
 }
 
@@ -586,14 +621,17 @@ fn solve_registry_graph(
     Ok((chosen, active_reqs))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_lockfile(
     root_label: String,
     root_checksum: String,
+    root_info: Option<(PackageClass, Vec<String>)>,
     mut packages: BTreeMap<String, LockedPackage>,
     chosen: BTreeMap<String, ChosenRegistryPkg>,
     active_reqs: BTreeMap<String, Vec<Requirement>>,
     mut constraint_checks: Vec<ConstraintCheckResult>,
     mut warnings: Vec<ResolutionWarning>,
+    strict_classes: bool,
 ) -> Result<ResolveResult, ResolveError> {
     for (name, pkg) in &chosen {
         if pkg.entry.yanked {
@@ -626,6 +664,7 @@ fn finalize_lockfile(
                 version: pkg.entry.vers.clone(),
                 source: pkg.source.clone(),
                 checksum: pkg.entry.cksum.clone(),
+                class: pkg.entry.class,
                 exported_constraints: exported.clone(),
                 dependencies: deps,
             },
@@ -659,6 +698,69 @@ fn finalize_lockfile(
                     exported_constraints: exported,
                     satisfied: true,
                 });
+            }
+        }
+    }
+
+    // Enforce / warn on 4-class layering rules across all resolved edges.
+    let mut check_edge = |parent_label: &str,
+                          parent_class: PackageClass,
+                          dep_name: &str,
+                          dep_pkg: &LockedPackage|
+     -> Result<(), ResolveError> {
+        let dep_label = format!("{}@{}", dep_pkg.name, dep_pkg.version);
+        match evaluate_class_layering(parent_class, dep_pkg.class) {
+            ClassLayeringCheck::Allowed => {}
+            ClassLayeringCheck::Warning => {
+                warnings.push(ResolutionWarning::ClassLayering {
+                    parent: parent_label.to_string(),
+                    parent_class,
+                    dependency: dep_label.clone(),
+                    dependency_class: dep_pkg.class,
+                    message: format!(
+                        "{} {} depends on heavy {} {} (consider splitting into knot/strand)",
+                        parent_class, parent_label, dep_pkg.class, dep_label
+                    ),
+                });
+            }
+            ClassLayeringCheck::Violation => {
+                let message = format!(
+                    "{} {} cannot depend on {} {}",
+                    parent_class, parent_label, dep_pkg.class, dep_label
+                );
+                if strict_classes {
+                    return Err(ResolveError::ClassLayeringViolation {
+                        parent: parent_label.to_string(),
+                        parent_class,
+                        dependency: dep_name.to_string(),
+                        dependency_class: dep_pkg.class,
+                        message,
+                    });
+                }
+                warnings.push(ResolutionWarning::ClassLayering {
+                    parent: parent_label.to_string(),
+                    parent_class,
+                    dependency: dep_label,
+                    dependency_class: dep_pkg.class,
+                    message,
+                });
+            }
+        }
+        Ok(())
+    };
+
+    if let Some((root_class, root_deps)) = &root_info {
+        for dep_name in root_deps {
+            if let Some(dep_pkg) = packages.get(dep_name) {
+                check_edge(&root_label, *root_class, dep_name, dep_pkg)?;
+            }
+        }
+    }
+    for pkg in packages.values() {
+        let parent_label = format!("{}@{}", pkg.name, pkg.version);
+        for dep_name in &pkg.dependencies {
+            if let Some(dep_pkg) = packages.get(dep_name) {
+                check_edge(&parent_label, pkg.class, dep_name, dep_pkg)?;
             }
         }
     }
@@ -917,6 +1019,7 @@ fn resolve_path_dep(
             version: dep_manifest.package.version,
             source,
             checksum,
+            class: dep_manifest.package.class,
             exported_constraints: exported_vec,
             dependencies: sub_deps,
         },

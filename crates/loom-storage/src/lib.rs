@@ -40,7 +40,7 @@ pub use mirror::{
 };
 pub use pipeline::materialize_lockfile_parallel;
 pub use server_store::{
-    ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine, GraphEdge, GraphNode,
+    ClassStats, ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine, GraphEdge, GraphNode,
     HealthStats, PackageDocsResponse, PackageGraphResponse, ReverseDepRecord, ServerStorage,
     ServerStorageConfig, VersionDiffResponse,
 };

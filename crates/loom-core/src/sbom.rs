@@ -68,10 +68,16 @@ pub fn generate_cyclonedx_1_5_with_timestamp(
 
     for pkg in lock.packages.values() {
         let bom_ref = purl_for(&pkg.name, &pkg.version);
-        let mut props: Vec<serde_json::Value> = vec![serde_json::json!({
-            "name": "veyll:source",
-            "value": pkg.source,
-        })];
+        let mut props: Vec<serde_json::Value> = vec![
+            serde_json::json!({
+                "name": "veyll:class",
+                "value": pkg.class.to_string(),
+            }),
+            serde_json::json!({
+                "name": "veyll:source",
+                "value": pkg.source,
+            }),
+        ];
         for c in &pkg.exported_constraints {
             props.push(serde_json::json!({
                 "name": "veyll:exported_constraint",
@@ -196,10 +202,11 @@ pub fn generate_spdx_2_3_with_timestamp(
             .unwrap_or(&pkg.checksum)
             .to_string();
         let comment = if pkg.exported_constraints.is_empty() {
-            "exported_constraints=[]".to_string()
+            format!("class={}; exported_constraints=[]", pkg.class)
         } else {
             format!(
-                "exported_constraints=[{}]",
+                "class={}; exported_constraints=[{}]",
+                pkg.class,
                 pkg.exported_constraints.join(", ")
             )
         };

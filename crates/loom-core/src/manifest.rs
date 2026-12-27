@@ -20,6 +20,43 @@ pub struct VeylManifest {
     pub registries: BTreeMap<String, String>,
 }
 
+/// Canonical 3-class Veyll Loom package taxonomy (`knot`, `strand`, `weave`).
+/// Legacy `spool` manifests/lockfiles deserialize as `weave`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageClass {
+    Knot,
+    Strand,
+    #[default]
+    #[serde(alias = "spool")]
+    Weave,
+}
+
+impl std::fmt::Display for PackageClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PackageClass::Knot => write!(f, "knot"),
+            PackageClass::Strand => write!(f, "strand"),
+            PackageClass::Weave => write!(f, "weave"),
+        }
+    }
+}
+
+impl std::str::FromStr for PackageClass {
+    type Err = LoomError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "knot" => Ok(PackageClass::Knot),
+            "strand" => Ok(PackageClass::Strand),
+            "weave" | "spool" => Ok(PackageClass::Weave),
+            _ => Err(LoomError::InvalidPackageClass(s.to_string())),
+        }
+    }
+}
+
 /// Package metadata section `[package]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PackageMeta {
@@ -27,6 +64,8 @@ pub struct PackageMeta {
     pub version: String,
     #[serde(default = "default_edition")]
     pub edition: String,
+    #[serde(default)]
+    pub class: PackageClass,
     #[serde(default)]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +169,8 @@ pub struct LockedPackage {
     pub version: String,
     pub source: String,
     pub checksum: String,
+    #[serde(default)]
+    pub class: PackageClass,
     #[serde(default)]
     pub exported_constraints: Vec<String>,
     #[serde(default)]
@@ -497,4 +538,194 @@ pub fn extract_conflict_hints(raw: &str) -> BTreeMap<String, String> {
         }
     }
     hints
+}
+
+/// Check `.vyl` sources of a `knot` package for mutable transitions or side-effectful bindings.
+pub fn check_knot_purity(sources: &[(String, String)]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (rel_path, content) in sources {
+        if !rel_path.ends_with(".vyl") && !rel_path.ends_with(".vylspec") {
+            continue;
+        }
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains("~>") {
+                warnings.push(format!(
+                    "{}:{}: knot package contains temporal state transition '~>' (knots must be pure constraint/invariant packs)",
+                    rel_path,
+                    idx + 1
+                ));
+            }
+            if trimmed.contains("mut ") || trimmed.starts_with("mut ") {
+                warnings.push(format!(
+                    "{}:{}: knot package contains mutable binding 'mut ' (knots must be pure)",
+                    rel_path,
+                    idx + 1
+                ));
+            }
+            if trimmed.contains("io::")
+                || trimmed.starts_with("effect ")
+                || trimmed.contains(" effect ")
+            {
+                warnings.push(format!(
+                    "{}:{}: knot package contains side-effectful binding ('io::' / 'effect')",
+                    rel_path,
+                    idx + 1
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+/// Validate class-specific rules for a package directory on disk.
+pub fn validate_package_class_rules(
+    project_dir: &Path,
+    manifest: &VeylManifest,
+) -> Result<Vec<String>, LoomError> {
+    if manifest.package.class != PackageClass::Knot {
+        return Ok(Vec::new());
+    }
+    let mut sources = Vec::new();
+    for entry in WalkDir::new(project_dir)
+        .into_iter()
+        .filter_entry(|e| {
+            !e.file_type().is_dir()
+                || !e
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n == ".git" || n == "target" || n == ".veyll-cache")
+        })
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_file() {
+            let path = entry.path();
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if matches!(ext, "vyl" | "vylspec") {
+                    let rel = path
+                        .strip_prefix(project_dir)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let content = std::fs::read_to_string(path)?;
+                    sources.push((rel, content));
+                }
+            }
+        }
+    }
+    sources.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(check_knot_purity(&sources))
+}
+
+/// Automatically infer the canonical 3-class taxonomy (`knot`, `strand`, `weave`)
+/// from a package's `veyl.toml` manifest and `.vyl`/`.vylspec` sources.
+/// Returns `(inferred_class, human_readable_reason)`.
+pub fn infer_package_class(
+    manifest: &VeylManifest,
+    sources: &[(String, String)],
+) -> (PackageClass, String) {
+    let mut has_constraint_decl = !manifest.constraints.is_empty();
+    let mut has_state_timeline = false;
+    let mut has_transition_or_branch = false;
+    let mut has_fn = false;
+    let mut has_fn_main = false;
+
+    for (rel_path, content) in sources {
+        if !rel_path.ends_with(".vyl") && !rel_path.ends_with(".vylspec") {
+            continue;
+        }
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") || trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with("constraint ") || trimmed.starts_with("invariant ") {
+                has_constraint_decl = true;
+            }
+            if trimmed.starts_with("state ") {
+                has_state_timeline = true;
+            }
+            if trimmed.contains("~>") || trimmed.starts_with("branch ") {
+                has_transition_or_branch = true;
+            }
+            if trimmed.starts_with("fn ") {
+                has_fn = true;
+            }
+            if trimmed.starts_with("fn main(") || trimmed.starts_with("fn main (") {
+                has_fn_main = true;
+            }
+        }
+    }
+
+    let purity_issues = check_knot_purity(sources);
+    let has_deps = !manifest.dependencies.is_empty();
+
+    // 1. Knot: pure constraint/invariant pack with zero mutable state, functions, or side effects
+    if has_constraint_decl
+        && !has_state_timeline
+        && !has_fn
+        && purity_issues.is_empty()
+        && !has_deps
+    {
+        return (
+            PackageClass::Knot,
+            "Pure constraint/invariant pack (exports constraints with zero state timelines or side effects)".to_string(),
+        );
+    }
+
+    // 2. Strand: temporal state primitives / tick-indexed transitions without composite app/multi-dep kernel
+    if (has_state_timeline || has_transition_or_branch)
+        && !has_fn_main
+        && manifest.dependencies.len() <= 1
+    {
+        return (
+            PackageClass::Strand,
+            "Temporal state & reversible transition primitive (defines state timelines or ~> transitions)".to_string(),
+        );
+    }
+
+    // 3. Weave: composite domain modules, math kernels, crypto, solvers, and tooling
+    (
+        PackageClass::Weave,
+        "Composite verified domain module, math kernel, solver, or tooling package".to_string(),
+    )
+}
+
+/// Convenience helper to infer a package's class directly from its directory on disk.
+pub fn infer_package_class_from_dir(
+    project_dir: &Path,
+    manifest: &VeylManifest,
+) -> Result<(PackageClass, String), LoomError> {
+    let mut sources = Vec::new();
+    for entry in WalkDir::new(project_dir)
+        .into_iter()
+        .filter_entry(|e| {
+            !e.file_type().is_dir()
+                || !e
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n == ".git" || n == "target" || n == ".veyll-cache")
+        })
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_file() {
+            let path = entry.path();
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if matches!(ext, "vyl" | "vylspec") {
+                    let rel = path
+                        .strip_prefix(project_dir)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let content = std::fs::read_to_string(path)?;
+                    sources.push((rel, content));
+                }
+            }
+        }
+    }
+    sources.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(infer_package_class(manifest, &sources))
 }

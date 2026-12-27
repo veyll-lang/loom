@@ -4,7 +4,7 @@ use crate::cache::LocalCache;
 use crate::client::RegistryClient;
 use crate::error::StorageError;
 use crate::server_store::ServerStorage;
-use loom_core::{verify_archive_checksum, VeylLockfile};
+use loom_core::{verify_archive_checksum, PackageClass, VeylLockfile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
@@ -17,6 +17,7 @@ pub struct MirrorOptions {
     pub out_dir: std::path::PathBuf,
     pub allowlist: BTreeSet<String>,
     pub denylist: BTreeSet<String>,
+    pub class_allowlist: BTreeSet<PackageClass>,
 }
 
 /// Summary of an incremental mirror sync.
@@ -46,7 +47,7 @@ pub fn sync_mirror(
 ) -> Result<MirrorSyncReport, StorageError> {
     let client = RegistryClient::new(&opts.upstream, cache.clone(), false, None);
     let dest_store = ServerStorage::open(&opts.out_dir)?;
-    let search = client.search("", None, 200)?;
+    let search = client.search("", None, None, 200)?;
 
     let mut synced_packages = 0usize;
     let mut skipped_not_modified = 0usize;
@@ -57,6 +58,9 @@ pub fn sync_mirror(
             continue;
         }
         if opts.denylist.contains(&pkg.name) {
+            continue;
+        }
+        if !opts.class_allowlist.is_empty() && !opts.class_allowlist.contains(&pkg.class) {
             continue;
         }
 
