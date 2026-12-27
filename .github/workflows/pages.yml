@@ -1,0 +1,50 @@
+name: Deploy Loom Portal to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/loom-web/**"
+      - "assets/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Assemble Static Portal
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build _site bundle
+        run: |
+          mkdir -p _site/assets _site/data
+          cp crates/loom-web/src/assets/index.html _site/index.html
+          cp crates/loom-web/src/assets/loom.css _site/assets/loom.css
+          cp crates/loom-web/src/assets/loom.js _site/assets/loom.js
+          cp assets/veyll-loom.svg _site/assets/loom-icon.svg
+          cp assets/icons/veyll-vylpkg-icon.svg _site/assets/vylpkg-icon.svg
+          cp crates/loom-web/src/assets/registry.json _site/data/registry.json
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -2,7 +2,6 @@
 
 **Last updated:** 2026-12-26  
 **Repository:** `veyll-lang/loom`  
-**Tagline:** *Weave verified modules. Lock every constraint.*  
 **Accent Colour:** `#34D399` *(Verified Mint)* / Light: `#0F8A5F` *(Forest Mint)*
 
 This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-server`, `loom-core`, `loom-resolver`, `loom-storage`, `loom-web`) from `0.1.0` to `1.0.0`. Loom interoperates bit-for-bit with `veyl.toml` and `veyl.lock` produced and consumed by [`veyll-lang/veyll`](https://github.com/veyll-lang/veyll) without duplicating the compiler.
@@ -113,6 +112,12 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Standalone Conformance Suite (`conformance/`):** Language-agnostic `.vylpkg` and sparse-index test vectors so third-party registries and tools can validate Loom v1.0.0 compatibility
 - [x] **SemVer & 18-Month LTS:** Strict Semantic Versioning across all 6 crates and a `0.x → 1.0` migration & self-hosting operator guide (`docs/MIGRATION_AND_OPERATORS.md`) aligned with `veyll-lang/veyll` 1.0.0
 - [x] **Deprecation & Security Backport Policy:** Explicit SLA for CVE fixes and critical lockfile/solver bug backports during the 18-month LTS window
+
+### 2.0.0 — Next-Generation Registry & Platform Expansion (Planned)
+
+- [ ] **macOS Tier-1 CI & Release Restoration:** Re-enable `macos-latest` (`aarch64-apple-darwin` and `x86_64-apple-darwin`) across CI test matrices, cross-platform `.vylpkg`/`veyl.lock` determinism gates, and signed Release binaries
+- [ ] **Post-Quantum Hybrid Attestations:** Add ML-DSA / Ed25519 hybrid signatures for `.vylpkg` provenance receipts and `loom-tlog` checkpoints
+- [ ] **Multi-Region Active-Active Registry Replication:** Geo-distributed sparse index replication with conflict-free transparency log synchronization
 
 ---
 

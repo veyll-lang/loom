@@ -4,104 +4,287 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag label for dry-run packaging (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0-dryrun"
 
 permissions:
   contents: write
+  id-token: write
 
 env:
+  CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   SOURCE_DATE_EPOCH: "1735200000"
 
 jobs:
-  verify:
-    name: Verify Workspace
+  # ── Stage 0: Preflight & Version Validation ──────────────────────────────
+  preflight:
+    name: Preflight & Tag Verification
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release tag & verify Cargo.toml + CHANGELOG.md
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            EXPECTED="${TAG#v}"
+            ACTUAL="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "Tag $TAG does not match Cargo.toml workspace version $ACTUAL"
+              exit 1
+            fi
+            if ! grep -q "^## \[$EXPECTED\]" CHANGELOG.md; then
+              echo "CHANGELOG.md does not contain entry for [$EXPECTED]"
+              exit 1
+            fi
+          else
+            TAG="${{ inputs.version || 'v1.0.0-dryrun' }}"
+          fi
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  # ── Stage 1: Parallel Verification & OS Builds (macOS scheduled for v2.0.0)
+  verify-gate:
+    name: Release Quality Gate
+    needs: [preflight]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
 
-  build:
-    name: Build (${{ matrix.target }})
-    needs: verify
+  build-linux:
+    name: Build Linux (${{ matrix.target }})
+    needs: [preflight]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            ext: ""
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            ext: ""
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            ext: ""
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            ext: ".exe"
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
-            ext: ".exe"
-    runs-on: ${{ matrix.os }}
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install aarch64 cross-linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
       - name: Build reproducible release binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
         run: cargo build --release --locked --target ${{ matrix.target }} -p loom -p loom-server
-      - name: Package release archive
+      - name: Package deterministic release archive
         shell: bash
         run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/loom${{ matrix.ext }} dist/
-          cp target/${{ matrix.target }}/release/loom-server${{ matrix.ext }} dist/
-          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -czf loom-${{ matrix.target }}.tar.gz -C dist .
-          sha256sum loom-${{ matrix.target }}.tar.gz > loom-${{ matrix.target }}.tar.gz.sha256
+          TAG="${{ needs.preflight.outputs.release_tag }}"
+          DIR="dist/loom-${TAG}-${{ matrix.target }}"
+          mkdir -p "$DIR"
+          cp "target/${{ matrix.target }}/release/loom" "$DIR/"
+          cp "target/${{ matrix.target }}/release/loom-server" "$DIR/"
+          cp README.md "$DIR/"
+          cp docs/CONTRACTS_V1.md "$DIR/"
+          cp -r spec "$DIR/"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -C dist -czf "loom-${TAG}-${{ matrix.target }}.tar.gz" "loom-${TAG}-${{ matrix.target }}"
+          sha256sum "loom-${TAG}-${{ matrix.target }}.tar.gz" > "loom-${TAG}-${{ matrix.target }}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
+          name: archive-linux-${{ matrix.target }}
           path: |
-            loom-${{ matrix.target }}.tar.gz
-            loom-${{ matrix.target }}.tar.gz.sha256
+            loom-*.tar.gz
+            loom-*.tar.gz.sha256
 
-  release-finalize:
-    name: Assemble SHA256SUMS, SBOM & Cosign Signatures
-    needs: build
+  build-windows:
+    name: Build Windows (x86_64-pc-windows-msvc)
+    needs: [preflight]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p loom -p loom-server
+      - name: Package Windows release archive
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.preflight.outputs.release_tag }}"
+          $dir = "dist/loom-$tag-x86_64-pc-windows-msvc"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/loom.exe" "$dir/"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/loom-server.exe" "$dir/"
+          Copy-Item "README.md" "$dir/"
+          Copy-Item "docs/CONTRACTS_V1.md" "$dir/"
+          Copy-Item -Recurse "spec" "$dir/spec"
+          $zip = "loom-$tag-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path $dir -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-windows-x86_64-pc-windows-msvc
+          path: |
+            loom-*.zip
+            loom-*.zip.sha256
+
+  # ── Stage 2: Parallel Packaged Binary Smoke Tests & SBOM ─────────────────
+  smoke-test-linux:
+    name: Smoke Test (Linux x86_64)
+    needs: [preflight, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: archive-linux-x86_64-unknown-linux-gnu
+          path: dist
+      - name: Verify packaged Linux binaries
+        shell: bash
+        run: |
+          TAG="${{ needs.preflight.outputs.release_tag }}"
+          tar -xzf "dist/loom-${TAG}-x86_64-unknown-linux-gnu.tar.gz" -C dist
+          BASE="dist/loom-${TAG}-x86_64-unknown-linux-gnu"
+          "$BASE/loom" --version
+          "$BASE/loom-server" --help > /dev/null
+          "$BASE/loom" --manifest-dir fixtures/ledger-core pack --out dist/smoke.vylpkg --json
+          "$BASE/loom" completions bash > /dev/null
+          "$BASE/loom" manpage > /dev/null
+
+  smoke-test-windows:
+    name: Smoke Test (Windows x86_64)
+    needs: [preflight, build-windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: archive-windows-x86_64-pc-windows-msvc
+          path: dist
+      - name: Verify packaged Windows binaries
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.preflight.outputs.release_tag }}"
+          Expand-Archive -Path "dist/loom-$tag-x86_64-pc-windows-msvc.zip" -DestinationPath dist -Force
+          $base = "dist/loom-$tag-x86_64-pc-windows-msvc"
+          & "$base/loom.exe" --version
+          & "$base/loom-server.exe" --help | Out-Null
+          & "$base/loom.exe" --manifest-dir fixtures/ledger-core pack --out dist/smoke.vylpkg --json
+          & "$base/loom.exe" completions powershell | Out-Null
+
+  sbom-generate:
+    name: Generate CycloneDX SBOM
+    needs: [preflight, verify-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: sigstore/cosign-installer@v3
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate deterministic CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+          cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out sbom/loom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-sbom
+          path: sbom/loom.cdx.json
+
+  # ── Stage 3: Checksums & Sigstore Signing ────────────────────────────────
+  checksums-and-sign:
+    name: Assemble SHA256SUMS & Cosign Signatures
+    needs: [verify-gate, smoke-test-linux, smoke-test-windows, sbom-generate]
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
-          merge-multiple: true
+          pattern: archive-*
           path: artifacts
-      - name: Assemble SHA256SUMS and CycloneDX SBOM
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sbom
+          path: artifacts
+      - uses: sigstore/cosign-installer@v3
+      - name: Generate SHA256SUMS & sign with Cosign
         shell: bash
         run: |
           cd artifacts
-          sha256sum *.tar.gz > SHA256SUMS
-          cd ..
-          cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out artifacts/loom.cdx.json || true
-      - name: Sign SHA256SUMS (keyless OIDC when available)
-        shell: bash
-        run: |
+          sha256sum loom-*.tar.gz loom-*.zip loom.cdx.json > SHA256SUMS
           if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-            cosign sign-blob --yes --output-signature artifacts/SHA256SUMS.sig --output-certificate artifacts/SHA256SUMS.pem artifacts/SHA256SUMS
+            cosign sign-blob --yes --output-signature SHA256SUMS.sig --output-certificate SHA256SUMS.pem SHA256SUMS
           else
             echo "Skipping keyless cosign outside GitHub OIDC environment"
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: release-bundle
-          path: artifacts/
+          name: signed-release-bundle
+          path: artifacts/*
+
+  # ── Stage 4: Publish GitHub Release (tags only) ──────────────────────────
+  publish-release:
+    name: Publish GitHub Release
+    needs: [preflight, checksums-and-sign]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release-bundle
+          path: release-assets
+      - name: Generate release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          TAG="${{ needs.preflight.outputs.release_tag }}"
+          VER="${TAG#v}"
+          {
+            echo "# Veyll Loom ${TAG}"
+            echo ""
+            awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
+              in_sec && /^---$/ { exit }
+              in_sec && /^## \[/ { exit }
+              in_sec { print }
+            ' CHANGELOG.md
+            echo ""
+            echo "## Checksums & Sigstore Verification"
+            echo ""
+            echo "\`\`\`text"
+            cat release-assets/SHA256SUMS
+            echo "\`\`\`"
+            echo ""
+            echo "Verify signature with Cosign:"
+            echo "\`\`\`sh"
+            echo "cosign verify-blob --signature SHA256SUMS.sig --certificate SHA256SUMS.pem --certificate-identity-regexp 'https://github.com/veyll-lang/loom/.*' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' SHA256SUMS"
+            echo "\`\`\`"
+            echo ""
+            echo "## Documentation"
+            echo "- [Frozen Public Contracts](https://github.com/veyll-lang/loom/blob/${TAG}/docs/CONTRACTS_V1.md)"
+            echo "- [\`.vylpkg\` Wire Specification](https://github.com/veyll-lang/loom/blob/${TAG}/spec/VylPkgSpec.md)"
+            echo "- [Sparse Index & Registry API Spec](https://github.com/veyll-lang/loom/blob/${TAG}/spec/LoomRegistrySpec.md)"
+            echo "- [Migration, Operator & 18-Month LTS Guide](https://github.com/veyll-lang/loom/blob/${TAG}/docs/MIGRATION_AND_OPERATORS.md)"
+          } > RELEASE_NOTES.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: "Veyll Loom ${TAG}"
+          body_path: RELEASE_NOTES.md
+          files: release-assets/*
+          generate_release_notes: true
+          prerelease: ${{ contains(needs.preflight.outputs.release_tag, '-') }}

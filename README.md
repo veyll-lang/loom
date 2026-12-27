@@ -1,10 +1,10 @@
 <div align="center">
 
-<img alt="Loom — Weave verified modules. Lock every constraint." src="./assets/veyll-loom.svg" width="84">
+<img alt="Veyll Loom" src="./assets/veyll-loom.svg" width="84">
 
 <h1>Veyll Loom</h1>
 
-<p><strong>Weave verified modules. Lock every constraint.</strong></p>
+<p><strong>Veyll Package Registry &amp; Constraint-Aware Dependency Manager</strong></p>
 
 <p>
   <a href="https://github.com/veyll-lang/loom/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/veyll-lang/loom/actions/workflows/ci.yml/badge.svg"></a>

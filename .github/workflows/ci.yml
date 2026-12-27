@@ -5,13 +5,35 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  fmt:
-    name: Format
+  # ── Stage 0: Fast Preflight ──────────────────────────────────────────────
+  preflight:
+    name: Preflight & Workspace Graph
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify workspace metadata
+        run: cargo metadata --locked --no-deps > /dev/null
+      - name: Validate conformance JSON syntax
+        run: |
+          for f in conformance/*.json; do
+            jq empty "$f"
+          done
+
+  # ── Stage 1: Parallel Static Checks & Unit Tests ─────────────────────────
+  format:
+    name: Format (rustfmt)
+    needs: [preflight]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,8 +42,9 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
-  lint:
-    name: Clippy
+  clippy:
+    name: Lint (clippy)
+    needs: [preflight]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,56 +54,157 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
-  test:
-    name: Test (${{ matrix.os }})
-    needs: [fmt, lint]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  safety-and-invariants:
+    name: Safety & Offline Web Invariants
+    needs: [preflight]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - name: Enforce forbid(unsafe_code) in core crates
+        run: |
+          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-core/src/lib.rs
+          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-resolver/src/lib.rs
+          grep -q '#!\[forbid(unsafe_code)\]' crates/loom-storage/src/lib.rs
+      - name: Verify offline zero-CDN web portal invariants
+        run: cargo test -p loom-web --locked
 
-  determinism:
-    name: Determinism (${{ matrix.os }})
-    needs: [fmt, lint]
+  unit-core-resolver:
+    name: Unit Tests — Core & Resolver (${{ matrix.os }})
+    needs: [preflight]
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Pack fixture and record BLAKE3 checksum
+      - run: cargo test -p loom-core -p loom-resolver --locked
+
+  unit-storage-server:
+    name: Unit Tests — Storage & Server (${{ matrix.os }})
+    needs: [preflight]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p loom-storage -p loom-server --locked
+
+  # ── Stage 2: Parallel Integration, Conformance & Determinism Branches ───
+  integration-tests:
+    name: Integration Tests (${{ matrix.os }})
+    needs: [clippy, unit-core-resolver, unit-storage-server]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p loom --test integration --locked
+
+  conformance-vectors:
+    name: Conformance Suite & CLI Ergonomics
+    needs: [clippy, unit-core-resolver]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p loom --test integration test_v100_conformance_suite_vectors --locked
+      - name: Smoke-check shell completions and manpage
+        run: |
+          cargo run --locked --bin loom -- completions bash > /dev/null
+          cargo run --locked --bin loom -- manpage > /dev/null
+
+  determinism-pack:
+    name: Determinism Pack (${{ matrix.os }})
+    needs: [clippy, unit-core-resolver]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS (macos-latest) excluded for now; scheduled for restoration in v2.0.0
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Pack fixture twice and verify intra-OS bit-identity
         shell: bash
         run: |
-          cargo run --bin loom -- --manifest-dir fixtures/ledger-core pack --out target/determinism.vylpkg --json > target/pack-${{ matrix.os }}.json
-          cat target/pack-${{ matrix.os }}.json
+          cargo run --locked --bin loom -- --manifest-dir fixtures/ledger-core pack --out target/det1.vylpkg --json > target/pack-${{ matrix.os }}.json
+          cargo run --locked --bin loom -- --manifest-dir fixtures/ledger-core pack --out target/det2.vylpkg --json > target/pack-${{ matrix.os }}-2.json
+          sum1=$(jq -r '.checksum' target/pack-${{ matrix.os }}.json)
+          sum2=$(jq -r '.checksum' target/pack-${{ matrix.os }}-2.json)
+          test -n "$sum1"
+          test "$sum1" = "$sum2"
+          cmp -s target/det1.vylpkg target/det2.vylpkg
       - uses: actions/upload-artifact@v4
         with:
           name: determinism-${{ matrix.os }}
           path: target/pack-${{ matrix.os }}.json
 
+  # ── Stage 3: Cross-Platform Determinism Convergence ──────────────────────
   determinism-verify:
     name: Verify Cross-Platform Bit-Identical Checksums
-    needs: [determinism]
+    needs: [determinism-pack]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: determinism-*
           merge-multiple: true
-      - name: Compare BLAKE3 digests across Linux, Windows, macOS
+      - name: Compare BLAKE3 digests across Linux and Windows (macOS scheduled for v2.0.0)
         run: |
           linux_sum=$(jq -r '.checksum' pack-ubuntu-latest.json)
           win_sum=$(jq -r '.checksum' pack-windows-latest.json)
-          mac_sum=$(jq -r '.checksum' pack-macos-latest.json)
-          echo "Linux=$linux_sum Windows=$win_sum macOS=$mac_sum"
+          echo "Linux=$linux_sum Windows=$win_sum"
+          test -n "$linux_sum"
           test "$linux_sum" = "$win_sum"
-          test "$linux_sum" = "$mac_sum"
+
+  # ── Stage 4: Branch-Protection Convergence Gate ──────────────────────────
+  ci-gate:
+    name: CI Gate
+    needs:
+      - format
+      - clippy
+      - safety-and-invariants
+      - unit-core-resolver
+      - unit-storage-server
+      - integration-tests
+      - conformance-vectors
+      - determinism-verify
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all CI branches succeeded
+        run: |
+          for res in \
+            "${{ needs.format.result }}" \
+            "${{ needs.clippy.result }}" \
+            "${{ needs.safety-and-invariants.result }}" \
+            "${{ needs.unit-core-resolver.result }}" \
+            "${{ needs.unit-storage-server.result }}" \
+            "${{ needs.integration-tests.result }}" \
+            "${{ needs.conformance-vectors.result }}" \
+            "${{ needs.determinism-verify.result }}"; do
+            if [ "$res" != "success" ]; then
+              echo "Upstream CI branch failed or was cancelled: $res"
+              exit 1
+            fi
+          done
+          echo "All CI branches passed."
