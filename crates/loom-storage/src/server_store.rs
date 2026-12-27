@@ -1444,6 +1444,11 @@ impl ServerStorage {
                 });
             }
         }
+        out.sort_by(|a, b| {
+            a.constraint
+                .cmp(&b.constraint)
+                .then_with(|| a.package.cmp(&b.package))
+        });
         out.truncate(limit);
         Ok(out)
     }
@@ -1612,6 +1617,17 @@ impl ServerStorage {
             .iter()
             .find(|v| v.vers == to_ver)
             .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, to_ver)))?;
+
+        if from_ver == to_ver {
+            let sigs = parse_sigs_from_entry(old_entry);
+            return Ok(VersionDiffResponse {
+                package: name.to_string(),
+                from_version: from_ver.to_string(),
+                to_version: to_ver.to_string(),
+                compat: loom_core::compare_contracts(&sigs, &sigs),
+                file_diffs: Vec::new(),
+            });
+        }
 
         let old_bytes = self.blobs.get(&old_entry.cksum)?;
         let new_bytes = self.blobs.get(&new_entry.cksum)?;

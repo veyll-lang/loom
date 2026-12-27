@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-26
+
+### Fixed
+- **Deterministic Constraint Index & Same-Version Diff Fast-Path (`loom-storage`)**: Sorted `ServerStorage::list_constraints` deterministically by `(constraint, package)` before truncation and short-circuited `ServerStorage::diff_versions` when `from_ver == to_ver` without reading blobs.
+
 ## [0.7.1] - 2026-12-26
 
 ### Fixed
