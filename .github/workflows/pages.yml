@@ -39,7 +39,7 @@ jobs:
           sed -i \
             -e 's|content="assets/social/og-image.png"|content="https://veyll-lang.github.io/loom/assets/social/og-image.png"|g' \
             -e 's|content="assets/social/twitter-card.png"|content="https://veyll-lang.github.io/loom/assets/social/twitter-card.png"|g' \
-            -e 's|<meta property="og:type" content="website">|<meta property="og:type" content="website">\n  <meta property="og:url" content="https://veyll-lang.github.io/loom/">|' \
+            -e 's|<meta property="og:type" content="website">|<link rel="canonical" href="https://veyll-lang.github.io/loom/">\n  <meta property="og:type" content="website">\n  <meta property="og:url" content="https://veyll-lang.github.io/loom/">|' \
             -e 's|<meta name="twitter:card" content="summary_large_image">|<meta name="twitter:card" content="summary_large_image">\n  <meta name="twitter:url" content="https://veyll-lang.github.io/loom/">|' \
             _site/index.html
           cp crates/loom-web/src/assets/registry.json _site/data/registry.json
