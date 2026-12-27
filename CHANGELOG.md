@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-26
+
+### Fixed
+- **Canvas Pan Drag & Keyboard Tab Activation (`loom-web`)**: Added pointer pan dragging to the Canvas fallback DAG renderer and `Enter`/`Space` keyboard activation on package detail tabs.
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

@@ -223,6 +223,9 @@
         } else if (e.key === "ArrowLeft") {
           e.preventDefault();
           tabEls[(idx - 1 + tabEls.length) % tabEls.length].focus();
+        } else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          navigateHash("#/pkg/" + pkg.name + "/" + btn.getAttribute("data-tab"));
         }
       });
     });
@@ -442,6 +445,14 @@
         scale = Math.max(0.3, Math.min(3.0, scale * (e.deltaY < 0 ? 1.1 : 0.9)));
         drawCanvas();
       });
+      vp.addEventListener("mousedown", function (e) { dragging = true; sx = e.clientX - tx; sy = e.clientY - ty; });
+      window.addEventListener("mousemove", function (e) {
+        if (!dragging) return;
+        tx = e.clientX - sx;
+        ty = e.clientY - sy;
+        drawCanvas();
+      });
+      window.addEventListener("mouseup", function () { dragging = false; });
       document.getElementById("dag-zin").addEventListener("click", function () { scale = Math.min(3.0, scale * 1.2); drawCanvas(); });
       document.getElementById("dag-zout").addEventListener("click", function () { scale = Math.max(0.3, scale * 0.8); drawCanvas(); });
       document.getElementById("dag-reset").addEventListener("click", function () { scale = 1; tx = 0; ty = 0; drawCanvas(); });
