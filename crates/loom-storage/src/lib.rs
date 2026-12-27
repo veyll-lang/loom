@@ -6,8 +6,11 @@ pub mod config;
 pub mod credentials;
 pub mod error;
 pub mod home;
+pub mod index_cache;
+pub mod lock;
 pub mod migrations;
 pub mod mirror;
+pub mod pipeline;
 pub mod server_store;
 pub mod vendor;
 
@@ -24,6 +27,8 @@ pub use config::{load_config, LoomConfig};
 pub use credentials::{load_credentials, remove_token, resolve_token, save_token, CredentialsFile};
 pub use error::StorageError;
 pub use home::LoomHome;
+pub use index_cache::BinaryIndexCache;
+pub use lock::CacheFileLock;
 pub use migrations::{
     backup_sqlite, latest_migration_version, migrate_down, migrate_up, migration_status,
     open_sqlite_wal, render_schema_sql, restore_sqlite, BackupReport, MigrationRecord,
@@ -33,6 +38,7 @@ pub use mirror::{
     create_airgap_bundle, import_airgap_bundle, sync_mirror, verify_airgap_bundle, BundleReport,
     MirrorOptions, MirrorSyncReport,
 };
+pub use pipeline::materialize_lockfile_parallel;
 pub use server_store::{
     ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine, GraphEdge, GraphNode,
     HealthStats, PackageDocsResponse, PackageGraphResponse, ReverseDepRecord, ServerStorage,

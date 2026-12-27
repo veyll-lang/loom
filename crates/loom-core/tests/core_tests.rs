@@ -587,3 +587,44 @@ fn test_multisig_key_revocation_signed_advisory_and_sboms() {
         serde_json::to_string(&spdx_b).unwrap()
     );
 }
+
+#[test]
+fn test_decompression_bomb_ratio_and_streaming_unpack() {
+    use loom_core::{pack_package, unpack_package_streaming, MAX_UNPACKED_ARCHIVE_BYTES};
+
+    // High-ratio zero-filled zstd bomb (> 64 KiB and > 100x compressed size) must be rejected
+    let zeros = vec![0u8; 512 * 1024];
+    let bomb = zstd::stream::encode_all(std::io::Cursor::new(&zeros), 19).unwrap();
+    assert!(bomb.len() < 4096);
+    let tmp_bomb = tempfile::tempdir().unwrap();
+    assert!(
+        unpack_package_streaming(&bomb, tmp_bomb.path(), None, MAX_UNPACKED_ARCHIVE_BYTES).is_err()
+    );
+
+    // Valid package streams cleanly within budget and rejects too-small unpacked cap
+    let src = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(src.path().join("src")).unwrap();
+    std::fs::write(
+        src.path().join("veyl.toml"),
+        "[package]\nname = \"stream-pkg\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(src.path().join("src/lib.vyl"), "state S(t) : Int = 1\n").unwrap();
+    let packed = pack_package(src.path()).unwrap();
+
+    let out_ok = tempfile::tempdir().unwrap();
+    let rep = unpack_package_streaming(
+        &packed.bytes,
+        out_ok.path(),
+        Some(&packed.checksum),
+        MAX_UNPACKED_ARCHIVE_BYTES,
+    )
+    .unwrap();
+    assert_eq!(rep.manifest.package.name, "stream-pkg");
+
+    let out_tiny = tempfile::tempdir().unwrap();
+    assert!(
+        unpack_package_streaming(&packed.bytes, out_tiny.path(), Some(&packed.checksum), 64)
+            .is_err()
+    );
+}

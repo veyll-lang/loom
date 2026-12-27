@@ -132,6 +132,8 @@ pub struct InstallArgs {
     pub frozen: bool,
     #[arg(long)]
     pub offline: bool,
+    #[arg(short = 'j', long)]
+    pub jobs: Option<usize>,
     #[arg(long)]
     pub json: bool,
 }

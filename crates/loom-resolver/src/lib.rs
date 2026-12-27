@@ -12,7 +12,7 @@ pub use error::{
     closest_match, levenshtein, ConflictCause, ConflictReport, DerivationStep, ResolutionWarning,
     ResolveError,
 };
-pub use index::{InMemoryIndex, PackageIndex};
+pub use index::{InMemoryIndex, MemoizedPackageIndex, PackageIndex};
 pub use solver::{
     collect_active_patches, resolve_project, resolve_workspace, ConstraintCheckResult,
     ResolveOptions, ResolveResult,

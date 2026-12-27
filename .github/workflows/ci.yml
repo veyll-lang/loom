@@ -44,3 +44,43 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+
+  determinism:
+    name: Determinism (${{ matrix.os }})
+    needs: [fmt, lint]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Pack fixture and record BLAKE3 checksum
+        shell: bash
+        run: |
+          cargo run --bin loom -- --manifest-dir fixtures/ledger-core pack --out target/determinism.vylpkg --json > target/pack-${{ matrix.os }}.json
+          cat target/pack-${{ matrix.os }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: determinism-${{ matrix.os }}
+          path: target/pack-${{ matrix.os }}.json
+
+  determinism-verify:
+    name: Verify Cross-Platform Bit-Identical Checksums
+    needs: [determinism]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: determinism-*
+          merge-multiple: true
+      - name: Compare BLAKE3 digests across Linux, Windows, macOS
+        run: |
+          linux_sum=$(jq -r '.checksum' pack-ubuntu-latest.json)
+          win_sum=$(jq -r '.checksum' pack-windows-latest.json)
+          mac_sum=$(jq -r '.checksum' pack-macos-latest.json)
+          echo "Linux=$linux_sum Windows=$win_sum macOS=$mac_sum"
+          test "$linux_sum" = "$win_sum"
+          test "$linux_sum" = "$mac_sum"

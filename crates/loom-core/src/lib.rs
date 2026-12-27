@@ -41,8 +41,9 @@ pub use manifest::{
 };
 pub use pkg::{
     extract_archive_text_files, inspect_archive, inspect_archive_with_limit, pack_package,
-    pack_package_with_proofs, unpack_package, verify_archive_checksum, ArchiveInspection,
-    PackedArchive, UnpackReport, MAX_ARCHIVE_FILES, MAX_UNPACKED_ARCHIVE_BYTES,
+    pack_package_with_proofs, unpack_package, unpack_package_streaming, verify_archive_checksum,
+    ArchiveInspection, PackedArchive, UnpackReport, MAX_ARCHIVE_FILES, MAX_DECOMPRESSION_RATIO,
+    MAX_UNPACKED_ARCHIVE_BYTES,
 };
 pub use proof::{ConstraintProofRecord, ProofBundle, ProofStatus, TraceProofSummary};
 pub use sbom::{

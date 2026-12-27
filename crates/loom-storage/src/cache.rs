@@ -2,9 +2,10 @@
 
 use crate::error::StorageError;
 use crate::home::LoomHome;
+use crate::lock::CacheFileLock;
 use loom_core::{
-    sparse_index_rel_path, unpack_package, verify_archive_checksum, Advisory, IndexEntry,
-    LoomError, ProofBundle,
+    sparse_index_rel_path, unpack_package_streaming, verify_archive_checksum, Advisory, IndexEntry,
+    LoomError, ProofBundle, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -81,19 +82,49 @@ impl LocalCache {
         self.blob_path(expected_checksum).exists()
     }
 
-    /// Unpack a cached `.vylpkg` into `dest_dir` after verifying its checksum.
+    /// Unpack a cached `.vylpkg` into `dest_dir` using advisory file locking,
+    /// streaming extraction, and CoW/hardlink materialization (falling back to copy).
     pub fn materialize_to(
         &self,
         expected_checksum: &str,
         dest_dir: &Path,
     ) -> Result<(), StorageError> {
-        let bytes = self
-            .get_archive(expected_checksum)?
-            .ok_or_else(|| StorageError::NotFound(expected_checksum.to_string()))?;
+        let hex_part = expected_checksum
+            .strip_prefix("blake3:")
+            .unwrap_or(expected_checksum);
+        let unpacked_dir = self.home.cache_dir().join("unpacked");
+        let unpacked_root = unpacked_dir.join(hex_part);
+        let lock_path = unpacked_dir.join(format!("{}.lock", hex_part));
+
+        if !unpacked_root.is_dir() {
+            let _guard = CacheFileLock::acquire(&lock_path, std::time::Duration::from_secs(30))?;
+            if !unpacked_root.is_dir() {
+                let bytes = self
+                    .get_archive(expected_checksum)?
+                    .ok_or_else(|| StorageError::NotFound(expected_checksum.to_string()))?;
+                let tmp_unpack =
+                    unpacked_dir.join(format!("{}.tmp-{}", hex_part, std::process::id()));
+                if tmp_unpack.exists() {
+                    let _ = std::fs::remove_dir_all(&tmp_unpack);
+                }
+                unpack_package_streaming(
+                    &bytes,
+                    &tmp_unpack,
+                    Some(expected_checksum),
+                    MAX_UNPACKED_ARCHIVE_BYTES,
+                )?;
+                if !unpacked_root.exists() {
+                    std::fs::rename(&tmp_unpack, &unpacked_root)?;
+                } else {
+                    let _ = std::fs::remove_dir_all(&tmp_unpack);
+                }
+            }
+        }
+
         if dest_dir.exists() {
             std::fs::remove_dir_all(dest_dir)?;
         }
-        unpack_package(&bytes, Some(expected_checksum), dest_dir)?;
+        hardlink_or_copy_dir(&unpacked_root, dest_dir)?;
         Ok(())
     }
 
@@ -286,6 +317,22 @@ impl LocalCache {
         let raw = std::fs::read_to_string(&path)?;
         Ok(Some(serde_json::from_str(&raw)?))
     }
+}
+
+fn hardlink_or_copy_dir(src: &Path, dst: &Path) -> Result<(), StorageError> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            hardlink_or_copy_dir(&src_path, &dst_path)?;
+        } else if ty.is_file() && std::fs::hard_link(&src_path, &dst_path).is_err() {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
 }
 
 fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {

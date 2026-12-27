@@ -91,14 +91,14 @@ This roadmap defines the release progression for **Veyll Loom** (`loom`, `loom-s
 - [x] **Searchable Constraint Index & Copyable Snippets:** Filter packages by exported constraint/invariant name or signature, and one-click copy exact `loom add` / `veyl.toml` snippets for pinned versions and scoped registries
 - [x] **Accessibility Polish:** Full keyboard navigation, deep-linkable URL fragments, and verified dark/light/`prefers-reduced-motion` parity
 
-### 0.8.0 — Performance at Scale, Parallel Materialization, Fuzzing & Benchmarks
+### 0.8.0 — Performance at Scale, Parallel Materialization, Fuzzing & Benchmarks (Completed)
 
-- [ ] **Parallel Pipelines & CoW Materialization:** Pipelined HTTP downloads and parallel zstd extraction with deterministic lockfile ordering, plus CoW/reflink (`clonefile`/hardlink) materialization from `~/.loom/cache` and cross-process advisory file locking
-- [ ] **Resolver Scalability:** Binary local index cache (`.loom-idx`) and memoized solver state targeting sub-100ms resolution on 10,000+ package graphs
-- [ ] **Benchmarks & Fuzzing:** `criterion` benchmarks (`resolver_bench`, `pkg_bench`) and `cargo-fuzz` targets (`fuzz_manifest`, `fuzz_lockfile`, `fuzz_vylpkg`, `fuzz_sparse_index`, `fuzz_http_router`)
-- [ ] **Cross-Platform Determinism CI Gate:** Verify bit-for-bit identical `veyl.lock` and `.vylpkg` BLAKE3 checksums across `x86_64` Linux, `aarch64` macOS, and Windows
-- [ ] **Memory-Ceiling Regression Tests:** Assert peak RSS stays bounded during `loom install` of large graphs and streaming `.vylpkg` extraction
-- [ ] **Fixes & Hardening:** Decompression-bomb (`max_unpacked_bytes` / ratio) protection and bounded memory streaming for large `.vylpkg` uploads/downloads
+- [x] **Parallel Pipelines & CoW Materialization:** Pipelined HTTP downloads and parallel zstd extraction with deterministic lockfile ordering, plus CoW/reflink (`clonefile`/hardlink) materialization from `~/.loom/cache` and cross-process advisory file locking
+- [x] **Resolver Scalability:** Binary local index cache (`.loom-idx`) and memoized solver state targeting sub-100ms resolution on 10,000+ package graphs
+- [x] **Benchmarks & Fuzzing:** `criterion` benchmarks (`resolver_bench`, `pkg_bench`) and `cargo-fuzz` targets (`fuzz_manifest`, `fuzz_lockfile`, `fuzz_vylpkg`, `fuzz_sparse_index`, `fuzz_http_router`)
+- [x] **Cross-Platform Determinism CI Gate:** Verify bit-for-bit identical `veyl.lock` and `.vylpkg` BLAKE3 checksums across `x86_64` Linux, `aarch64` macOS, and Windows
+- [x] **Memory-Ceiling Regression Tests:** Assert peak RSS stays bounded during `loom install` of large graphs and streaming `.vylpkg` extraction
+- [x] **Fixes & Hardening:** Decompression-bomb (`max_unpacked_bytes` / ratio) protection and bounded memory streaming for large `.vylpkg` uploads/downloads
 
 ### 0.9.0 — Release Candidate, Security & WCAG Audits, Release Engineering
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
+### Added
+- **Parallel Materialization, CoW Hardlinks & Advisory File Locking (`loom-storage`, `loom`)**: Added `CacheFileLock`, `LocalCache::materialize_to` (streaming unpack + `hard_link` with copy fallback), `materialize_lockfile_parallel`, and `loom install --jobs <N>`.
+- **Resolver Scalability & Binary Index Cache (`loom-resolver`, `loom-storage`)**: Added `MemoizedPackageIndex` for deep backtracking and `BinaryIndexCache` (`.loom-idx` zstd-compressed deterministic index with BLAKE3 integrity trailer).
+- **Decompression-Bomb Protection & Streaming Unpack (`loom-core`)**: Added `MAX_DECOMPRESSION_RATIO` (`100x` above 64 KiB floor) and `unpack_package_streaming` with bounded `BoundedReader`.
+- **Benchmarks, Fuzzing & CI Determinism Gate**: Added `criterion` benchmarks (`pkg_bench`, `resolver_bench`), 5 `cargo-fuzz` targets under `fuzz/`, and cross-platform determinism verification in `.github/workflows/ci.yml`.
+
 ## [0.7.3] - 2026-12-26
 
 ### Tests

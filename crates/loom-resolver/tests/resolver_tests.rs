@@ -485,3 +485,55 @@ fn test_cross_registry_diamond_isolation() {
         other => panic!("expected CrossRegistryDiamond, got {:?}", other),
     }
 }
+
+#[test]
+fn test_memoized_index_large_graph_scalability() {
+    use loom_core::{IndexDep, IndexEntry};
+    use loom_resolver::MemoizedPackageIndex;
+    use std::collections::BTreeMap;
+
+    let mut idx = InMemoryIndex::default();
+    for i in 0..1_050usize {
+        let name = format!("pkg-{:04}", i);
+        let deps = if i > 0 && i < 60 {
+            vec![IndexDep {
+                name: format!("pkg-{:04}", i - 1),
+                req: "^1.0.0".to_string(),
+                required_constraints: vec!["Inv".to_string()],
+                required_constraint_sigs: BTreeMap::new(),
+            }]
+        } else {
+            Vec::new()
+        };
+        idx.add_entry(IndexEntry {
+            name,
+            vers: "1.0.0".to_string(),
+            deps,
+            cksum: format!("blake3:{}", "a".repeat(64)),
+            exported_constraints: vec!["Inv".to_string()],
+            constraint_defs: BTreeMap::new(),
+            contract_hashes: BTreeMap::new(),
+            proof_receipt_hash: None,
+            yanked: false,
+            yanked_reason: None,
+            published_at: "2026-12-26T00:00:00Z".to_string(),
+            attestation: None,
+            tlog_index: None,
+            multisig: None,
+        });
+    }
+
+    let memo = MemoizedPackageIndex::new(idx);
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    std::fs::write(
+        tmp.path().join("veyl.toml"),
+        "[package]\nname = \"scale-app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg-0059 = { version = \"^1.0.0\", required_constraints = [\"Inv\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("src/main.vyl"), "state S(t) : Int = 0\n").unwrap();
+
+    let res = resolve_project(tmp.path(), &memo, &ResolveOptions::default()).unwrap();
+    assert_eq!(res.lockfile.packages.len(), 60);
+    assert_eq!(memo.cached_count(), 60);
+}

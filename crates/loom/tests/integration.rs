@@ -2229,3 +2229,109 @@ fn test_v07_patch_cycle_regressions() {
 
     server.shutdown();
 }
+
+#[test]
+fn test_v08_parallel_materialization_binary_index_and_determinism() {
+    use loom_core::IndexEntry;
+    use loom_storage::BinaryIndexCache;
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("server-data");
+    let loom_home = tmp.path().join("loom-home");
+
+    let server = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir,
+        require_auth: false,
+        bootstrap_token: None,
+        rate_limit_per_min: 0,
+        write_rate_limit_per_min: 0,
+        auth_rate_limit_per_min: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let reg_url = server.base_url();
+
+    // 1. Publish 4 packages and install in parallel (`loom install --jobs 4`)
+    for i in 1..=4usize {
+        let pkg_dir = tmp.path().join(format!("par-lib-{}", i));
+        std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        std::fs::write(
+            pkg_dir.join("veyl.toml"),
+            format!("[package]\nname = \"par-lib-{}\"\nversion = \"1.0.0\"\n", i),
+        )
+        .unwrap();
+        std::fs::write(pkg_dir.join("src/lib.vyl"), "state P(t) : Int = 1\n").unwrap();
+        assert!(run_loom(
+            &pkg_dir,
+            &loom_home,
+            &reg_url,
+            &["publish", "--skip-verify"]
+        )
+        .status
+        .success());
+    }
+
+    let app_dir = tmp.path().join("par-app");
+    std::fs::create_dir_all(app_dir.join("src")).unwrap();
+    std::fs::write(
+        app_dir.join("veyl.toml"),
+        "[package]\nname = \"par-app\"\nversion = \"0.1.0\"\n\n[dependencies]\npar-lib-1 = \"^1.0.0\"\npar-lib-2 = \"^1.0.0\"\npar-lib-3 = \"^1.0.0\"\npar-lib-4 = \"^1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("src/main.vyl"), "state Main(t) : Int = 1\n").unwrap();
+
+    let inst = run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["install", "--jobs", "4", "--json"],
+    );
+    assert!(
+        inst.status.success(),
+        "parallel install failed: {}",
+        String::from_utf8_lossy(&inst.stderr)
+    );
+    let inst_json: serde_json::Value = serde_json::from_slice(&inst.stdout).unwrap();
+    assert_eq!(inst_json["installed"].as_array().unwrap().len(), 4);
+    for i in 1..=4usize {
+        assert!(app_dir
+            .join(format!(".loom/deps/par-lib-{}-1.0.0/veyl.toml", i))
+            .is_file());
+    }
+
+    // 2. BinaryIndexCache (.loom-idx) save/load roundtrip & tamper detection
+    let mut idx_map: BTreeMap<String, Vec<IndexEntry>> = BTreeMap::new();
+    idx_map.insert("par-lib-1".to_string(), Vec::new());
+    let bcache = BinaryIndexCache::at_dir(&loom_home);
+    bcache.save(&idx_map).unwrap();
+    assert_eq!(bcache.load().unwrap(), Some(idx_map));
+    let mut corrupted = std::fs::read(bcache.path()).unwrap();
+    corrupted[10] ^= 0xFF;
+    std::fs::write(bcache.path(), &corrupted).unwrap();
+    assert!(bcache.load().is_err());
+
+    // 3. Repeated `loom pack` produces bit-identical archive checksum
+    let p1 = tmp.path().join("p1.vylpkg");
+    let p2 = tmp.path().join("p2.vylpkg");
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["pack", "--out", &p1.display().to_string()],
+    )
+    .status
+    .success());
+    assert!(run_loom(
+        &app_dir,
+        &loom_home,
+        &reg_url,
+        &["pack", "--out", &p2.display().to_string()],
+    )
+    .status
+    .success());
+    assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
+
+    server.shutdown();
+}

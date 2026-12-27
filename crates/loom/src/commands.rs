@@ -397,22 +397,9 @@ fn cmd_install(
     };
 
     let deps_dir = dir.join(".loom").join("deps");
-    std::fs::create_dir_all(&deps_dir)?;
-    let mut materialized = Vec::new();
-
-    for pkg in lock.packages.values() {
-        if pkg.source.starts_with("path+")
-            || pkg.source.starts_with("workspace+")
-            || pkg.source.starts_with("patch+path+")
-        {
-            continue;
-        }
-        let bytes = client.download_archive(&pkg.name, &pkg.version, &pkg.checksum)?;
-        verify_archive_checksum(&bytes, &pkg.checksum)?;
-        let target = deps_dir.join(format!("{}-{}", pkg.name, pkg.version));
-        cache.materialize_to(&pkg.checksum, &target)?;
-        materialized.push(format!("{}@{}", pkg.name, pkg.version));
-    }
+    let jobs = args.jobs.unwrap_or(4);
+    let materialized =
+        loom_storage::materialize_lockfile_parallel(&lock, &client, &cache, &deps_dir, jobs)?;
 
     if args.json {
         println!(

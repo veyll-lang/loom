@@ -18,19 +18,57 @@ use walkdir::WalkDir;
 pub const MAX_UNPACKED_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum number of file entries permitted inside a `.vylpkg` archive.
 pub const MAX_ARCHIVE_FILES: usize = 10_000;
+/// Maximum permitted zstd expansion ratio above the 64 KiB floor (decompression-bomb guard).
+pub const MAX_DECOMPRESSION_RATIO: u64 = 100;
+const DECOMPRESSION_RATIO_FLOOR_BYTES: u64 = 64 * 1024;
+
+struct BoundedReader<R> {
+    inner: R,
+    read_bytes: u64,
+    max_bytes: u64,
+    compressed_len: u64,
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read_bytes = self.read_bytes.saturating_add(n as u64);
+        if self.read_bytes > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "archive exceeds maximum unpacked size budget ({} bytes)",
+                    self.max_bytes
+                ),
+            ));
+        }
+        if self.read_bytes > DECOMPRESSION_RATIO_FLOOR_BYTES
+            && self.read_bytes > self.compressed_len.saturating_mul(MAX_DECOMPRESSION_RATIO)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "archive exceeds maximum decompression ratio ({}x)",
+                    MAX_DECOMPRESSION_RATIO
+                ),
+            ));
+        }
+        Ok(n)
+    }
+}
 
 fn decode_zstd_with_limit(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>, LoomError> {
     let decoder = zstd::stream::read::Decoder::new(Cursor::new(bytes))?;
+    let mut reader = BoundedReader {
+        inner: decoder,
+        read_bytes: 0,
+        max_bytes,
+        compressed_len: bytes.len() as u64,
+    };
     let mut out = Vec::new();
-    decoder
-        .take(max_bytes.saturating_add(1))
-        .read_to_end(&mut out)?;
-    if out.len() as u64 > max_bytes {
-        return Err(LoomError::InvalidArchive(format!(
-            "archive exceeds maximum unpacked size budget ({} bytes)",
-            max_bytes
-        )));
-    }
+    reader
+        .read_to_end(&mut out)
+        .map_err(|e| LoomError::InvalidArchive(e.to_string()))?;
     Ok(out)
 }
 
@@ -225,21 +263,10 @@ fn validate_safe_rel_path(path: &Path) -> Result<(), LoomError> {
     Ok(())
 }
 
-/// Unpack a `.vylpkg` archive into `dest_dir`, verifying checksum before decompression
-/// and rejecting any path traversal or non-regular entries.
-pub fn unpack_package(
-    bytes: &[u8],
-    expected_checksum: Option<&str>,
+fn unpack_from_tar_reader<R: Read>(
+    archive: &mut tar::Archive<R>,
     dest_dir: &Path,
-) -> Result<UnpackReport, LoomError> {
-    let actual_checksum = if let Some(exp) = expected_checksum {
-        verify_archive_checksum(bytes, exp)?
-    } else {
-        format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()))
-    };
-
-    let decompressed = decode_zstd_bounded(bytes)?;
-    let mut archive = tar::Archive::new(Cursor::new(&decompressed));
+) -> Result<usize, LoomError> {
     std::fs::create_dir_all(dest_dir)?;
 
     let mut file_count = 0usize;
@@ -267,6 +294,47 @@ pub fn unpack_package(
         entry.read_to_end(&mut content)?;
         std::fs::write(&target, content)?;
     }
+    Ok(file_count)
+}
+
+/// Unpack a `.vylpkg` archive into `dest_dir`, verifying checksum before decompression
+/// and rejecting any path traversal or non-regular entries.
+pub fn unpack_package(
+    bytes: &[u8],
+    expected_checksum: Option<&str>,
+    dest_dir: &Path,
+) -> Result<UnpackReport, LoomError> {
+    unpack_package_streaming(
+        bytes,
+        dest_dir,
+        expected_checksum,
+        MAX_UNPACKED_ARCHIVE_BYTES,
+    )
+}
+
+/// Stream-unpack a `.vylpkg` archive directly from zstd into `dest_dir` with bounded memory
+/// and decompression-bomb ratio protection.
+pub fn unpack_package_streaming(
+    bytes: &[u8],
+    dest_dir: &Path,
+    expected_checksum: Option<&str>,
+    max_unpacked_bytes: u64,
+) -> Result<UnpackReport, LoomError> {
+    let actual_checksum = if let Some(exp) = expected_checksum {
+        verify_archive_checksum(bytes, exp)?
+    } else {
+        format!("blake3:{}", hex::encode(blake3::hash(bytes).as_bytes()))
+    };
+
+    let decoder = zstd::stream::read::Decoder::new(Cursor::new(bytes))?;
+    let bounded = BoundedReader {
+        inner: decoder,
+        read_bytes: 0,
+        max_bytes: max_unpacked_bytes,
+        compressed_len: bytes.len() as u64,
+    };
+    let mut archive = tar::Archive::new(bounded);
+    let file_count = unpack_from_tar_reader(&mut archive, dest_dir)?;
 
     let manifest = load_manifest(dest_dir)?;
     Ok(UnpackReport {
