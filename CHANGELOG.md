@@ -7,13 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-26
+## [1.0.0] - 2026-12-27
 
 ### Added
-- **Frozen Public Contracts (`docs/CONTRACTS_V1.md`):** Formal v1.0.0 stability guarantees for CLI flags, exit codes, `--json` schemas, `veyl.lock` v1, and all six workspace crates under strict Semantic Versioning.
-- **Normative Wire Specifications (`spec/VylPkgSpec.md`, `spec/LoomRegistrySpec.md`):** Frozen v1 specifications for canonical `.vylpkg` `tar.zst` archives, BLAKE3 checksums, scoped `@org/pkg` naming, sparse index NDJSON layout, ETag delta sync, and HTTP registry endpoints.
-- **Standalone Conformance Suite (`conformance/`):** Language-agnostic JSON test vectors for sparse index prefixing/validation, `.vylpkg` canonical determinism, and transparency log Merkle inclusion/consistency proofs, verified in `test_v100_conformance_suite_vectors`.
-- **Migration, Operator & LTS Guide (`docs/MIGRATION_AND_OPERATORS.md`):** `0.x -> 1.0.0` upgrade checklist, SQLite WAL + Postgres/S3 HA runbook, OIDC trusted publishing, air-gapped mirroring, and 18-month LTS / security backport SLA.
+- **Frozen Public Contracts & Normative Specifications (`docs/CONTRACTS_V1.md`, `spec/`):** Formal v1.0.0 stability guarantees for CLI flags, exit codes, `--json` schemas, `veyl.lock` v1, `.vylpkg` canonical `tar.zst` archives (`spec/VylPkgSpec.md`), and sparse index / HTTP registry endpoints (`spec/LoomRegistrySpec.md`) with an 18-month LTS commitment (`2026-12-27` – `2028-06-27`).
+- **Standalone Conformance Suite (`conformance/`):** Language-agnostic JSON test vectors for sparse index prefixing/validation, `.vylpkg` canonical determinism, and `loom-tlog` Merkle inclusion/consistency proofs (`test_v100_conformance_suite_vectors`).
+- **3-Class Package Taxonomy (`knot`, `strand`, `weave`):** Domain-aware classification and automatic inference across `loom-core`, `loom-resolver` (`--strict-classes`), `loom-storage`, `loom-server`, `loom` CLI, and `loom-web` (legacy `spool` aliased to `weave`).
+- **Developer Accounts, Google Sign-In, TOTP 2FA & Public Profiles (`loom-storage`, `loom-server`, `loom-web`):** Persistent SQLite/PostgreSQL user accounts with salted 100k-round BLAKE3 passwords, Google OAuth 2.0 + PKCE, RFC 6238 TOTP 2FA with single-use recovery codes, brute-force lockout, editable `@handle`/bio/website, active session management, and public `#/u/<handle>` developer profiles.
+- **GitHub-Native Publishing & Cloud Deployment:** Added `POST /api/v1/packages/preflight`, `loom publish --oidc | --init-workflow`, reusable `.github/workflows/publish-package.yml` and `.github/workflows/registry-publish-gate.yml`, `Dockerfile`, `render.yaml`, and CORS/`LOOM_API_BASE_URL` support for GitHub Pages.
+- **CLI Lifecycle & Diagnostics (`loom`):** Added `loom doctor`, `loom self-update` / `loom update --self`, cached update reminders, `loom uninstall`, and `scripts/loomup.sh` / `scripts/loomup.ps1`.
+- **Migration, Operator & LTS Guide (`docs/MIGRATION_AND_OPERATORS.md`):** `0.x -> 1.0.0` upgrade checklist, SQLite WAL + Postgres/S3 HA runbook, OIDC trusted publishing, air-gapped mirroring, and security backport SLA.
+
+### Security
+- Enforced `#![forbid(unsafe_code)]` across `loom-core`, `loom-resolver`, and `loom-storage`; upgraded `ed25519-dalek` (`3.0`) and `rusqlite` (`0.44`) resolving all RustSec advisories (`0` vulnerabilities); hardened HTTP headers (`HSTS`, `CSP`, `X-Frame-Options`, `Permissions-Policy`, `Referrer-Policy`).
 
 ## [0.9.0] - 2026-12-26
 

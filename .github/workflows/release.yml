@@ -249,20 +249,24 @@ jobs:
         with:
           name: signed-release-bundle
           path: release-assets
-      - name: Generate release notes from CHANGELOG.md
+      - name: Generate release notes from docs/releases or CHANGELOG.md
         shell: bash
         run: |
           TAG="${{ needs.preflight.outputs.release_tag }}"
           VER="${TAG#v}"
           {
-            echo "# Veyll Loom ${TAG}"
-            echo ""
-            awk -v ver="$VER" '
-              $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
-              in_sec && /^---$/ { exit }
-              in_sec && /^## \[/ { exit }
-              in_sec { print }
-            ' CHANGELOG.md
+            if [ -f "docs/releases/${TAG}.md" ]; then
+              cat "docs/releases/${TAG}.md"
+            else
+              echo "# Veyll Loom ${TAG}"
+              echo ""
+              awk -v ver="$VER" '
+                $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
+                in_sec && /^---$/ { exit }
+                in_sec && /^## \[/ { exit }
+                in_sec { print }
+              ' CHANGELOG.md
+            fi
             echo ""
             echo "## Checksums & Sigstore Verification"
             echo ""
@@ -283,7 +287,7 @@ jobs:
           } > RELEASE_NOTES.md
       - uses: softprops/action-gh-release@v2
         with:
-          name: "Veyll Loom ${TAG}"
+          name: "Veyll Loom ${{ needs.preflight.outputs.release_tag }}"
           body_path: RELEASE_NOTES.md
           files: release-assets/*
           generate_release_notes: true
