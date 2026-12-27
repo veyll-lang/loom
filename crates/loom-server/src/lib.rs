@@ -836,6 +836,60 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         );
         return;
     }
+    if method == Method::Get && path == "/site.webmanifest" {
+        respond(
+            req,
+            asset_response(
+                loom_web::SITE_WEBMANIFEST,
+                "application/manifest+json; charset=utf-8",
+            ),
+        );
+        return;
+    }
+    if method == Method::Get && path == "/assets/social/favicon.svg" {
+        respond(
+            req,
+            asset_response(loom_web::SOCIAL_FAVICON_SVG, "image/svg+xml; charset=utf-8"),
+        );
+        return;
+    }
+    if method == Method::Get && path == "/assets/social/light/favicon.svg" {
+        respond(
+            req,
+            asset_response(
+                loom_web::SOCIAL_LIGHT_FAVICON_SVG,
+                "image/svg+xml; charset=utf-8",
+            ),
+        );
+        return;
+    }
+    if method == Method::Get {
+        let png_asset: Option<&[u8]> = match path {
+            "/assets/social/favicon-16.png" => Some(loom_web::SOCIAL_FAVICON_16_PNG),
+            "/assets/social/favicon-32.png" => Some(loom_web::SOCIAL_FAVICON_32_PNG),
+            "/assets/social/apple-touch-icon.png" => Some(loom_web::SOCIAL_APPLE_TOUCH_ICON_PNG),
+            "/assets/social/icon-192.png" => Some(loom_web::SOCIAL_ICON_192_PNG),
+            "/assets/social/icon-512.png" => Some(loom_web::SOCIAL_ICON_512_PNG),
+            "/assets/social/og-image.png" => Some(loom_web::SOCIAL_OG_IMAGE_PNG),
+            "/assets/social/twitter-card.png" => Some(loom_web::SOCIAL_TWITTER_CARD_PNG),
+            "/assets/social/light/favicon-16.png" => Some(loom_web::SOCIAL_LIGHT_FAVICON_16_PNG),
+            "/assets/social/light/favicon-32.png" => Some(loom_web::SOCIAL_LIGHT_FAVICON_32_PNG),
+            "/assets/social/light/apple-touch-icon.png" => {
+                Some(loom_web::SOCIAL_LIGHT_APPLE_TOUCH_ICON_PNG)
+            }
+            "/assets/social/light/icon-192.png" => Some(loom_web::SOCIAL_LIGHT_ICON_192_PNG),
+            "/assets/social/light/icon-512.png" => Some(loom_web::SOCIAL_LIGHT_ICON_512_PNG),
+            "/assets/social/light/og-image.png" => Some(loom_web::SOCIAL_LIGHT_OG_IMAGE_PNG),
+            "/assets/social/light/twitter-card.png" => {
+                Some(loom_web::SOCIAL_LIGHT_TWITTER_CARD_PNG)
+            }
+            _ => None,
+        };
+        if let Some(bytes) = png_asset {
+            respond(req, bytes_asset_response(bytes, "image/png"));
+            return;
+        }
+    }
 
     // Prometheus metrics
     if method == Method::Get && path == "/metrics" {
@@ -2864,6 +2918,11 @@ fn html_response(body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
 fn asset_response(body: &str, ctype: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     let hdr = Header::from_bytes(&b"Content-Type"[..], ctype.as_bytes()).unwrap();
     Response::from_string(body).with_header(hdr)
+}
+
+fn bytes_asset_response(body: &[u8], ctype: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let hdr = Header::from_bytes(&b"Content-Type"[..], ctype.as_bytes()).unwrap();
+    Response::from_data(body.to_vec()).with_header(hdr)
 }
 
 fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {

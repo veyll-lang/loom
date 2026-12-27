@@ -938,7 +938,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loom"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "loom-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "blake3",
  "criterion",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "loom-resolver"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "criterion",
  "loom-core",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "loom-server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "loom-storage"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "blake3",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "loom-web"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "memchr"

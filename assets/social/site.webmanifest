@@ -1,0 +1,26 @@
+{
+  "name": "Veyll Loom",
+  "short_name": "Loom",
+  "description": "Official package registry for the Veyll temporal constraint language.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0A0C10",
+  "theme_color": "#34D399",
+  "icons": [
+    {
+      "src": "assets/social/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/social/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/social/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -272,8 +272,11 @@
     const logoPath = t === "light" ? "assets/loom-icon-light.svg" : "assets/loom-icon-dark.svg";
     const brandLogo = document.getElementById("brand-logo");
     if (brandLogo) brandLogo.setAttribute("src", logoPath);
+    const faviconPath = t === "light" ? "assets/social/light/favicon.svg" : "assets/social/favicon.svg";
     const faviconLink = document.getElementById("favicon-link");
-    if (faviconLink) faviconLink.setAttribute("href", logoPath);
+    if (faviconLink) faviconLink.setAttribute("href", faviconPath);
+    const faviconLightLink = document.getElementById("favicon-link-light");
+    if (faviconLightLink) faviconLightLink.setAttribute("href", faviconPath);
   }
 
   try {

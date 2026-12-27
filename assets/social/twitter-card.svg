@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" fill="none" role="img" aria-label="Loom — Veyll package registry">
+  <rect width="1200" height="600" fill="#0A0C10"/>
+  <g stroke="#141926" stroke-width="1">
+    <line x1="600" y1="0" x2="600" y2="600"/>
+    <line x1="0" y1="300" x2="1200" y2="300"/>
+    <line x1="300" y1="0" x2="300" y2="600"/>
+    <line x1="900" y1="0" x2="900" y2="600"/>
+  </g>
+  <g transform="scale(0.9375, 0.9375)">
+    <path d="M780 180 L1180 180 M780 320 L1180 320 M780 460 L1180 460" stroke="#9BA3B5" stroke-width="1.5" opacity="0.25"/>
+    <path d="M820 460 L940 220 L1060 460" stroke="#34D399" stroke-width="3"/>
+    <path d="M900 180 L1020 420 L1140 180" stroke="#5B6BF8" stroke-width="2.5"/>
+    <rect x="932" y="212" width="16" height="16" fill="#34D399"/>
+    <rect x="1012" y="412" width="16" height="16" fill="#5B6BF8"/>
+    <g transform="translate(88, 148) scale(1.75)">
+        <path d="M10 14H18L30 38H22L10 14Z" fill="#F1F3F7"/>
+        <path d="M26 14H34L46 38H38L26 14Z" fill="#34D399"/>
+        <path d="M46 14H54L34 54H26L46 14Z" fill="#F1F3F7"/>
+        <path d="M16 44H32L28 52H12L16 44Z" fill="#34D399"/></g>
+    <text x="88" y="346" fill="#F1F3F7" font-family="'Space Grotesk', sans-serif" font-size="72" font-weight="500" letter-spacing="-2">Loom</text>
+    <text x="88" y="408" fill="#34D399" font-family="'Bodoni Moda', Georgia, serif" font-size="38" font-style="italic" font-weight="600">Veyll package registry</text>
+    <text x="88" y="468" fill="#9BA3B5" font-family="'JetBrains Mono', monospace" font-size="18">knots · strands · weaves · spools</text>
+    <text x="88" y="556" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="16" letter-spacing="1">loom.veyll.org · veyll-lang/loom</text>
+  </g>
+</svg>

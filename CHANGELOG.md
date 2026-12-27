@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-28
+
+### Added
+- **Dark & Light Social Metadata Kits (`assets/social/`, `loom-web`, `loom-server`):** Integrated Open Graph, Twitter Card, PWA `site.webmanifest`, and `prefers-color-scheme` dark/light favicons and `theme-color` meta tags while keeping `crates/loom-web` zero-CDN offline-first; added static routes on `loom-server` and canonical absolute social image/URL injection in `.github/workflows/pages.yml`.
+
+### Fixed
+- **Windows Toolchain Self-Deletion (`loom uninstall`):** Staged the running `loom.exe` and scheduled detached cleanup on Windows so `loom uninstall` no longer fails with `Access is denied (os error 5)`, and silenced the non-Windows unused-variable warning in `toolchain.rs`.
+
+### Changed
+- **Dependency & CI Maintenance:** Migrated workspace HTTP clients and tests to `ureq` 3.6 alongside `toml` 1.2, `zstd` 0.14, `thiserror` 2.0, `walkdir` 3.1, `base64` 0.23, `criterion` 0.8, `clap_mangen` 0.3, and updated GitHub Actions workflow pins.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added

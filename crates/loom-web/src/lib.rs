@@ -7,6 +7,32 @@ pub const LOOM_ICON_SVG: &str = include_str!("../../../assets/veyll-loom.svg");
 pub const LOOM_ICON_DARK_SVG: &str = include_str!("../../../assets/veyll-loom-icon-dark.svg");
 pub const LOOM_ICON_LIGHT_SVG: &str = include_str!("../../../assets/veyll-loom-icon-light.svg");
 pub const VYLPKG_ICON_SVG: &str = include_str!("../../../assets/icons/veyll-vylpkg-icon.svg");
+pub const SITE_WEBMANIFEST: &str = include_str!("../../../assets/social/site.webmanifest");
+pub const SOCIAL_FAVICON_SVG: &str = include_str!("../../../assets/social/favicon.svg");
+pub const SOCIAL_FAVICON_16_PNG: &[u8] = include_bytes!("../../../assets/social/favicon-16.png");
+pub const SOCIAL_FAVICON_32_PNG: &[u8] = include_bytes!("../../../assets/social/favicon-32.png");
+pub const SOCIAL_APPLE_TOUCH_ICON_PNG: &[u8] =
+    include_bytes!("../../../assets/social/apple-touch-icon.png");
+pub const SOCIAL_ICON_192_PNG: &[u8] = include_bytes!("../../../assets/social/icon-192.png");
+pub const SOCIAL_ICON_512_PNG: &[u8] = include_bytes!("../../../assets/social/icon-512.png");
+pub const SOCIAL_OG_IMAGE_PNG: &[u8] = include_bytes!("../../../assets/social/og-image.png");
+pub const SOCIAL_TWITTER_CARD_PNG: &[u8] =
+    include_bytes!("../../../assets/social/twitter-card.png");
+pub const SOCIAL_LIGHT_FAVICON_SVG: &str = include_str!("../../../assets/social/light/favicon.svg");
+pub const SOCIAL_LIGHT_FAVICON_16_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/favicon-16.png");
+pub const SOCIAL_LIGHT_FAVICON_32_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/favicon-32.png");
+pub const SOCIAL_LIGHT_APPLE_TOUCH_ICON_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/apple-touch-icon.png");
+pub const SOCIAL_LIGHT_ICON_192_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/icon-192.png");
+pub const SOCIAL_LIGHT_ICON_512_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/icon-512.png");
+pub const SOCIAL_LIGHT_OG_IMAGE_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/og-image.png");
+pub const SOCIAL_LIGHT_TWITTER_CARD_PNG: &[u8] =
+    include_bytes!("../../../assets/social/light/twitter-card.png");
 
 #[cfg(test)]
 mod tests {
@@ -44,6 +70,13 @@ mod tests {
         assert!(INDEX_HTML.contains("view-settings"));
         assert!(INDEX_HTML.contains("publish-drawer"));
         assert!(INDEX_HTML.contains("view-constraints"));
+        assert!(INDEX_HTML.contains("og:image"));
+        assert!(INDEX_HTML.contains("twitter:card"));
+        assert!(INDEX_HTML.contains("site.webmanifest"));
+        assert!(SITE_WEBMANIFEST.contains("Veyll Loom"));
+        assert!(!SITE_WEBMANIFEST.contains("https://"));
+        assert!(SOCIAL_FAVICON_SVG.contains("<svg"));
+        assert!(SOCIAL_LIGHT_FAVICON_SVG.contains("<svg"));
         assert!(APP_JS.contains("role=\"tablist\""));
         assert!(APP_JS.contains("renderInteractiveDag"));
         assert!(VYLPKG_ICON_SVG.contains("<svg"));

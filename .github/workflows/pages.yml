@@ -34,6 +34,14 @@ jobs:
           cp assets/veyll-loom-icon-dark.svg _site/assets/loom-icon-dark.svg
           cp assets/veyll-loom-icon-light.svg _site/assets/loom-icon-light.svg
           cp assets/icons/veyll-vylpkg-icon.svg _site/assets/vylpkg-icon.svg
+          cp -R assets/social _site/assets/social
+          cp assets/social/site.webmanifest _site/site.webmanifest
+          sed -i \
+            -e 's|content="assets/social/og-image.png"|content="https://veyll-lang.github.io/loom/assets/social/og-image.png"|g' \
+            -e 's|content="assets/social/twitter-card.png"|content="https://veyll-lang.github.io/loom/assets/social/twitter-card.png"|g' \
+            -e 's|<meta property="og:type" content="website">|<meta property="og:type" content="website">\n  <meta property="og:url" content="https://veyll-lang.github.io/loom/">|' \
+            -e 's|<meta name="twitter:card" content="summary_large_image">|<meta name="twitter:card" content="summary_large_image">\n  <meta name="twitter:url" content="https://veyll-lang.github.io/loom/">|' \
+            _site/index.html
           cp crates/loom-web/src/assets/registry.json _site/data/registry.json
           API_BASE_URL="${{ secrets.LOOM_API_BASE_URL || vars.LOOM_API_BASE_URL }}"
           jq -rRn --arg u "$API_BASE_URL" '"window.LOOM_API_BASE = " + ($u | @json) + ";"' > _site/assets/config.js
