@@ -201,11 +201,12 @@ jobs:
         run: |
           mkdir -p sbom
           cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core lock --offline
-          cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out sbom/loom.cdx.json
+          cargo run --locked -p loom -- --manifest-dir fixtures/ledger-core sbom --format cyclonedx --deterministic --out "$PWD/sbom/loom.cdx.json"
       - uses: actions/upload-artifact@v4
         with:
           name: release-sbom
           path: sbom/loom.cdx.json
+          if-no-files-found: error
 
   # ── Stage 3: Checksums & Sigstore Signing ────────────────────────────────
   checksums-and-sign:
