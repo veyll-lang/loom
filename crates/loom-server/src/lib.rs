@@ -4,7 +4,9 @@ use loom_core::{
     check_knot_purity, extract_archive_text_files, inspect_archive_with_limit, Advisory,
     PackageAttestation, PackageClass,
 };
-use loom_storage::{BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError};
+use loom_storage::{
+    BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError, UserAccount,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -342,75 +344,72 @@ fn verify_google_id_token(
     Ok((email, name))
 }
 
-fn issue_google_session(
-    ctx: &RequestContext<'_>,
-    email: String,
-    name: Option<String>,
-) -> Response<std::io::Cursor<Vec<u8>>> {
-    let handle = email
-        .split('@')
-        .next()
-        .unwrap_or("user")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    let display_name = name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| handle.clone());
-    let initials: String = display_name
+fn account_to_profile(account: &UserAccount) -> UserProfile {
+    let initials: String = account
+        .name
         .split_whitespace()
         .filter_map(|w| w.chars().next())
         .take(2)
         .collect::<String>()
         .to_ascii_uppercase();
-    let profile = UserProfile {
-        handle: handle.clone(),
-        name: display_name,
-        email: email.clone(),
-        provider: "google".to_string(),
-        verified: true,
+    UserProfile {
+        handle: account.handle.clone(),
+        name: account.name.clone(),
+        email: account.email.clone(),
+        provider: account.provider.clone(),
+        verified: account.verified,
         avatar_initials: if initials.is_empty() {
-            "VL".to_string()
+            account
+                .handle
+                .chars()
+                .take(2)
+                .collect::<String>()
+                .to_ascii_uppercase()
         } else {
             initials
         },
-    };
-    let scopes = vec![
-        "read".to_string(),
-        "publish".to_string(),
-        "yank".to_string(),
-        "admin".to_string(),
-    ];
-    match ctx.storage.create_token(
-        &format!("google-{}", handle),
-        scopes,
-        Some(&email),
-        Some(86_400),
-    ) {
-        Ok(created) => {
+    }
+}
+
+fn issue_user_session_response(
+    ctx: &RequestContext<'_>,
+    account: &UserAccount,
+    audit_action: &str,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    match ctx
+        .storage
+        .create_user_session(&account.handle, 30 * 86_400)
+    {
+        Ok((token, persisted)) => {
+            let profile = account_to_profile(&persisted);
             ctx.sessions
                 .lock()
                 .unwrap()
-                .insert(created.token.clone(), profile.clone());
+                .insert(token.clone(), profile.clone());
             let _ = ctx.storage.append_audit_log(
-                &handle,
-                "auth.google",
-                &email,
+                &persisted.handle,
+                audit_action,
+                &persisted.email,
                 "ok",
-                serde_json::json!({ "provider": "google" }),
+                serde_json::json!({ "provider": persisted.provider }),
             );
             json_ok(&serde_json::json!({
                 "user": profile,
-                "token": created.token,
-                "provider": "google",
+                "token": token,
+                "provider": persisted.provider,
             }))
         }
+        Err(e) => storage_err_response(e),
+    }
+}
+
+fn issue_google_session(
+    ctx: &RequestContext<'_>,
+    email: String,
+    name: Option<String>,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    match ctx.storage.upsert_google_user(&email, name.as_deref()) {
+        Ok(account) => issue_user_session_response(ctx, &account, "auth.google"),
         Err(e) => storage_err_response(e),
     }
 }
@@ -608,6 +607,21 @@ struct GoogleCallbackBody {
 #[derive(Deserialize)]
 struct TokenAuthBody {
     token: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterUserBody {
+    handle: String,
+    email: String,
+    #[serde(default)]
+    name: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct LoginUserBody {
+    identifier: String,
+    password: String,
 }
 
 #[derive(Deserialize)]
@@ -985,16 +999,27 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
 
     // Tokens: POST/GET /api/v1/tokens, DELETE /api/v1/tokens/{id}
     if path == "/api/v1/tokens" {
-        let actor = match authorize(&req, ctx, "admin", None) {
-            Ok(a) => a,
-            Err(resp) => {
-                respond(req, resp);
-                return;
+        let session_user =
+            extract_bearer(&req).and_then(|t| storage.authenticate_user_session(t).ok());
+        let actor = if let Some(ref u) = session_user {
+            u.handle.clone()
+        } else {
+            match authorize(&req, ctx, "admin", None) {
+                Ok(a) => a,
+                Err(resp) => {
+                    respond(req, resp);
+                    return;
+                }
             }
         };
         if method == Method::Get {
             match storage.list_tokens() {
-                Ok(tokens) => respond(req, json_ok(&tokens)),
+                Ok(mut tokens) => {
+                    if let Some(ref u) = session_user {
+                        tokens.retain(|t| t.subject == u.handle);
+                    }
+                    respond(req, json_ok(&tokens));
+                }
                 Err(e) => respond(req, json_error(500, &e.to_string())),
             }
             return;
@@ -1012,12 +1037,28 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     return;
                 }
             };
-            match storage.create_token(
-                &parsed.name,
-                parsed.scopes,
-                parsed.subject.as_deref(),
-                parsed.ttl_secs,
-            ) {
+            let (scopes, subject) = if let Some(ref u) = session_user {
+                let allowed: Vec<String> = parsed
+                    .scopes
+                    .into_iter()
+                    .filter(|s| {
+                        s == "read"
+                            || s == "publish"
+                            || s == "yank"
+                            || s.starts_with("publish:")
+                            || s.starts_with("yank:")
+                    })
+                    .collect();
+                let final_scopes = if allowed.is_empty() {
+                    vec!["publish".to_string()]
+                } else {
+                    allowed
+                };
+                (final_scopes, Some(u.handle.as_str()))
+            } else {
+                (parsed.scopes, parsed.subject.as_deref())
+            };
+            match storage.create_token(&parsed.name, scopes, subject, parsed.ttl_secs) {
                 Ok(created) => {
                     let _ = storage.append_audit_log(
                         &actor,
@@ -1036,11 +1077,28 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
 
     if let Some(id) = path.strip_prefix("/api/v1/tokens/") {
         if method == Method::Delete && !id.is_empty() {
-            let actor = match authorize(&req, ctx, "admin", None) {
-                Ok(a) => a,
-                Err(resp) => {
-                    respond(req, resp);
+            let session_user =
+                extract_bearer(&req).and_then(|t| storage.authenticate_user_session(t).ok());
+            let actor = if let Some(ref u) = session_user {
+                let owns = storage
+                    .list_tokens()
+                    .map(|list| {
+                        list.into_iter()
+                            .any(|t| t.id == id && t.subject == u.handle)
+                    })
+                    .unwrap_or(false);
+                if !owns {
+                    respond(req, json_error(403, "cannot revoke another user's token"));
                     return;
+                }
+                u.handle.clone()
+            } else {
+                match authorize(&req, ctx, "admin", None) {
+                    Ok(a) => a,
+                    Err(resp) => {
+                        respond(req, resp);
+                        return;
+                    }
                 }
             };
             match storage.revoke_token(id) {
@@ -1312,8 +1370,61 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 "google_auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
                 "redirect_uri": redirect_uri,
                 "github_oidc_enabled": true,
+                "password_auth_enabled": true,
+                "registration_enabled": true,
             })),
         );
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/register" {
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: RegisterUserBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.register_user(
+            &parsed.handle,
+            &parsed.email,
+            &parsed.name,
+            &parsed.password,
+        ) {
+            Ok(account) => respond(
+                req,
+                issue_user_session_response(ctx, &account, "auth.register"),
+            ),
+            Err(e) => respond(req, storage_err_response(e)),
+        }
+        return;
+    }
+
+    if method == Method::Post && path == "/api/v1/auth/login" {
+        let mut body = String::new();
+        if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            respond(req, json_error(400, &e.to_string()));
+            return;
+        }
+        let parsed: LoginUserBody = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                respond(req, json_error(400, &e.to_string()));
+                return;
+            }
+        };
+        match storage.authenticate_user_password(&parsed.identifier, &parsed.password) {
+            Ok(account) => respond(
+                req,
+                issue_user_session_response(ctx, &account, "auth.login"),
+            ),
+            Err(e) => respond(req, storage_err_response(e)),
+        }
         return;
     }
 
@@ -1466,6 +1577,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     if method == Method::Post && path == "/api/v1/auth/logout" {
         if let Some(tok) = extract_bearer(&req) {
             ctx.sessions.lock().unwrap().remove(tok);
+            let _ = storage.revoke_user_session(tok);
         }
         respond(req, json_ok(&serde_json::json!({ "logged_out": true })));
         return;
@@ -1476,23 +1588,28 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             respond(req, json_error(401, "authentication required"));
             return;
         };
-        let profile = ctx.sessions.lock().unwrap().get(tok).cloned().or_else(|| {
-            storage.authenticate_token(tok).ok().map(|info| {
-                let h = if info.subject.trim().is_empty() {
-                    info.name.clone()
-                } else {
-                    info.subject
-                };
-                UserProfile {
-                    handle: h.clone(),
-                    name: info.name,
-                    email: format!("{}@loom.veyll.org", h),
-                    provider: "api-token".to_string(),
-                    verified: true,
-                    avatar_initials: h.chars().take(2).collect::<String>().to_ascii_uppercase(),
-                }
-            })
-        });
+        let profile = storage
+            .authenticate_user_session(tok)
+            .ok()
+            .map(|acct| account_to_profile(&acct))
+            .or_else(|| ctx.sessions.lock().unwrap().get(tok).cloned())
+            .or_else(|| {
+                storage.authenticate_token(tok).ok().map(|info| {
+                    let h = if info.subject.trim().is_empty() {
+                        info.name.clone()
+                    } else {
+                        info.subject
+                    };
+                    UserProfile {
+                        handle: h.clone(),
+                        name: info.name,
+                        email: format!("{}@loom.veyll.org", h),
+                        provider: "api-token".to_string(),
+                        verified: true,
+                        avatar_initials: h.chars().take(2).collect::<String>().to_ascii_uppercase(),
+                    }
+                })
+            });
         let Some(user) = profile else {
             respond(req, json_error(401, "invalid or expired session"));
             return;
@@ -1504,10 +1621,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             .get(&user.handle)
             .cloned()
             .unwrap_or_default();
-        let packages = storage
-            .search("", None, None, 200)
-            .map(|r| r.packages)
-            .unwrap_or_default();
+        let packages = storage.packages_owned_by(&user.handle).unwrap_or_default();
         let keys = storage.list_maintainer_keys().unwrap_or_default();
         respond(
             req,
@@ -1567,16 +1681,15 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     if method == Method::Get {
         if let Some(handle) = path.strip_prefix("/api/v1/users/") {
             if !handle.is_empty() && handle != "me" {
-                let packages = storage
-                    .search("", None, None, 200)
-                    .map(|r| r.packages)
-                    .unwrap_or_default();
+                let account = storage.get_user_by_handle(handle).ok().flatten();
+                let packages = storage.packages_owned_by(handle).unwrap_or_default();
                 let total_downloads: u64 = packages.iter().map(|p| p.downloads).sum();
                 respond(
                     req,
                     json_ok(&serde_json::json!({
-                        "handle": handle,
-                        "verified": true,
+                        "handle": account.as_ref().map(|a| a.handle.as_str()).unwrap_or(handle),
+                        "name": account.as_ref().map(|a| a.name.as_str()).unwrap_or(handle),
+                        "verified": account.as_ref().map(|a| a.verified).unwrap_or(false),
                         "total_downloads": total_downloads,
                         "package_count": packages.len(),
                         "packages": packages,
@@ -1975,6 +2088,9 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
 
         match storage.publish_with_multisig(&bytes, attestation, multisig) {
             Ok(entry) => {
+                if actor != "anonymous" {
+                    let _ = storage.add_owner(&pkg_name, &actor);
+                }
                 let _ = storage.append_audit_log(
                     &actor,
                     "package.publish",
@@ -2291,15 +2407,22 @@ fn authorize(
     target: Option<&str>,
 ) -> Result<String, Response<std::io::Cursor<Vec<u8>>>> {
     match extract_bearer(req) {
-        Some(tok) => match ctx.storage.authorize_token(tok, action, target) {
-            Ok(info) => Ok(info.subject),
-            Err(e) => {
-                ctx.metrics
-                    .auth_failures_total
-                    .fetch_add(1, Ordering::Relaxed);
-                Err(storage_err_response(e))
+        Some(tok) => {
+            if action != "admin" {
+                if let Ok(account) = ctx.storage.authenticate_user_session(tok) {
+                    return Ok(account.handle);
+                }
             }
-        },
+            match ctx.storage.authorize_token(tok, action, target) {
+                Ok(info) => Ok(info.subject),
+                Err(e) => {
+                    ctx.metrics
+                        .auth_failures_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    Err(storage_err_response(e))
+                }
+            }
+        }
         None if ctx.require_auth => {
             ctx.metrics
                 .auth_failures_total

@@ -2472,7 +2472,7 @@ fn test_v09_rc_completions_manpage_csp_nocolor_and_upgrade_drill() {
     {
         let conn = open_sqlite_wal(&db_path).unwrap();
         let rep4 = migrate_up(&conn, None).unwrap();
-        assert_eq!(rep4.current_version, 4);
+        assert_eq!(rep4.current_version, 5);
     }
 
     let server = start_server(ServerConfig {
