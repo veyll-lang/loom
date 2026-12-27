@@ -3,79 +3,395 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Loom — Veyll Temporal Package Registry</title>
-  <link rel="icon" type="image/svg+xml" href="/assets/loom-icon.svg">
-  <link rel="stylesheet" href="/assets/loom.css">
+  <title>Loom — Veyll Package Registry</title>
+  <link rel="icon" type="image/svg+xml" href="assets/loom-icon.svg">
+  <link rel="stylesheet" href="assets/loom.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <div class="brand" id="home-link" role="button" tabindex="0" aria-label="Loom Home">
-        <img src="/assets/loom-icon.svg" alt="Loom" class="brand-icon">
+  <div class="ambient-blooms" aria-hidden="true">
+    <div class="bloom bloom-mint"></div>
+    <div class="bloom bloom-indigo"></div>
+    <div class="bloom bloom-cyan"></div>
+  </div>
+  <svg class="noise-layer" aria-hidden="true" width="100%" height="100%">
+    <filter id="loom-grain">
+      <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" stitchTiles="stitch" />
+      <feColorMatrix type="saturate" values="0" />
+    </filter>
+    <rect width="100%" height="100%" filter="url(#loom-grain)" />
+  </svg>
+
+  <header class="topbar-shell">
+    <div class="container topbar glass-panel">
+      <div class="brand" id="home-link" role="button" tabindex="0" aria-label="Loom Registry Home">
+        <img src="assets/loom-icon.svg" alt="Loom" class="brand-icon">
         <div class="brand-text">
-          <span class="brand-title">Loom</span>
-          <span class="brand-sub">Weave verified modules. Lock every constraint.</span>
+          <div class="brand-title-row">
+            <span class="brand-title">Loom</span>
+            <span class="version-pill mono">v1.0</span>
+          </div>
+          <span class="brand-sub">Veyll Package Registry</span>
         </div>
       </div>
+
+      <div class="topbar-center">
+        <span class="status-pill mono" id="health-pill" aria-live="polite">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span id="health-text">● Connecting...</span>
+        </span>
+      </div>
+
       <nav class="topbar-actions" aria-label="Primary Navigation">
-        <span class="status-pill" id="health-pill" aria-live="polite">● Connecting...</span>
+        <button class="btn-ghost nav-active" id="packages-nav-btn" type="button">Packages</button>
         <button class="btn-ghost" id="constraints-btn" type="button">Constraints</button>
         <button class="btn-ghost" id="advisories-btn" type="button">Advisories</button>
-        <button class="btn-ghost" id="theme-toggle" type="button" aria-label="Toggle theme">Theme: Dark</button>
+        <button class="btn-ghost" id="settings-nav-btn" type="button">Settings</button>
+        <button class="btn-ghost hidden" id="open-auth-btn" type="button">Sign In</button>
+
+        <div class="loom-dropdown hidden" id="account-dropdown" data-dropdown="account">
+          <button type="button" class="loom-dropdown-trigger btn-ghost" id="account-menu-btn" aria-haspopup="listbox" aria-expanded="false">
+            <span class="avatar-dot mono" id="account-avatar">VL</span>
+            <span id="account-handle">account</span>
+            <span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Account Menu">
+            <button type="button" class="loom-dropdown-item" role="option" data-action="profile">● Profile</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-action="settings">● Settings &amp; Tokens</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-action="signout">✕ Sign Out</button>
+          </div>
+        </div>
+
+        <button class="btn-mint" id="open-publish-btn" type="button">+ Publish</button>
       </nav>
     </div>
   </header>
 
-  <main class="container main-grid" role="main">
-    <section class="search-panel" aria-label="Package and Constraint Search">
+  <main class="container main-shell" role="main">
+    <section class="hero-band glass-panel" aria-label="Package Search and Telemetry">
       <div class="search-row">
-        <input id="search-input" class="search-input" type="search" aria-label="Search packages" placeholder="Search packages, descriptions, or keywords... (Press /)" autocomplete="off">
-        <input id="constraint-input" class="search-input search-constraint" type="search" aria-label="Filter by constraint" placeholder="Filter by constraint (e.g. NonNeg)" autocomplete="off">
-        <button id="search-btn" class="btn-primary" type="button">Search</button>
+        <div class="search-field-wrap">
+          <span class="search-kbd mono" aria-hidden="true">/ · ⌘K</span>
+          <input id="search-input" class="search-input" type="search"
+            aria-label="Search packages by name, scope, class, or invariant"
+            placeholder="Search @scope/pkg, knot:, strand:, weave:, constraint:, status:..."
+            autocomplete="off">
+        </div>
+        <input id="constraint-input" class="search-input search-constraint" type="search"
+          aria-label="Filter by exported constraint"
+          placeholder="constraint:NonNeg" autocomplete="off">
+
+        <div class="loom-dropdown" id="status-dropdown" data-value="all">
+          <button type="button" class="loom-dropdown-trigger mono" aria-haspopup="listbox" aria-expanded="false">
+            <span class="dropdown-label">All Statuses</span>
+            <span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Filter by verification status">
+            <button type="button" class="loom-dropdown-item active" role="option" data-value="all">All Statuses</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-value="verified">● Verified</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-value="diamond">▲ Yanked / Diamond</button>
+          </div>
+        </div>
+
+        <button id="search-btn" class="btn-mint" type="button">Search</button>
+        <button id="clear-search-btn" class="btn-ghost" type="button">Clear</button>
       </div>
-      <div id="constraint-pills" class="pill-bar"></div>
+
+      <div class="filter-bar-row">
+        <div id="class-filter-bar" class="segmented-bar" role="group" aria-label="Filter by Loom Package Class">
+          <button type="button" class="seg-btn active" data-class="all">All</button>
+          <button type="button" class="seg-btn" data-class="knot">Knots <span class="seg-sub">(Constraints)</span></button>
+          <button type="button" class="seg-btn" data-class="strand">Strands <span class="seg-sub">(Temporal)</span></button>
+          <button type="button" class="seg-btn" data-class="weave">Weaves <span class="seg-sub">(Domains &amp; Tooling)</span></button>
+        </div>
+        <div id="constraint-pills" class="pill-bar" aria-label="Quick invariant filters"></div>
+      </div>
+
+      <div id="telemetry-strip" class="telemetry-grid" aria-label="Registry Telemetry">
+        <div class="kpi-card glass-inner" id="kpi-modules-card">
+          <div class="kpi-label">Modules</div>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-modules">0</span>
+            <span class="kpi-badge badge-ok mono">● Indexed</span>
+          </div>
+          <div class="kpi-sub mono" id="kpi-class-breakdown">0 Knots · 0 Strands · 0 Weaves</div>
+        </div>
+
+        <div class="kpi-card glass-inner">
+          <div class="kpi-label">Downloads</div>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-downloads">0</span>
+            <svg class="kpi-spark" id="kpi-downloads-spark" viewBox="0 0 96 28" aria-hidden="true"></svg>
+          </div>
+          <div class="kpi-sub mono">30d telemetry</div>
+        </div>
+
+        <div class="kpi-card glass-inner">
+          <div class="kpi-label">Verified Proofs</div>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-proof-rate">0%</span>
+            <span class="kpi-badge badge-ok mono">● SMT</span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-fill" id="kpi-proof-bar" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="kpi-card glass-inner">
+          <div class="kpi-label">Transparency Log</div>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-tlog-head">#0</span>
+            <span class="kpi-badge badge-indigo mono">● Merkle</span>
+          </div>
+          <div class="kpi-sub mono" id="kpi-tlog-root">awaiting checkpoint</div>
+        </div>
+      </div>
     </section>
 
-    <section id="view-list" class="content-section" aria-label="Registry Packages">
-      <div class="section-header">
-        <h2>Registry Packages</h2>
-        <span id="pkg-count" class="muted mono">0 packages</span>
+    <section id="discovery-section" class="discovery-band glass-panel" aria-label="Discovery Feeds">
+      <div class="discovery-header">
+        <div class="feed-tabs" role="tablist" aria-label="Discovery Feed Views">
+          <div class="feed-slider" id="feed-slider" aria-hidden="true"></div>
+          <button type="button" role="tab" class="feed-tab active" data-feed="downloads" aria-selected="true">Most Downloaded</button>
+          <button type="button" role="tab" class="feed-tab" data-feed="new" aria-selected="false">New</button>
+          <button type="button" role="tab" class="feed-tab" data-feed="updated" aria-selected="false">Updated</button>
+        </div>
+        <span class="muted mono feed-hint">Select a package to inspect constraints &amp; provenance</span>
       </div>
-      <div id="package-list" class="pkg-grid"></div>
+      <div id="feed-grid" class="feed-grid"></div>
     </section>
 
-    <section id="view-constraints" class="content-section hidden" aria-label="Constraint Index">
+    <section id="view-list" class="content-section" aria-label="Package Explorer">
+      <div class="master-detail-grid">
+        <div class="master-col glass-panel">
+          <div class="section-header">
+            <h2>Packages</h2>
+            <span id="pkg-count" class="muted mono">0 packages</span>
+          </div>
+          <div id="package-list" class="pkg-list" role="listbox" aria-label="Package list"></div>
+        </div>
+
+        <aside class="detail-col glass-panel" id="inspector-pane" aria-label="Package Inspector">
+          <div id="detail-content" class="inspector-empty">
+            <div class="empty-orb" aria-hidden="true">●</div>
+            <h3>Package Inspector</h3>
+            <p class="muted">Select a module to inspect exported constraints, dependency DAG, and BLAKE3/Merkle provenance.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="view-constraints" class="content-section glass-panel hidden" aria-label="Constraint Index">
       <div class="section-header">
-        <h2>Searchable Constraint Index</h2>
-        <button id="con-back-btn" class="btn-ghost" type="button">← Back to packages</button>
+        <h2>Constraint Index</h2>
+        <button id="con-back-btn" class="btn-ghost" type="button">← Registry</button>
       </div>
       <div class="search-row">
-        <input id="constraint-explorer-input" class="search-input" type="search" aria-label="Filter constraint index" placeholder="Filter by constraint name, invariant expression, or package..." autocomplete="off">
+        <input id="constraint-explorer-input" class="search-input" type="search"
+          aria-label="Filter constraint index"
+          placeholder="Filter by constraint name, expression, or package..." autocomplete="off">
       </div>
       <div id="constraint-explorer-list" class="con-list"></div>
     </section>
 
-    <section id="view-detail" class="content-section hidden" aria-label="Package Detail">
-      <button id="back-btn" class="btn-ghost" type="button">← Back to packages</button>
-      <div id="detail-content"></div>
-    </section>
-
-    <section id="view-advisories" class="content-section hidden" aria-label="Security and Soundness Advisories">
+    <section id="view-advisories" class="content-section glass-panel hidden" aria-label="Security Advisories">
       <div class="section-header">
-        <h2>Security &amp; Soundness Advisories</h2>
-        <button id="adv-back-btn" class="btn-ghost" type="button">← Back to packages</button>
+        <h2>Security Advisories</h2>
+        <button id="adv-back-btn" class="btn-ghost" type="button">← Registry</button>
       </div>
       <div id="advisories-list" class="adv-list"></div>
     </section>
+
+    <section id="view-profile" class="content-section glass-panel hidden" aria-label="Publisher Profile">
+      <div class="section-header">
+        <h2>Publisher Profile</h2>
+        <button id="prof-back-btn" class="btn-ghost" type="button">← Registry</button>
+      </div>
+      <div id="profile-content"></div>
+    </section>
+
+    <section id="view-settings" class="content-section glass-panel hidden" aria-label="Registry Settings and API Tokens">
+      <div class="section-header">
+        <h2>Settings &amp; API Tokens</h2>
+        <button id="set-back-btn" class="btn-ghost" type="button">← Registry</button>
+      </div>
+      <div class="settings-grid">
+        <div class="glass-inner settings-card">
+          <h3>API Tokens</h3>
+          <p class="muted">Scoped bearer tokens for <code>loom publish</code> and CI.</p>
+          <div class="search-row">
+            <input type="text" id="new-token-name" class="search-input mono" placeholder="ci-release-token">
+            <div class="loom-dropdown" id="token-scope-dropdown" data-value="publish">
+              <button type="button" class="loom-dropdown-trigger mono" aria-haspopup="listbox" aria-expanded="false">
+                <span class="dropdown-label">publish</span>
+                <span class="caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Token scope">
+                <button type="button" class="loom-dropdown-item active" role="option" data-value="publish">publish</button>
+                <button type="button" class="loom-dropdown-item" role="option" data-value="yank">yank</button>
+                <button type="button" class="loom-dropdown-item" role="option" data-value="admin">admin</button>
+                <button type="button" class="loom-dropdown-item" role="option" data-value="read">read</button>
+              </div>
+            </div>
+            <button type="button" class="btn-mint" id="create-token-btn">Generate</button>
+          </div>
+          <div id="created-token-banner" class="receipt-box hidden mono"></div>
+          <div id="tokens-list" class="con-list" style="margin-top:10px"></div>
+        </div>
+
+        <div class="glass-inner settings-card">
+          <h3>Security Policies</h3>
+          <p class="muted">Account-level verification gates for publishing.</p>
+          <div class="toggle-list">
+            <label class="toggle-row"><input type="checkbox" id="set-req-token" checked> <span>Require Scoped API Token</span></label>
+            <label class="toggle-row"><input type="checkbox" id="set-req-ed25519"> <span>Require Ed25519 Attestation</span></label>
+            <label class="toggle-row"><input type="checkbox" id="set-strict-knot" checked> <span>Enforce Strict Knot Purity</span></label>
+            <label class="toggle-row"><input type="checkbox" id="set-req-oidc"> <span>Require OIDC Trusted Publishing</span></label>
+            <label class="toggle-row"><input type="checkbox" id="set-immut-class" checked> <span>Immutable Class Guard</span></label>
+          </div>
+          <div class="drawer-actions" style="margin-top:12px">
+            <button type="button" class="btn-mint" id="save-settings-btn">Save Policies</button>
+          </div>
+        </div>
+
+        <div class="glass-inner settings-card">
+          <h3>Appearance</h3>
+          <p class="muted">Select portal surface theme.</p>
+          <div class="segmented-bar" role="group" aria-label="Theme selection">
+            <button type="button" class="seg-btn active" id="theme-dark-btn" data-theme-choice="dark">Dark — Obsidian</button>
+            <button type="button" class="seg-btn" id="theme-light-btn" data-theme-choice="light">Light — Alabaster</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <div id="auth-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <div id="auth-modal" class="auth-modal glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="drawer-head">
+      <div>
+        <h2 id="auth-modal-title">Sign In</h2>
+        <p class="muted mono">Google OAuth · Scoped API Tokens</p>
+      </div>
+      <button type="button" class="btn-ghost" id="close-auth-btn" aria-label="Close sign in dialog">✕</button>
+    </div>
+    <div class="auth-body">
+      <div class="glass-inner auth-box">
+        <h3>Continue with Google</h3>
+        <input type="email" id="google-email-input" class="search-input" placeholder="you@veyll.org" value="developer@veyll.org">
+        <input type="text" id="google-name-input" class="search-input" placeholder="Display Name" value="Veyll Maintainer">
+        <button type="button" class="btn-google" id="google-signin-btn">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
+            <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+          </svg>
+          <span>Continue with Google</span>
+        </button>
+      </div>
+
+      <div class="glass-inner auth-box">
+        <h3>API Token</h3>
+        <input type="password" id="token-signin-input" class="search-input mono" placeholder="loom_tok_...">
+        <button type="button" class="btn-ghost" id="token-signin-btn">Sign In with Token</button>
+      </div>
+      <div id="auth-error" class="badge-err mono hidden"></div>
+    </div>
+  </div>
+
+  <div id="publish-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="publish-drawer" class="publish-drawer glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="publish-drawer-title">
+    <div class="drawer-head">
+      <div>
+        <h2 id="publish-drawer-title">Publish .vylpkg</h2>
+        <p class="muted mono">tar.zst · BLAKE3 · Auto-Classified · loom-tlog</p>
+      </div>
+      <button type="button" class="btn-ghost" id="close-publish-btn" aria-label="Close publish workbench">✕ Close</button>
+    </div>
+
+    <div class="drawer-body">
+      <section class="workbench-step glass-inner">
+        <div class="step-head"><span class="step-num mono">01</span><h3>Archive &amp; Classification</h3></div>
+        <div id="vylpkg-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop .vylpkg archive or click to select">
+          <img src="assets/vylpkg-icon.svg" alt="" class="pkg-icon-lg">
+          <div>
+            <strong>Drop canonical <code>.vylpkg</code> archive</strong>
+            <div class="muted mono" id="dropzone-meta">tar.zst · mtime = 0 · click or drop</div>
+          </div>
+          <input type="file" id="vylpkg-file-input" accept=".vylpkg,.tar.zst,.zst" class="sr-only">
+        </div>
+
+        <div class="workbench-fields">
+          <label class="field-label">Package
+            <input type="text" id="pub-pkg-name" class="search-input mono" placeholder="@veyll/my-module" value="@veyll/sample-weave">
+          </label>
+          <label class="field-label">Version
+            <input type="text" id="pub-pkg-ver" class="search-input mono" placeholder="1.0.0" value="1.0.0">
+          </label>
+          <div class="field-label">Class
+            <div class="loom-dropdown" id="pub-class-dropdown" data-value="weave">
+              <button type="button" class="loom-dropdown-trigger mono" aria-haspopup="listbox" aria-expanded="false">
+                <span class="dropdown-label">Weave</span>
+                <span class="caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Loom Class">
+                <button type="button" class="loom-dropdown-item" role="option" data-value="knot">Knot</button>
+                <button type="button" class="loom-dropdown-item" role="option" data-value="strand">Strand</button>
+                <button type="button" class="loom-dropdown-item active" role="option" data-value="weave">Weave</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="detail-cmd mono">
+          <span>loom pack &amp;&amp; loom publish --dry-run</span>
+          <button type="button" class="btn-ghost" id="copy-pub-cli-btn">Copy</button>
+        </div>
+      </section>
+
+      <section class="workbench-step glass-inner">
+        <div class="step-head"><span class="step-num mono">02</span><h3>Pre-Flight Gates</h3></div>
+        <ul class="preflight-list mono" id="preflight-list">
+          <li id="pf-canonical"><span class="badge-ok">●</span> Canonical tar.zst (sorted paths, LF, mtime = 0)</li>
+          <li id="pf-compat"><span class="badge-ok">●</span> Constraint SemVer compatibility (loom compat)</li>
+          <li id="pf-proofs"><span class="badge-ok">●</span> Proof bundle (META/proofs.json)</li>
+          <li id="pf-acl"><span class="badge-ok">●</span> Bearer token &amp; X-Loom-Checksum guard</li>
+        </ul>
+      </section>
+
+      <section class="workbench-step glass-inner">
+        <div class="step-head"><span class="step-num mono">03</span><h3>Provenance</h3></div>
+        <div class="signing-options" role="radiogroup" aria-label="Signing method">
+          <label class="sign-opt"><input type="radio" name="sign-method" value="ed25519" checked> <span>Ed25519</span></label>
+          <label class="sign-opt"><input type="radio" name="sign-method" value="oidc"> <span>OIDC</span></label>
+          <label class="sign-opt"><input type="radio" name="sign-method" value="multisig"> <span>Multi-Sig</span></label>
+        </div>
+        <div class="digest-box mono">
+          <span class="muted">Digest:</span>
+          <span id="pub-digest">blake3:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
+        </div>
+      </section>
+
+      <section class="workbench-step glass-inner">
+        <div class="step-head"><span class="step-num mono">04</span><h3>Publish</h3></div>
+        <div class="drawer-actions">
+          <button type="button" class="btn-ghost" id="pub-dryrun-btn">Dry-Run</button>
+          <button type="button" class="btn-mint" id="pub-submit-btn">Publish</button>
+        </div>
+        <div id="pub-receipt" class="receipt-box hidden"></div>
+      </section>
+    </div>
+  </aside>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Veyll Loom Registry · Deterministic BLAKE3 + Temporal Constraint Verification · Keys: / Search, Esc Home</span>
-      <span class="mono">● Verified &nbsp; ▲ Yanked / Diamond / Warning &nbsp; ✕ Conflict / Advisory</span>
+      <span>Veyll Loom Registry · Keys: / Search, ↑/↓ Navigate, Esc Close</span>
+      <span class="mono">● Verified &nbsp; ▲ Diamond / Warning &nbsp; ✕ Conflict</span>
     </div>
   </footer>
 
-  <script src="/assets/loom.js"></script>
+  <script src="assets/loom.js"></script>
 </body>
 </html>
