@@ -4,6 +4,8 @@ pub const INDEX_HTML: &str = include_str!("assets/index.html");
 pub const STYLE_CSS: &str = include_str!("assets/loom.css");
 pub const APP_JS: &str = include_str!("assets/loom.js");
 pub const LOOM_ICON_SVG: &str = include_str!("../../../assets/veyll-loom.svg");
+pub const LOOM_ICON_DARK_SVG: &str = include_str!("../../../assets/veyll-loom-icon-dark.svg");
+pub const LOOM_ICON_LIGHT_SVG: &str = include_str!("../../../assets/veyll-loom-icon-light.svg");
 pub const VYLPKG_ICON_SVG: &str = include_str!("../../../assets/icons/veyll-vylpkg-icon.svg");
 
 #[cfg(test)]
@@ -45,5 +47,7 @@ mod tests {
         assert!(APP_JS.contains("role=\"tablist\""));
         assert!(APP_JS.contains("renderInteractiveDag"));
         assert!(VYLPKG_ICON_SVG.contains("<svg"));
+        assert!(LOOM_ICON_DARK_SVG.contains("<svg"));
+        assert!(LOOM_ICON_LIGHT_SVG.contains("<svg"));
     }
 }

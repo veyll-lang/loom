@@ -23,10 +23,14 @@
   const toastRegion = document.getElementById("toast-region");
   const themeDarkBtn = document.getElementById("theme-dark-btn");
   const themeLightBtn = document.getElementById("theme-light-btn");
+  const API_BASE = String(window.LOOM_API_BASE || "").replace(/\/+$/, "");
+  function apiUrl(path) {
+    return API_BASE + (path.startsWith("/") ? path : "/" + path);
+  }
   const isHostedPublic =
     window.location.hostname.endsWith(".github.io") ||
     window.location.hostname === "loom.veyll.org";
-  let isPublicRegistryMode = isHostedPublic;
+  let isPublicRegistryMode = isHostedPublic || Boolean(API_BASE);
 
   // Auth & account elements
   const openAuthBtn = document.getElementById("open-auth-btn");
@@ -76,7 +80,7 @@
 
   async function fetchJsonOrStatic(url, fallbackFn) {
     try {
-      const r = await fetch(url);
+      const r = await fetch(apiUrl(url));
       const ct = (r.headers.get("content-type") || "").toLowerCase();
       if (r.ok && ct.includes("application/json")) {
         return await r.json();
@@ -253,42 +257,9 @@
     return '<span class="class-pill ' + m.cls + '" title="' + esc(m.title) + '">' + esc(m.label) + "</span>";
   }
 
-  function buildSparklineSvg(seedStr, width, height) {
-    const w = width || 72;
-    const h = height || 22;
-    let hval = 2166136261;
-    for (let i = 0; i < seedStr.length; i++) {
-      hval ^= seedStr.charCodeAt(i);
-      hval = Math.imul(hval, 16777619);
-    }
-    const pts = [];
-    for (let i = 0; i < 10; i++) {
-      hval = Math.imul(hval ^ (i + 17), 16777619);
-      const norm = ((hval >>> 0) % 100) / 100;
-      const x = ((i / 9) * (w - 4) + 2).toFixed(1);
-      const y = (h - 3 - norm * (h - 6)).toFixed(1);
-      pts.push(x + "," + y);
-    }
-    return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '" aria-hidden="true"><polyline class="spark-path" points="' + pts.join(" ") + '" /></svg>';
-  }
-
-  function animateCounter(el, target, suffix) {
+  function animateCounter(el, target) {
     if (!el) return;
-    const sfx = suffix || "";
-    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced || target === 0) {
-      el.textContent = target.toLocaleString() + sfx;
-      return;
-    }
-    const start = performance.now();
-    const dur = 320;
-    function frame(now) {
-      const t = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - t, 3);
-      el.textContent = Math.round(target * eased).toLocaleString() + sfx;
-      if (t < 1) requestAnimationFrame(frame);
-    }
-    requestAnimationFrame(frame);
+    el.textContent = Number(target || 0).toLocaleString();
   }
 
   function applyTheme(next) {
@@ -297,6 +268,11 @@
     try { localStorage.setItem("loom_theme", t); } catch (_) {}
     if (themeDarkBtn) themeDarkBtn.classList.toggle("active", t === "dark");
     if (themeLightBtn) themeLightBtn.classList.toggle("active", t === "light");
+    const logoPath = t === "light" ? "assets/loom-icon-light.svg" : "assets/loom-icon-dark.svg";
+    const brandLogo = document.getElementById("brand-logo");
+    if (brandLogo) brandLogo.setAttribute("src", logoPath);
+    const faviconLink = document.getElementById("favicon-link");
+    if (faviconLink) faviconLink.setAttribute("href", logoPath);
   }
 
   try {
@@ -305,8 +281,8 @@
     applyTheme("dark");
   }
 
-  if (themeDarkBtn) themeDarkBtn.addEventListener("click", function () { applyTheme("dark"); showToast("● Theme: Obsidian Dark"); });
-  if (themeLightBtn) themeLightBtn.addEventListener("click", function () { applyTheme("light"); showToast("● Theme: Alabaster Light"); });
+  if (themeDarkBtn) themeDarkBtn.addEventListener("click", function () { applyTheme("dark"); showToast("● Theme: Dark"); });
+  if (themeLightBtn) themeLightBtn.addEventListener("click", function () { applyTheme("light"); showToast("● Theme: Light"); });
 
   const homeEl = document.getElementById("home-link");
   homeEl.addEventListener("click", function () { navigateHash("#/"); });
@@ -425,7 +401,7 @@
       return;
     }
     try {
-      const r = await fetch("/api/v1/auth/me", { headers: authHeaders() });
+      const r = await fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() });
       if (r.ok) {
         const data = await r.json();
         currentUser = data.user;
@@ -442,7 +418,7 @@
 
   async function signOut() {
     if (authToken) {
-      await fetch("/api/v1/auth/logout", { method: "POST", headers: authHeaders() }).catch(function () {});
+      await fetch(apiUrl("/api/v1/auth/logout"), { method: "POST", headers: authHeaders() }).catch(function () {});
     }
     authToken = "";
     currentUser = null;
@@ -452,11 +428,79 @@
     navigateHash("#/");
   }
 
+  let authConfig = { google_enabled: false, google_client_id: null, google_auth_url: "", redirect_uri: "" };
+
+  function randomBase64Url(len) {
+    const arr = new Uint8Array(len || 32);
+    window.crypto.getRandomValues(arr);
+    let bin = "";
+    arr.forEach(function (b) { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  async function pkceChallenge(verifier) {
+    const data = new TextEncoder().encode(verifier);
+    const hash = await window.crypto.subtle.digest("SHA-256", data);
+    let bin = "";
+    new Uint8Array(hash).forEach(function (b) { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  async function loadAuthConfigAndCallback() {
+    try {
+      const r = await fetch(apiUrl("/api/v1/auth/config"));
+      if (r.ok && (r.headers.get("content-type") || "").includes("application/json")) {
+        authConfig = await r.json();
+      }
+    } catch (_) {}
+
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const state = params.get("state");
+    if (code && state) {
+      const expectedState = sessionStorage.getItem("loom_oauth_state");
+      const verifier = sessionStorage.getItem("loom_pkce_verifier");
+      const redirectUri = sessionStorage.getItem("loom_oauth_redirect") || (window.location.origin + "/");
+      sessionStorage.removeItem("loom_oauth_state");
+      sessionStorage.removeItem("loom_pkce_verifier");
+      sessionStorage.removeItem("loom_oauth_redirect");
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+
+      if (expectedState && state === expectedState && verifier) {
+        try {
+          const cbRes = await fetch(apiUrl("/api/v1/auth/google/callback"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: code, code_verifier: verifier, redirect_uri: redirectUri })
+          });
+          if (cbRes.ok) {
+            const cbBody = await cbRes.json();
+            authToken = cbBody.token;
+            currentUser = cbBody.user;
+            localStorage.setItem("loom_auth_token", authToken);
+            updateAuthUi();
+            showToast("● Signed in via Google as " + currentUser.handle);
+          } else {
+            const errBody = await cbRes.json().catch(function () { return {}; });
+            showToast("✕ " + (errBody.error || "Google OAuth callback failed"));
+          }
+        } catch (_) {
+          showToast("✕ Google OAuth callback network error");
+        }
+      }
+    }
+  }
+
   function openAuthModal() {
     authError.classList.add("hidden");
+    const noteEl = document.getElementById("google-auth-note");
+    if (noteEl) {
+      noteEl.textContent = authConfig.google_enabled
+        ? "Authenticate with your verified Google account via OAuth 2.0 + PKCE."
+        : "Google OAuth requires LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET on loom-server.";
+    }
     authBackdrop.classList.remove("hidden");
     authModal.classList.remove("hidden");
-    document.getElementById("google-email-input").focus();
   }
 
   function closeAuthModal() {
@@ -469,41 +513,33 @@
   authBackdrop.addEventListener("click", closeAuthModal);
 
   document.getElementById("google-signin-btn").addEventListener("click", async function () {
-    const email = document.getElementById("google-email-input").value.trim();
-    const name = document.getElementById("google-name-input").value.trim();
-    try {
-      const res = await fetch("/api/v1/auth/google", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email, name: name })
-      });
-      const ct = (res.headers.get("content-type") || "").toLowerCase();
-      if (ct.includes("application/json")) {
-        const body = await res.json();
-        if (!res.ok) {
-          authError.textContent = "✕ " + (body.error || "Google sign-in failed");
-          authError.classList.remove("hidden");
-          return;
-        }
-        authToken = body.token;
-        currentUser = body.user;
-      } else {
-        throw new Error("static");
-      }
-    } catch (_) {
-      const handle = (email.split("@")[0] || "developer").replace(/[^a-z0-9_-]/gi, "-");
-      currentUser = { handle: handle, name: name || handle, email: email, provider: "google", avatar_initials: handle.slice(0, 2).toUpperCase() };
-      authToken = "loom_ghpages_demo";
+    if (!authConfig.google_enabled || !authConfig.google_client_id || !authConfig.google_auth_url) {
+      authError.textContent = "✕ Google OAuth is not configured on this server (set LOOM_GOOGLE_CLIENT_ID and LOOM_GOOGLE_CLIENT_SECRET).";
+      authError.classList.remove("hidden");
+      return;
     }
-    localStorage.setItem("loom_auth_token", authToken);
-    updateAuthUi();
-    closeAuthModal();
-    showToast("● Signed in via Google as " + currentUser.handle);
+    const state = randomBase64Url(24);
+    const verifier = randomBase64Url(48);
+    const challenge = await pkceChallenge(verifier);
+    const redirectUri = authConfig.redirect_uri || (window.location.origin + "/");
+    sessionStorage.setItem("loom_oauth_state", state);
+    sessionStorage.setItem("loom_pkce_verifier", verifier);
+    sessionStorage.setItem("loom_oauth_redirect", redirectUri);
+    const qs = new URLSearchParams({
+      client_id: authConfig.google_client_id,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      scope: "openid email profile",
+      state: state,
+      code_challenge: challenge,
+      code_challenge_method: "S256"
+    });
+    window.location.assign(authConfig.google_auth_url + "?" + qs.toString());
   });
 
   document.getElementById("token-signin-btn").addEventListener("click", async function () {
     const tok = document.getElementById("token-signin-input").value.trim();
-    const res = await fetch("/api/v1/auth/token", {
+    const res = await fetch(apiUrl("/api/v1/auth/token"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: tok })
@@ -525,12 +561,12 @@
   async function loadHealth() {
     try {
       const [hRes, cpRes] = await Promise.all([
-        fetch("/health"),
-        fetch("/api/v1/tlog/checkpoint").catch(function () { return null; })
+        fetch(apiUrl("/health")),
+        fetch(apiUrl("/api/v1/tlog/checkpoint")).catch(function () { return null; })
       ]);
       const ct = (hRes.headers.get("content-type") || "").toLowerCase();
       if (hRes.ok && ct.includes("application/json")) {
-        isPublicRegistryMode = isHostedPublic;
+        isPublicRegistryMode = isHostedPublic || Boolean(API_BASE);
         updateAuthUi();
         const data = await hRes.json();
         healthText.textContent = "● " + data.package_count + " modules · " + data.version_count + " versions";
@@ -630,17 +666,13 @@
       totalDownloads += Number(p.downloads || 0);
       if (p.proof_verified) proven += 1;
     }
-    animateCounter(document.getElementById("kpi-modules"), pkgs.length, "");
+    animateCounter(document.getElementById("kpi-modules"), pkgs.length);
     const bd = document.getElementById("kpi-class-breakdown");
     if (bd) {
       bd.textContent = counts.knot + " Knots · " + counts.strand + " Strands · " + counts.weave + " Weaves";
     }
-    animateCounter(document.getElementById("kpi-downloads"), totalDownloads, "");
-    const dlSpark = document.getElementById("kpi-downloads-spark");
-    if (dlSpark) {
-      dlSpark.innerHTML = '<polyline class="spark-path" points="2,22 14,18 28,20 42,13 56,15 70,8 84,10 94,4" />';
-    }
-    const rate = pkgs.length ? Math.round((proven / pkgs.length) * 1000) / 10 : 100;
+    animateCounter(document.getElementById("kpi-downloads"), totalDownloads);
+    const rate = pkgs.length ? Math.round((proven / pkgs.length) * 1000) / 10 : 0;
     const rateEl = document.getElementById("kpi-proof-rate");
     const barEl = document.getElementById("kpi-proof-bar");
     if (rateEl) rateEl.textContent = rate + "%";
@@ -694,7 +726,7 @@
           : '<span class="mono muted">' + (pkg.downloads || 0) + " dl</span>";
       card.innerHTML =
         '<div class="pkg-head"><span class="pkg-name">' + esc(pkg.name) + "</span>" + badge + "</div>" +
-        '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + '<span class="mono muted">' + (pkg.exported_constraints || []).length + " constraints</span>" + buildSparklineSvg(pkg.name, 64, 18) + "</div>";
+        '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + '<span class="mono muted">' + (pkg.exported_constraints || []).length + " constraints</span></div>";
       card.addEventListener("click", function () { navigateHash("#/pkg/" + pkg.name); });
       card.addEventListener("keydown", function (e) { if (e.key === "Enter") navigateHash("#/pkg/" + pkg.name); });
       feedGrid.appendChild(card);
@@ -733,7 +765,7 @@
       card.innerHTML =
         '<div class="pkg-head"><span class="pkg-name"><img src="assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + '</span><span class="pkg-ver">v' + esc(pkg.latest_version) + "</span></div>" +
         '<p class="pkg-desc">' + esc(pkg.description || "Deterministic Veyll temporal module.") + "</p>" +
-        '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + marker + proofBadge + buildSparklineSvg(pkg.name, 56, 18) + chips + "</div>";
+        '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + marker + proofBadge + chips + "</div>";
 
       card.addEventListener("click", function () { navigateHash("#/pkg/" + pkg.name); });
       card.addEventListener("keydown", function (e) {
@@ -794,7 +826,7 @@
       const total = pkgs.reduce(function (acc, p) { return acc + Number(p.downloads || 0); }, 0);
       return { handle: handle, packages: pkgs, total_downloads: total };
     });
-    const meRes = authToken ? await fetch("/api/v1/auth/me", { headers: authHeaders() }).catch(function () { return null; }) : null;
+    const meRes = authToken ? await fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; }) : null;
     const me = meRes && meRes.ok ? await meRes.json() : null;
     const u = (me && me.user) || { handle: handle, name: handle, email: handle + "@loom.veyll.org", provider: "guest", avatar_initials: handle.slice(0, 2).toUpperCase() };
     const pkgs = prof.packages || [];
@@ -823,9 +855,10 @@
     setActiveNav("settings-nav-btn");
     hideAllViews();
     viewSettings.classList.remove("hidden");
-    const [setRes, tokRes] = await Promise.all([
-      fetch("/api/v1/users/me/settings", { headers: authHeaders() }).catch(function () { return null; }),
-      fetch("/api/v1/tokens", { headers: authHeaders() }).catch(function () { return null; })
+    const [setRes, tokRes, oidcRes] = await Promise.all([
+      fetch(apiUrl("/api/v1/users/me/settings"), { headers: authHeaders() }).catch(function () { return null; }),
+      fetch(apiUrl("/api/v1/tokens"), { headers: authHeaders() }).catch(function () { return null; }),
+      fetch(apiUrl("/api/v1/oidc/policies"), { headers: authHeaders() }).catch(function () { return null; })
     ]);
     if (setRes && setRes.ok && (setRes.headers.get("content-type") || "").includes("application/json")) {
       const s = await setRes.json();
@@ -843,7 +876,7 @@
       }).join("")) || '<div class="con-row muted mono">No active API tokens yet.</div>';
       listEl.querySelectorAll(".revoke-tok-btn").forEach(function (btn) {
         btn.addEventListener("click", async function () {
-          await fetch("/api/v1/tokens/" + encodeURIComponent(btn.getAttribute("data-id")), {
+          await fetch(apiUrl("/api/v1/tokens/" + encodeURIComponent(btn.getAttribute("data-id"))), {
             method: "DELETE",
             headers: authHeaders()
           });
@@ -854,12 +887,57 @@
     } else {
       listEl.innerHTML = '<div class="con-row muted mono">Sign in to manage scoped API tokens.</div>';
     }
+    const oidcList = document.getElementById("oidc-policies-list");
+    if (oidcList) {
+      if (oidcRes && oidcRes.ok && (oidcRes.headers.get("content-type") || "").includes("application/json")) {
+        const policies = await oidcRes.json();
+        oidcList.innerHTML = (policies.map(function (p) {
+          return '<div class="con-row"><div class="pkg-head"><span class="mono">● ' + esc(p.subject_pattern) + '</span><button type="button" class="btn-ghost del-oidc-btn" data-id="' + esc(p.id) + '">✕ Remove</button></div></div>';
+        }).join("")) || '<div class="con-row muted mono">No OIDC trust policies configured.</div>';
+        oidcList.querySelectorAll(".del-oidc-btn").forEach(function (btn) {
+          btn.addEventListener("click", async function () {
+            await fetch(apiUrl("/api/v1/oidc/policies/" + encodeURIComponent(btn.getAttribute("data-id"))), {
+              method: "DELETE",
+              headers: authHeaders()
+            });
+            showToast("● OIDC policy removed");
+            loadSettingsPage();
+          });
+        });
+      } else {
+        oidcList.innerHTML = '<div class="con-row muted mono">Configure OIDC policies when authenticated as admin.</div>';
+      }
+    }
+  }
+
+  const addOidcBtn = document.getElementById("add-oidc-btn");
+  if (addOidcBtn) {
+    addOidcBtn.addEventListener("click", async function () {
+      const repo = document.getElementById("oidc-repo-input").value.trim();
+      if (!repo) return;
+      const res = await fetch(apiUrl("/api/v1/oidc/policies"), {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          issuer: "token.actions.githubusercontent.com",
+          subject_pattern: "repo:" + repo + ":*",
+          audience: "loom.veyll.org",
+          scopes: ["publish"]
+        })
+      });
+      if (res.ok) {
+        showToast("● Added OIDC trusted publisher for " + repo);
+        loadSettingsPage();
+      } else {
+        showToast("✕ Admin token required to add OIDC policy");
+      }
+    });
   }
 
   document.getElementById("create-token-btn").addEventListener("click", async function () {
     const name = document.getElementById("new-token-name").value.trim() || "loom-cli-token";
     const scope = document.getElementById("token-scope-dropdown").getAttribute("data-value") || "publish";
-    const res = await fetch("/api/v1/tokens", {
+    const res = await fetch(apiUrl("/api/v1/tokens"), {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ name: name, scopes: [scope] })
@@ -885,7 +963,7 @@
       immutable_class_guard: document.getElementById("set-immut-class").checked,
       theme: document.documentElement.getAttribute("data-theme") || "dark"
     };
-    const res = await fetch("/api/v1/users/me/settings", {
+    const res = await fetch(apiUrl("/api/v1/users/me/settings"), {
       method: "PUT",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload)
@@ -989,26 +1067,6 @@
     renderTab(activeTab);
   }
 
-  function renderVelocityChart(pkg) {
-    const pts = [];
-    const base = Math.max(12, Number(pkg.downloads || 24));
-    for (let i = 0; i < 18; i++) {
-      const val = Math.round(base * (0.55 + ((i * 7 + pkg.name.length) % 9) * 0.08));
-      const x = 14 + i * 26;
-      const y = 96 - Math.min(80, Math.round((val / (base * 1.4)) * 78));
-      pts.push({ x: x, y: y, day: "Day -" + ((17 - i) * 5), val: val });
-    }
-    const poly = pts.map(function (p) { return p.x + "," + p.y; }).join(" ");
-    const circles = pts.map(function (p) {
-      return '<circle cx="' + p.x + '" cy="' + p.y + '" r="3.5" fill="var(--accent)" data-tip="' + p.day + ": " + p.val + ' installs" />';
-    }).join("");
-    return '<div class="velocity-wrap glass-inner">' +
-      '<div class="pkg-head"><span class="mono muted">90-Day Download Velocity</span><span class="mono badge-ok" id="vel-tip">Hover point for telemetry</span></div>' +
-      '<svg class="velocity-svg" viewBox="0 0 480 112" aria-label="90-day download velocity chart">' +
-      '<polyline class="spark-path" points="' + poly + '" />' + circles +
-      "</svg></div>";
-  }
-
   async function renderTab(tab) {
     const panel = document.getElementById("tab-panel");
     if (!panel || !activePkg) return;
@@ -1040,16 +1098,8 @@
 
       panel.innerHTML =
         "<h3>Exported Temporal Constraints</h3><ul>" + defs + "</ul>" +
-        renderVelocityChart(pkg) +
         metaGrid +
         '<h3>Version History</h3><table class="version-table"><thead><tr><th>Version</th><th>Status</th><th>BLAKE3</th><th>Provenance</th><th>Published</th></tr></thead><tbody>' + rows + "</tbody></table>";
-
-      const velTip = document.getElementById("vel-tip");
-      panel.querySelectorAll(".velocity-svg circle").forEach(function (c) {
-        c.addEventListener("mouseenter", function () {
-          if (velTip) velTip.textContent = c.getAttribute("data-tip");
-        });
-      });
       return;
     }
 
@@ -1167,8 +1217,8 @@
         log.innerHTML = "<div>1. Validating canonical BLAKE3 format: " + (/^blake3:[0-9a-f]{64}$/.test(latest.cksum) ? '<span class="badge-ok">● OK</span>' : '<span class="badge-err">✕ Invalid</span>') + "</div>";
         if (hasTlog) {
           const [cpRes, incRes] = await Promise.all([
-            fetch("/api/v1/tlog/checkpoint"),
-            fetch("/api/v1/tlog/proof/inclusion/" + latest.tlog_index)
+            fetch(apiUrl("/api/v1/tlog/checkpoint")),
+            fetch(apiUrl("/api/v1/tlog/proof/inclusion/" + latest.tlog_index))
           ]);
           if (cpRes.ok && incRes.ok) {
             const cp = await cpRes.json();
@@ -1410,10 +1460,32 @@
   }
 
   // Publish Workbench Drawer
+  const pubOidcYaml = document.getElementById("pub-oidc-yaml");
+  if (pubOidcYaml) {
+    pubOidcYaml.textContent =
+      "name: Publish to Loom\non:\n  push:\n    tags: [\"v*\"]\npermissions:\n  contents: read\n  id-token: write\njobs:\n  publish:\n    uses: veyll-lang/loom/.github/workflows/publish-package.yml@main";
+  }
+  const copyOidcYamlBtn = document.getElementById("copy-oidc-yaml-btn");
+  if (copyOidcYamlBtn && pubOidcYaml) {
+    copyOidcYamlBtn.addEventListener("click", function () {
+      copyText(pubOidcYaml.textContent, this);
+    });
+  }
+  document.querySelectorAll("#pub-mode-bar .seg-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const mode = btn.getAttribute("data-pub-mode");
+      document.querySelectorAll("#pub-mode-bar .seg-btn").forEach(function (b) {
+        b.classList.toggle("active", b === btn);
+      });
+      document.getElementById("pub-panel-oidc").classList.toggle("hidden", mode !== "oidc");
+      document.getElementById("pub-panel-pr").classList.toggle("hidden", mode !== "pr");
+      document.getElementById("pub-panel-direct").classList.toggle("hidden", mode !== "direct");
+    });
+  });
+
   function openPublishDrawer() {
     publishBackdrop.classList.remove("hidden");
     publishDrawer.classList.remove("hidden");
-    pubPkgName.focus();
   }
 
   function closePublishDrawer() {
@@ -1456,12 +1528,30 @@
     if (e.dataTransfer && e.dataTransfer.files.length) inspectStagedFile(e.dataTransfer.files[0]);
   });
 
-  document.getElementById("pub-dryrun-btn").addEventListener("click", function () {
+  document.getElementById("pub-dryrun-btn").addEventListener("click", async function () {
     const name = pubPkgName.value.trim() || "@veyll/sample-weave";
     const ver = pubPkgVer.value.trim() || "1.0.0";
     const cls = document.getElementById("pub-class-dropdown").getAttribute("data-value") || "weave";
     const signMethod = (document.querySelector('input[name="sign-method"]:checked') || {}).value || "ed25519";
     pubReceipt.classList.remove("hidden");
+    if (stagedArchiveBytes) {
+      try {
+        const res = await fetch(apiUrl("/api/v1/packages/preflight"), {
+          method: "POST",
+          headers: authHeaders({ "X-Loom-Class": cls }),
+          body: stagedArchiveBytes
+        });
+        if (res.ok) {
+          const pf = await res.json();
+          const stepsHtml = (pf.steps || []).map(function (s) {
+            const m = s.status === "ok" ? '<span class="badge-ok">●</span>' : s.status === "warn" ? '<span class="badge-warn">▲</span>' : '<span class="badge-err">✕</span>';
+            return "<div>" + m + " " + esc(s.id) + ": " + esc(s.detail) + "</div>";
+          }).join("");
+          pubReceipt.innerHTML = '<div class="' + (pf.ready ? "badge-ok" : "badge-err") + ' mono">' + (pf.ready ? "● Server Preflight Ready" : "✕ Preflight Blocked") + "</div>" + stepsHtml;
+          return;
+        }
+      } catch (_) {}
+    }
     pubReceipt.innerHTML =
       '<div class="badge-ok mono">● Dry-Run Pre-Flight Passed</div>' +
       '<div class="mono">package=' + esc(name) + "@" + esc(ver) + " class=" + esc(cls) + " signer=" + esc(signMethod) + "</div>" +
@@ -1477,7 +1567,7 @@
     }
     try {
       const headers = authHeaders({ "X-Loom-Class": cls });
-      const res = await fetch("/api/v1/packages/publish", {
+      const res = await fetch(apiUrl("/api/v1/packages/publish"), {
         method: "PUT",
         headers: headers,
         body: stagedArchiveBytes
@@ -1561,7 +1651,7 @@
 
   window.addEventListener("hashchange", handleRoute);
   window.addEventListener("resize", positionFeedSlider);
-  restoreSession();
+  loadAuthConfigAndCallback().then(restoreSession);
   loadHealth();
   handleRoute();
 })();

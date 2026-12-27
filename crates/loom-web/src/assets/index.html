@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Loom — Veyll Package Registry</title>
-  <link rel="icon" type="image/svg+xml" href="assets/loom-icon.svg">
+  <link id="favicon-link" rel="icon" type="image/svg+xml" href="assets/loom-icon-dark.svg">
   <link rel="stylesheet" href="assets/loom.css">
 </head>
 <body>
@@ -24,7 +24,7 @@
   <header class="topbar-shell">
     <div class="container topbar glass-panel">
       <div class="brand" id="home-link" role="button" tabindex="0" aria-label="Loom Registry Home">
-        <img src="assets/loom-icon.svg" alt="Loom" class="brand-icon">
+        <img id="brand-logo" src="assets/loom-icon-dark.svg" alt="Loom" class="brand-icon">
         <div class="brand-text">
           <div class="brand-title-row">
             <span class="brand-title">Loom</span>
@@ -120,9 +120,9 @@
           <div class="kpi-label">Downloads</div>
           <div class="kpi-value-row">
             <span class="kpi-value mono" id="kpi-downloads">0</span>
-            <svg class="kpi-spark" id="kpi-downloads-spark" viewBox="0 0 96 28" aria-hidden="true"></svg>
+            <span class="kpi-badge badge-ok mono">● Recorded</span>
           </div>
-          <div class="kpi-sub mono">30d telemetry</div>
+          <div class="kpi-sub mono">Total registry installs</div>
         </div>
 
         <div class="kpi-card glass-inner">
@@ -257,9 +257,19 @@
           <h3>Appearance</h3>
           <p class="muted">Select portal surface theme.</p>
           <div class="segmented-bar" role="group" aria-label="Theme selection">
-            <button type="button" class="seg-btn active" id="theme-dark-btn" data-theme-choice="dark">Dark — Obsidian</button>
-            <button type="button" class="seg-btn" id="theme-light-btn" data-theme-choice="light">Light — Alabaster</button>
+            <button type="button" class="seg-btn active" id="theme-dark-btn" data-theme-choice="dark">Dark</button>
+            <button type="button" class="seg-btn" id="theme-light-btn" data-theme-choice="light">Light</button>
           </div>
+        </div>
+
+        <div class="glass-inner settings-card">
+          <h3>OIDC Trusted Publishers</h3>
+          <p class="muted">Bind GitHub Actions repositories to keyless OIDC publishing.</p>
+          <div class="search-row">
+            <input type="text" id="oidc-repo-input" class="search-input mono" placeholder="owner/repo (e.g. veyll-lang/non-neg)">
+            <button type="button" class="btn-mint" id="add-oidc-btn">Add Policy</button>
+          </div>
+          <div id="oidc-policies-list" class="con-list" style="margin-top:8px"></div>
         </div>
       </div>
     </section>
@@ -276,9 +286,8 @@
     </div>
     <div class="auth-body">
       <div class="glass-inner auth-box">
-        <h3>Continue with Google</h3>
-        <input type="email" id="google-email-input" class="search-input" placeholder="you@veyll.org" value="developer@veyll.org">
-        <input type="text" id="google-name-input" class="search-input" placeholder="Display Name" value="Veyll Maintainer">
+        <h3>Google OAuth 2.0</h3>
+        <p class="muted" id="google-auth-note">Authenticate with your verified Google account via OAuth 2.0 + PKCE.</p>
         <button type="button" class="btn-google" id="google-signin-btn">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
             <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
@@ -310,6 +319,32 @@
     </div>
 
     <div class="drawer-body">
+      <div class="segmented-bar" id="pub-mode-bar" role="group" aria-label="Publishing Mode">
+        <button type="button" class="seg-btn active" data-pub-mode="oidc">GitHub OIDC</button>
+        <button type="button" class="seg-btn" data-pub-mode="pr">GitHub PR</button>
+        <button type="button" class="seg-btn" data-pub-mode="direct">Direct Upload</button>
+      </div>
+
+      <section id="pub-panel-oidc" class="workbench-step glass-inner">
+        <div class="step-head"><span class="step-num mono">GH</span><h3>GitHub Actions Keyless OIDC</h3></div>
+        <p class="muted">Generate <code>.github/workflows/loom-publish.yml</code> via <code>loom publish --init-workflow</code>:</p>
+        <pre class="doc-source mono" id="pub-oidc-yaml"></pre>
+        <div class="drawer-actions">
+          <button type="button" class="btn-mint" id="copy-oidc-yaml-btn">Copy Workflow YAML</button>
+        </div>
+      </section>
+
+      <section id="pub-panel-pr" class="workbench-step glass-inner hidden">
+        <div class="step-head"><span class="step-num mono">PR</span><h3>Public Registry PR Submission</h3></div>
+        <ul class="preflight-list mono">
+          <li><span class="badge-ok">●</span> 1. Run <code>loom check --strict-classes</code></li>
+          <li><span class="badge-ok">●</span> 2. Pack canonical archive: <code>loom pack --with-proofs</code></li>
+          <li><span class="badge-ok">●</span> 3. Submit PR to <code>registry/submissions/&lt;pkg&gt;/</code></li>
+          <li><span class="badge-ok">●</span> 4. Gatekeeper auto-classifies &amp; updates index on merge</li>
+        </ul>
+      </section>
+
+      <div id="pub-panel-direct" class="hidden" style="display:flex;flex-direction:column;gap:12px">
       <section class="workbench-step glass-inner">
         <div class="step-head"><span class="step-num mono">01</span><h3>Archive &amp; Classification</h3></div>
         <div id="vylpkg-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop .vylpkg archive or click to select">
@@ -368,7 +403,7 @@
         </div>
         <div class="digest-box mono">
           <span class="muted">Digest:</span>
-          <span id="pub-digest">blake3:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
+          <span id="pub-digest">— (computed when .vylpkg is staged)</span>
         </div>
       </section>
 
@@ -380,6 +415,7 @@
         </div>
         <div id="pub-receipt" class="receipt-box hidden"></div>
       </section>
+      </div>
     </div>
   </aside>
 
@@ -392,6 +428,7 @@
     </div>
   </footer>
 
+  <script src="assets/config.js"></script>
   <script src="assets/loom.js"></script>
 </body>
 </html>
