@@ -283,7 +283,7 @@ jobs:
             echo "- [Sparse Index & Registry API Spec](https://github.com/veyll-lang/loom/blob/${TAG}/spec/LoomRegistrySpec.md)"
             echo "- [Migration, Operator & 18-Month LTS Guide](https://github.com/veyll-lang/loom/blob/${TAG}/docs/MIGRATION_AND_OPERATORS.md)"
           } > RELEASE_NOTES.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: "Release ${{ needs.preflight.outputs.release_tag }}"
           body_path: RELEASE_NOTES.md
