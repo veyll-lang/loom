@@ -3,18 +3,26 @@
 use crate::error::StorageError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use qrcode::{Color, QrCode};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Metadata about an API token (never includes the raw secret).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenInfo {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub prefix: String,
     pub scopes: Vec<String>,
     pub subject: String,
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
     pub created_at: String,
 }
@@ -88,9 +96,23 @@ pub struct UserAccount {
     pub verified: bool,
     pub bio: String,
     pub website: String,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
+    pub locale: String,
     pub totp_enabled: bool,
     pub has_password: bool,
+    #[serde(default)]
+    pub google_sync_enabled: bool,
+    #[serde(default)]
+    pub google_last_synced_at: Option<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 /// Active developer session metadata (never includes raw session secret).
@@ -101,7 +123,65 @@ pub struct UserSessionInfo {
     pub expires_at: String,
     pub last_seen_at: String,
     pub user_agent: String,
+    #[serde(default)]
+    pub ip_hint: String,
+    #[serde(default)]
+    pub sudo_verified_at: Option<String>,
     pub current: bool,
+}
+
+/// Internal session metadata returned on cookie/bearer authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMeta {
+    pub session_id: String,
+    pub csrf_token: String,
+    pub sudo_verified_at: Option<String>,
+}
+
+/// Connected OAuth 2.0 / OIDC identity linked to a developer account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OAuthIdentity {
+    pub id: String,
+    pub user_handle: String,
+    pub provider: String,
+    pub provider_user_id: String,
+    pub provider_username: String,
+    pub email: String,
+    pub avatar_url: String,
+    pub linked_at: String,
+}
+
+/// Single-use OAuth PKCE/state record consumed during callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthStateRecord {
+    pub provider: String,
+    pub pkce_verifier: String,
+    pub nonce: String,
+    pub link_user_handle: Option<String>,
+    pub include_drive_scope: bool,
+    pub return_to: String,
+}
+
+/// User-scoped Ed25519 signing key record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserSigningKey {
+    pub id: String,
+    pub user_handle: String,
+    pub label: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
+/// User-facing chronological security activity event.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserAuditEvent {
+    pub id: i64,
+    pub user_handle: String,
+    pub event_type: String,
+    pub summary: String,
+    pub created_at: String,
 }
 
 /// Check whether `granted_scopes` permits `required_action` on optional `target`.
@@ -540,4 +620,145 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out[12..16].copy_from_slice(&h3.to_be_bytes());
     out[16..20].copy_from_slice(&h4.to_be_bytes());
     out
+}
+
+/// Derive a 256-bit AEAD master key from a server secret string.
+pub fn derive_aead_key(secret: &str) -> [u8; 32] {
+    blake3::derive_key("veyll-loom-aead-v1", secret.as_bytes())
+}
+
+/// Encrypt a secret string at rest using XChaCha20-Poly1305 with a random 24-byte nonce.
+pub fn encrypt_secret(master_key: &[u8; 32], plaintext: &str) -> Result<String, StorageError> {
+    let cipher = XChaCha20Poly1305::new(master_key.into());
+    let mut nonce_bytes = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = XNonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext.as_bytes())
+        .map_err(|_| StorageError::InvalidInput("secret encryption failed".to_string()))?;
+    let mut combined = Vec::with_capacity(24 + ciphertext.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&ciphertext);
+    Ok(format!("v1:{}", URL_SAFE_NO_PAD.encode(&combined)))
+}
+
+/// Decrypt a `v1:<base64url>` XChaCha20-Poly1305 encrypted secret.
+pub fn decrypt_secret(master_key: &[u8; 32], encoded: &str) -> Result<String, StorageError> {
+    let payload = encoded
+        .strip_prefix("v1:")
+        .ok_or_else(|| StorageError::InvalidInput("unsupported encrypted secret format".to_string()))?;
+    let raw = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|e| StorageError::InvalidInput(format!("invalid encrypted secret encoding: {}", e)))?;
+    if raw.len() < 24 + 16 {
+        return Err(StorageError::InvalidInput(
+            "encrypted secret payload truncated".to_string(),
+        ));
+    }
+    let (nonce_bytes, ct) = raw.split_at(24);
+    let cipher = XChaCha20Poly1305::new(master_key.into());
+    let nonce = XNonce::from_slice(nonce_bytes);
+    let pt = cipher
+        .decrypt(nonce, ct)
+        .map_err(|_| StorageError::Unauthorized("failed to decrypt secret".to_string()))?;
+    String::from_utf8(pt)
+        .map_err(|_| StorageError::InvalidInput("decrypted secret is not valid UTF-8".to_string()))
+}
+
+/// Format a Base32 TOTP secret in 4-character space-separated blocks for manual entry.
+pub fn format_totp_manual_key(secret_b32: &str) -> String {
+    let clean: String = secret_b32
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    clean
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Render a local, zero-external-API crisp SVG QR code for an `otpauth://` URI.
+pub fn render_totp_qr_svg(otpauth_uri: &str) -> Result<String, StorageError> {
+    let code = QrCode::new(otpauth_uri.as_bytes())
+        .map_err(|e| StorageError::InvalidInput(format!("QR code generation failed: {}", e)))?;
+    let width = code.width();
+    let quiet = 2usize;
+    let total = width + quiet * 2;
+    let mut path_data = String::new();
+    for y in 0..width {
+        for x in 0..width {
+            if code[(x, y)] == Color::Dark {
+                let px = x + quiet;
+                let py = y + quiet;
+                path_data.push_str(&format!("M{} {}h1v1h-1z", px, py));
+            }
+        }
+    }
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total} {total}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"Two-Step Verification QR code\"><rect width=\"{total}\" height=\"{total}\" fill=\"#FFFFFF\"/><path d=\"{path_data}\" fill=\"#07090D\"/></svg>",
+        total = total,
+        path_data = path_data
+    ))
+}
+
+/// Generate `count` single-use backup codes (`XXXX-XXXX`) and their salted BLAKE3 hashes.
+pub fn generate_salted_recovery_codes(count: usize) -> (Vec<String>, Vec<String>) {
+    let mut plain = Vec::with_capacity(count);
+    let mut hashed = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut bytes = [0u8; 4];
+        OsRng.fill_bytes(&mut bytes);
+        let h = hex::encode_upper(bytes);
+        let code = format!("{}-{}", &h[0..4], &h[4..8]);
+        let mut salt = [0u8; 16];
+        OsRng.fill_bytes(&mut salt);
+        let digest = salted_recovery_digest(&code, &salt);
+        plain.push(code);
+        hashed.push(format!("v1${}${}", hex::encode(salt), hex::encode(digest)));
+    }
+    (plain, hashed)
+}
+
+/// Verify a backup code against a salted (`v1$<salt>$<hash>`) or legacy unsalted hash.
+pub fn verify_salted_recovery_code(code: &str, stored_hash: &str) -> bool {
+    let clean = code.trim().to_ascii_uppercase();
+    if let Some(rest) = stored_hash.strip_prefix("v1$") {
+        let Some((salt_hex, expected_hex)) = rest.split_once('$') else {
+            return false;
+        };
+        let (Ok(salt), Ok(expected)) = (hex::decode(salt_hex), hex::decode(expected_hex)) else {
+            return false;
+        };
+        let actual = salted_recovery_digest(&clean, &salt);
+        return constant_time_eq(&actual, &expected);
+    }
+    let legacy_digest = blake3::hash(clean.as_bytes()).to_hex().to_string();
+    constant_time_eq(legacy_digest.as_bytes(), stored_hash.as_bytes())
+}
+
+fn salted_recovery_digest(code: &str, salt: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"loom-recovery-v1");
+    hasher.update(salt);
+    hasher.update(code.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// Generate a PKCE code_verifier and S256 code_challenge pair.
+pub fn generate_pkce_verifier_and_challenge() -> (String, String) {
+    let mut raw = [0u8; 32];
+    OsRng.fill_bytes(&mut raw);
+    let verifier = URL_SAFE_NO_PAD.encode(raw);
+    let digest = Sha256::digest(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(digest);
+    (verifier, challenge)
+}
+
+/// Generate a prefixed random URL-safe token.
+pub fn generate_random_token(prefix: &str, random_bytes: usize) -> String {
+    let mut raw = vec![0u8; random_bytes];
+    OsRng.fill_bytes(&mut raw);
+    format!("{}{}", prefix, hex::encode(raw))
 }

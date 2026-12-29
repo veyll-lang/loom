@@ -1710,14 +1710,36 @@ fn cmd_cache(cache: LocalCache, args: CacheArgs) -> anyhow::Result<()> {
 }
 
 fn cmd_login(reg_url: &str, home: &LoomHome, args: LoginArgs) -> anyhow::Result<()> {
-    let token = match args.token {
-        Some(t) => t,
-        None => std::env::var("LOOM_TOKEN")
-            .map_err(|_| anyhow::anyhow!("pass --token <TOKEN> or set LOOM_TOKEN"))?,
+    let token = if let Some(t) = args.token {
+        t
+    } else if !args.browser {
+        if let Ok(env_tok) = std::env::var("LOOM_TOKEN") {
+            env_tok
+        } else {
+            prompt_browser_token_login(reg_url)?
+        }
+    } else {
+        prompt_browser_token_login(reg_url)?
     };
-    save_token(home, reg_url, &token)?;
+    let clean = token.trim();
+    if clean.is_empty() {
+        anyhow::bail!("No access token provided.");
+    }
+    save_token(home, reg_url, clean)?;
     println!("● Saved credentials for {}", reg_url);
     Ok(())
+}
+
+fn prompt_browser_token_login(reg_url: &str) -> anyhow::Result<String> {
+    let token_url = format!("{}/settings/tokens/new", reg_url.trim_end_matches('/'));
+    println!("● Opening {} in your browser...", token_url);
+    let _ = open_browser(&token_url);
+    println!("  Sign in, create a new access token, and paste it below:");
+    print!("  Token: ");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    Ok(input.trim().to_string())
 }
 
 fn cmd_logout(reg_url: &str, home: &LoomHome) -> anyhow::Result<()> {

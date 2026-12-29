@@ -20,25 +20,25 @@ fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
     let conn = open_sqlite_wal(&db_path).unwrap();
     let st0 = migration_status(&conn).unwrap();
     assert_eq!(st0.current_version, 0);
-    assert_eq!(st0.latest_version, 6);
+    assert_eq!(st0.latest_version, 7);
 
     let up1 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up1.current_version, 6);
-    assert_eq!(up1.applied_now, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(up1.current_version, 7);
+    assert_eq!(up1.applied_now, vec![1, 2, 3, 4, 5, 6, 7]);
 
     // Idempotent second run
     let up2 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up2.current_version, 6);
+    assert_eq!(up2.current_version, 7);
     assert!(up2.applied_now.is_empty());
 
-    // Rollback 1 step (v6), then re-apply
+    // Rollback 1 step (v7), then re-apply
     let down1 = migrate_down(&conn, 1).unwrap();
-    assert_eq!(down1.current_version, 5);
-    assert_eq!(down1.rolled_back, vec![6]);
+    assert_eq!(down1.current_version, 6);
+    assert_eq!(down1.rolled_back, vec![7]);
 
     let up3 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up3.current_version, 6);
-    assert_eq!(up3.applied_now, vec![6]);
+    assert_eq!(up3.current_version, 7);
+    assert_eq!(up3.applied_now, vec![7]);
     drop(conn);
 
     // Backup & Restore roundtrip
@@ -61,6 +61,11 @@ fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
     assert!(pg.contains("CREATE TABLE IF NOT EXISTS users"));
     assert!(pg.contains("CREATE TABLE IF NOT EXISTS user_sessions"));
     assert!(pg.contains("CREATE TABLE IF NOT EXISTS two_factor_challenges"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS oauth_identities"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS oauth_states"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS totp_recovery_codes"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS ssh_ed25519_keys"));
+    assert!(pg.contains("CREATE TABLE IF NOT EXISTS audit_events"));
 }
 
 #[test]
@@ -135,7 +140,7 @@ fn test_user_account_registration_login_and_sessions() {
     assert!(uri.starts_with("otpauth://totp/Veyll%20Loom:alice-vyl?"));
     let code = loom_storage::totp_code_at(&sec, utc_now_unix_secs()).unwrap();
     let recovery = storage.enable_totp("alice-vyl", &code).unwrap();
-    assert_eq!(recovery.len(), 8);
+    assert_eq!(recovery.len(), 10);
 
     let chal = storage.create_2fa_challenge("alice-vyl").unwrap();
     let verified_acct = storage.verify_2fa_challenge(&chal, &recovery[0]).unwrap();

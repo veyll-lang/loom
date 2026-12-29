@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
 use crate::auth::{
-    build_totp_uri, constant_time_eq, generate_recovery_codes, generate_totp_secret, glob_match,
-    hash_password, scope_allows, verify_eddsa_jwt, verify_password, verify_totp_code,
-    AuditLogEntry, CreatedToken, OidcExchangeResponse, OidcJwk, OidcTrustPolicy, TokenInfo,
-    UserAccount, UserSessionInfo,
+    build_totp_uri, constant_time_eq, decrypt_secret, encrypt_secret, format_totp_manual_key,
+    generate_random_token, generate_salted_recovery_codes, generate_totp_secret, glob_match,
+    hash_password, render_totp_qr_svg, scope_allows, verify_eddsa_jwt, verify_password,
+    verify_salted_recovery_code, verify_totp_code, AuditLogEntry, CreatedToken, OAuthIdentity,
+    OAuthStateRecord, OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo,
+    UserAccount, UserAuditEvent, UserSessionInfo, UserSigningKey,
 };
 use crate::blob_store::{BlobStore, BlobStoreConfig};
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
@@ -160,6 +162,7 @@ pub struct ServerStorageConfig {
     pub audit_log_path: Option<PathBuf>,
     pub strict_knot_purity: bool,
     pub strict_class_immutability: bool,
+    pub encryption_key: Option<[u8; 32]>,
 }
 
 impl Default for ServerStorageConfig {
@@ -171,6 +174,7 @@ impl Default for ServerStorageConfig {
             audit_log_path: None,
             strict_knot_purity: false,
             strict_class_immutability: false,
+            encryption_key: None,
         }
     }
 }
@@ -185,6 +189,7 @@ pub struct ServerStorage {
     audit_file_lock: Mutex<()>,
     strict_knot_purity: bool,
     strict_class_immutability: bool,
+    aead_key: [u8; 32],
 }
 
 impl ServerStorage {
@@ -211,6 +216,10 @@ impl ServerStorage {
                 root: data_dir.join("blobs"),
             });
         let blobs = BlobStore::from_config(blob_cfg)?;
+        let aead_key = match config.encryption_key {
+            Some(k) => k,
+            None => load_or_create_aead_key(&data_dir)?,
+        };
 
         Ok(Self {
             data_dir,
@@ -221,6 +230,7 @@ impl ServerStorage {
             audit_file_lock: Mutex::new(()),
             strict_knot_purity: config.strict_knot_purity,
             strict_class_immutability: config.strict_class_immutability,
+            aead_key,
         })
     }
 
@@ -269,11 +279,14 @@ impl ServerStorage {
             scopes
         };
         let mut id_bytes = [0u8; 8];
-        let mut secret_bytes = [0u8; 24];
+        let mut prefix_bytes = [0u8; 4];
+        let mut secret_bytes = [0u8; 20];
         OsRng.fill_bytes(&mut id_bytes);
+        OsRng.fill_bytes(&mut prefix_bytes);
         OsRng.fill_bytes(&mut secret_bytes);
         let id = format!("tok_{}", hex::encode(id_bytes));
-        let raw_token = format!("loom_tok_{}", hex::encode(secret_bytes));
+        let prefix = format!("loom_{}", hex::encode(prefix_bytes));
+        let raw_token = format!("{}_{}", prefix, hex::encode(secret_bytes));
         let hash = hex::encode(blake3::hash(raw_token.as_bytes()).as_bytes());
         let created_at = utc_now_rfc3339();
         let expires_at = ttl_secs.map(utc_now_plus_secs_rfc3339);
@@ -282,11 +295,12 @@ impl ServerStorage {
 
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO tokens (id, name, token_hash, scopes_json, subject, expires_at, revoked_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+            "INSERT INTO tokens (id, name, prefix, token_hash, scopes_json, subject, expires_at, last_used_at, revoked_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8)",
             params![
                 id,
                 name,
+                prefix,
                 hash,
                 scopes_json,
                 subject_str,
@@ -299,9 +313,11 @@ impl ServerStorage {
             info: TokenInfo {
                 id,
                 name: name.to_string(),
+                prefix,
                 scopes,
                 subject: subject_str,
                 expires_at,
+                last_used_at: None,
                 revoked_at: None,
                 created_at,
             },
@@ -312,20 +328,22 @@ impl ServerStorage {
     pub fn list_tokens(&self) -> Result<Vec<TokenInfo>, StorageError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, scopes_json, subject, expires_at, revoked_at, created_at
+            "SELECT id, name, prefix, scopes_json, subject, expires_at, last_used_at, revoked_at, created_at
              FROM tokens ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
-            let scopes_json: String = row.get(2)?;
+            let scopes_json: String = row.get(3)?;
             let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
             Ok(TokenInfo {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                prefix: row.get(2)?,
                 scopes,
-                subject: row.get(3)?,
-                expires_at: row.get(4)?,
-                revoked_at: row.get(5)?,
-                created_at: row.get(6)?,
+                subject: row.get(4)?,
+                expires_at: row.get(5)?,
+                last_used_at: row.get(6)?,
+                revoked_at: row.get(7)?,
+                created_at: row.get(8)?,
             })
         })?;
         let mut out = Vec::new();
@@ -346,20 +364,22 @@ impl ServerStorage {
             return Err(StorageError::NotFound(format!("token '{}'", id)));
         }
         let info = conn.query_row(
-            "SELECT id, name, scopes_json, subject, expires_at, revoked_at, created_at
+            "SELECT id, name, prefix, scopes_json, subject, expires_at, last_used_at, revoked_at, created_at
              FROM tokens WHERE id = ?1",
             params![id],
             |row| {
-                let scopes_json: String = row.get(2)?;
+                let scopes_json: String = row.get(3)?;
                 let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
                 Ok(TokenInfo {
                     id: row.get(0)?,
                     name: row.get(1)?,
+                    prefix: row.get(2)?,
                     scopes,
-                    subject: row.get(3)?,
-                    expires_at: row.get(4)?,
-                    revoked_at: row.get(5)?,
-                    created_at: row.get(6)?,
+                    subject: row.get(4)?,
+                    expires_at: row.get(5)?,
+                    last_used_at: row.get(6)?,
+                    revoked_at: row.get(7)?,
+                    created_at: row.get(8)?,
                 })
             },
         )?;
@@ -370,23 +390,25 @@ impl ServerStorage {
         let hash = hex::encode(blake3::hash(raw_token.as_bytes()).as_bytes());
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, token_hash, scopes_json, subject, expires_at, revoked_at, created_at
+            "SELECT id, name, prefix, token_hash, scopes_json, subject, expires_at, last_used_at, revoked_at, created_at
              FROM tokens",
         )?;
         let rows = stmt.query_map([], |row| {
-            let row_hash: String = row.get(2)?;
-            let scopes_json: String = row.get(3)?;
+            let row_hash: String = row.get(3)?;
+            let scopes_json: String = row.get(4)?;
             let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
             Ok((
                 row_hash,
                 TokenInfo {
                     id: row.get(0)?,
                     name: row.get(1)?,
+                    prefix: row.get(2)?,
                     scopes,
-                    subject: row.get(4)?,
-                    expires_at: row.get(5)?,
-                    revoked_at: row.get(6)?,
-                    created_at: row.get(7)?,
+                    subject: row.get(5)?,
+                    expires_at: row.get(6)?,
+                    last_used_at: row.get(7)?,
+                    revoked_at: row.get(8)?,
+                    created_at: row.get(9)?,
                 },
             ))
         })?;
@@ -397,7 +419,7 @@ impl ServerStorage {
                 matched = Some(info);
             }
         }
-        let Some(info) = matched else {
+        let Some(mut info) = matched else {
             return Err(StorageError::Unauthorized(
                 "invalid bearer token".to_string(),
             ));
@@ -407,13 +429,19 @@ impl ServerStorage {
                 "bearer token has been revoked".to_string(),
             ));
         }
+        let now = utc_now_rfc3339();
         if let Some(exp) = &info.expires_at {
-            if exp.as_str() <= utc_now_rfc3339().as_str() {
+            if exp.as_str() <= now.as_str() {
                 return Err(StorageError::Unauthorized(
                     "bearer token has expired".to_string(),
                 ));
             }
         }
+        let _ = conn.execute(
+            "UPDATE tokens SET last_used_at = ?1 WHERE id = ?2",
+            params![&now, &info.id],
+        );
+        info.last_used_at = Some(now);
         Ok(info)
     }
 
@@ -1874,8 +1902,8 @@ impl ServerStorage {
             ));
         }
         conn.execute(
-            "INSERT INTO users (handle, email, name, password_hash, provider, verified, bio, website, totp_enabled, created_at)
-             VALUES (?1, ?2, ?3, ?4, 'password', 0, '', '', 0, ?5)",
+            "INSERT INTO users (handle, email, name, password_hash, provider, verified, bio, website, company, location, avatar_url, locale, google_sync_enabled, totp_enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'password', 0, '', '', '', '', '', '', 0, 0, ?5, ?5)",
             params![&h, &em, &display_name, &pw_hash, &created_at],
         )?;
         Ok(UserAccount {
@@ -1886,9 +1914,16 @@ impl ServerStorage {
             verified: false,
             bio: String::new(),
             website: String::new(),
+            company: String::new(),
+            location: String::new(),
+            avatar_url: String::new(),
+            locale: String::new(),
             totp_enabled: false,
             has_password: true,
-            created_at,
+            google_sync_enabled: false,
+            google_last_synced_at: None,
+            created_at: created_at.clone(),
+            updated_at: created_at,
         })
     }
 
@@ -1907,7 +1942,7 @@ impl ServerStorage {
         let conn = self.conn.lock().unwrap();
         let row: Option<(UserAccount, Option<String>, i64, Option<String>)> = conn
             .query_row(
-                "SELECT handle, email, name, password_hash, provider, verified, bio, website, totp_enabled, created_at, failed_login_attempts, locked_until
+                "SELECT handle, email, name, password_hash, provider, verified, bio, website, company, location, avatar_url, locale, totp_enabled, google_sync_enabled, google_last_synced_at, created_at, updated_at, failed_login_attempts, locked_until
                  FROM users WHERE email = ?1 OR handle = ?1",
                 params![&id_clean],
                 |r| {
@@ -1922,13 +1957,20 @@ impl ServerStorage {
                             verified: r.get::<_, i64>(5)? != 0,
                             bio: r.get(6)?,
                             website: r.get(7)?,
-                            totp_enabled: r.get::<_, i64>(8)? != 0,
+                            company: r.get(8)?,
+                            location: r.get(9)?,
+                            avatar_url: r.get(10)?,
+                            locale: r.get(11)?,
+                            totp_enabled: r.get::<_, i64>(12)? != 0,
                             has_password,
-                            created_at: r.get(9)?,
+                            google_sync_enabled: r.get::<_, i64>(13)? != 0,
+                            google_last_synced_at: r.get(14)?,
+                            created_at: r.get(15)?,
+                            updated_at: r.get(16)?,
                         },
                         pw,
-                        r.get(10)?,
-                        r.get(11)?,
+                        r.get(17)?,
+                        r.get(18)?,
                     ))
                 },
             )
@@ -1977,101 +2019,19 @@ impl ServerStorage {
         email: &str,
         name: Option<&str>,
     ) -> Result<UserAccount, StorageError> {
-        let em = email.trim().to_ascii_lowercase();
-        let conn = self.conn.lock().unwrap();
-        let existing: Option<UserAccount> = conn
-            .query_row(
-                "SELECT handle, email, name, password_hash, provider, verified, bio, website, totp_enabled, created_at
-                 FROM users WHERE email = ?1",
-                params![&em],
-                |r| {
-                    let pw: Option<String> = r.get(3)?;
-                    Ok(UserAccount {
-                        handle: r.get(0)?,
-                        email: r.get(1)?,
-                        name: r.get(2)?,
-                        provider: r.get(4)?,
-                        verified: r.get::<_, i64>(5)? != 0,
-                        bio: r.get(6)?,
-                        website: r.get(7)?,
-                        totp_enabled: r.get::<_, i64>(8)? != 0,
-                        has_password: pw.is_some(),
-                        created_at: r.get(9)?,
-                    })
-                },
-            )
-            .optional()?;
-        if let Some(mut acct) = existing {
-            let new_name = name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&acct.name)
-                .to_string();
-            conn.execute(
-                "UPDATE users SET name = ?1, verified = 1 WHERE handle = ?2",
-                params![&new_name, &acct.handle],
-            )?;
-            acct.name = new_name;
-            acct.verified = true;
-            return Ok(acct);
-        }
-
-        let base_handle: String = em
-            .split('@')
-            .next()
-            .unwrap_or("user")
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c.to_ascii_lowercase()
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let base_handle = base_handle.trim_matches('-');
-        let base_handle = if base_handle.len() < 3 {
-            format!("user-{}", base_handle)
-        } else {
-            base_handle.chars().take(28).collect()
-        };
-        let mut handle = base_handle.clone();
-        let mut suffix = 1u32;
-        while conn
-            .query_row(
-                "SELECT 1 FROM users WHERE handle = ?1",
-                params![&handle],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some()
-        {
-            suffix += 1;
-            handle = format!("{}-{}", base_handle, suffix);
-        }
-        let display_name = name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&handle)
-            .to_string();
-        let created_at = utc_now_rfc3339();
-        conn.execute(
-            "INSERT INTO users (handle, email, name, password_hash, provider, verified, bio, website, totp_enabled, created_at)
-             VALUES (?1, ?2, ?3, NULL, 'google', 1, '', '', 0, ?4)",
-            params![&handle, &em, &display_name, &created_at],
-        )?;
-        Ok(UserAccount {
-            handle,
-            email: em,
-            name: display_name,
-            provider: "google".to_string(),
-            verified: true,
-            bio: String::new(),
-            website: String::new(),
-            totp_enabled: false,
-            has_password: false,
-            created_at,
-        })
+        self.upsert_oauth_user_and_identity(
+            "google",
+            email.trim(),
+            "",
+            email,
+            true,
+            name.unwrap_or(""),
+            "",
+            "",
+            "",
+            None,
+            None,
+        )
     }
 
     pub fn create_user_session(
@@ -2088,25 +2048,70 @@ impl ServerStorage {
         ttl_secs: u64,
         user_agent: &str,
     ) -> Result<(String, UserAccount), StorageError> {
-        let mut rand_bytes = [0u8; 24];
-        OsRng.fill_bytes(&mut rand_bytes);
-        let raw_token = format!("loom_sess_{}", hex::encode(rand_bytes));
+        let (tok, acct, _) = self.create_user_session_full(handle, ttl_secs, user_agent, "", false)?;
+        Ok((tok, acct))
+    }
+
+    pub fn create_user_session_full(
+        &self,
+        handle: &str,
+        ttl_secs: u64,
+        user_agent: &str,
+        ip_hint: &str,
+        sudo_verified: bool,
+    ) -> Result<(String, UserAccount, SessionMeta), StorageError> {
+        let raw_token = generate_random_token("loom_sess_", 24);
         let token_hash = blake3::hash(raw_token.as_bytes()).to_hex().to_string();
+        let sess_id = generate_random_token("sess_", 8);
+        let csrf_token = generate_random_token("csrf_", 16);
         let created_at = utc_now_rfc3339();
         let expires_at = utc_now_plus_secs_rfc3339(ttl_secs);
+        let sudo_at = if sudo_verified {
+            Some(created_at.clone())
+        } else {
+            None
+        };
         let ua: String = user_agent.trim().chars().take(160).collect();
+        let ip: String = ip_hint.trim().chars().take(64).collect();
         let conn = self.conn.lock().unwrap();
         let account = query_user_by_handle_unlocked(&conn, handle)?
             .ok_or_else(|| StorageError::NotFound(format!("user '{}' not found", handle)))?;
         conn.execute(
-            "INSERT INTO user_sessions (token_hash, user_handle, created_at, expires_at, user_agent, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![token_hash, &account.handle, &created_at, expires_at, ua, &created_at],
+            "INSERT INTO user_sessions (token_hash, id, user_handle, created_at, expires_at, user_agent, ip_hint, last_seen_at, sudo_verified_at, csrf_token)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                token_hash,
+                &sess_id,
+                &account.handle,
+                &created_at,
+                expires_at,
+                ua,
+                ip,
+                &created_at,
+                &sudo_at,
+                &csrf_token
+            ],
         )?;
-        Ok((raw_token, account))
+        Ok((
+            raw_token,
+            account,
+            SessionMeta {
+                session_id: sess_id,
+                csrf_token,
+                sudo_verified_at: sudo_at,
+            },
+        ))
     }
 
     pub fn authenticate_user_session(&self, raw_token: &str) -> Result<UserAccount, StorageError> {
+        let (acct, _) = self.authenticate_user_session_detail(raw_token)?;
+        Ok(acct)
+    }
+
+    pub fn authenticate_user_session_detail(
+        &self,
+        raw_token: &str,
+    ) -> Result<(UserAccount, SessionMeta), StorageError> {
         let tok = raw_token.trim();
         if tok.is_empty() {
             return Err(StorageError::Unauthorized(
@@ -2116,15 +2121,16 @@ impl ServerStorage {
         let token_hash = blake3::hash(tok.as_bytes()).to_hex().to_string();
         let now = utc_now_rfc3339();
         let conn = self.conn.lock().unwrap();
-        let row: Option<(UserAccount, String)> = conn
+        let row: Option<(UserAccount, String, SessionMeta)> = conn
             .query_row(
-                "SELECT u.handle, u.email, u.name, u.password_hash, u.provider, u.verified, u.bio, u.website, u.totp_enabled, u.created_at, s.expires_at
+                "SELECT u.handle, u.email, u.name, u.password_hash, u.provider, u.verified, u.bio, u.website, u.company, u.location, u.avatar_url, u.locale, u.totp_enabled, u.google_sync_enabled, u.google_last_synced_at, u.created_at, u.updated_at, s.expires_at, s.id, s.csrf_token, s.sudo_verified_at
                  FROM user_sessions s
                  JOIN users u ON u.handle = s.user_handle
                  WHERE s.token_hash = ?1",
                 params![&token_hash],
                 |r| {
                     let pw: Option<String> = r.get(3)?;
+                    let sid: String = r.get(18)?;
                     Ok((
                         UserAccount {
                             handle: r.get(0)?,
@@ -2134,16 +2140,32 @@ impl ServerStorage {
                             verified: r.get::<_, i64>(5)? != 0,
                             bio: r.get(6)?,
                             website: r.get(7)?,
-                            totp_enabled: r.get::<_, i64>(8)? != 0,
+                            company: r.get(8)?,
+                            location: r.get(9)?,
+                            avatar_url: r.get(10)?,
+                            locale: r.get(11)?,
+                            totp_enabled: r.get::<_, i64>(12)? != 0,
                             has_password: pw.is_some(),
-                            created_at: r.get(9)?,
+                            google_sync_enabled: r.get::<_, i64>(13)? != 0,
+                            google_last_synced_at: r.get(14)?,
+                            created_at: r.get(15)?,
+                            updated_at: r.get(16)?,
                         },
-                        r.get(10)?,
+                        r.get(17)?,
+                        SessionMeta {
+                            session_id: if sid.is_empty() {
+                                token_hash.chars().take(12).collect()
+                            } else {
+                                sid
+                            },
+                            csrf_token: r.get(19)?,
+                            sudo_verified_at: r.get(20)?,
+                        },
                     ))
                 },
             )
             .optional()?;
-        let Some((account, expires_at)) = row else {
+        let Some((account, expires_at, meta)) = row else {
             return Err(StorageError::Unauthorized(
                 "invalid or expired session".to_string(),
             ));
@@ -2159,7 +2181,36 @@ impl ServerStorage {
             "UPDATE user_sessions SET last_seen_at = ?1 WHERE token_hash = ?2",
             params![now, token_hash],
         );
-        Ok(account)
+        Ok((account, meta))
+    }
+
+    pub fn mark_session_sudo_verified(&self, raw_token: &str) -> Result<String, StorageError> {
+        let token_hash = blake3::hash(raw_token.trim().as_bytes())
+            .to_hex()
+            .to_string();
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE user_sessions SET sudo_verified_at = ?1 WHERE token_hash = ?2",
+            params![&now, &token_hash],
+        )?;
+        if updated == 0 {
+            return Err(StorageError::Unauthorized("session not found".to_string()));
+        }
+        Ok(now)
+    }
+
+    pub fn revoke_user_session_by_id(
+        &self,
+        handle: &str,
+        session_id: &str,
+    ) -> Result<bool, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = conn.execute(
+            "DELETE FROM user_sessions WHERE user_handle = ?1 AND (id = ?2 OR substr(token_hash, 1, 12) = ?2)",
+            params![handle, session_id],
+        )?;
+        Ok(deleted > 0)
     }
 
     pub fn revoke_user_session(&self, raw_token: &str) -> Result<(), StorageError> {
@@ -2184,17 +2235,24 @@ impl ServerStorage {
             .unwrap_or_default();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT token_hash, created_at, expires_at, last_seen_at, user_agent
+            "SELECT token_hash, id, created_at, expires_at, last_seen_at, user_agent, ip_hint, sudo_verified_at
              FROM user_sessions WHERE user_handle = ?1 ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map(params![handle], |r| {
             let hash: String = r.get(0)?;
+            let sid: String = r.get(1)?;
             Ok(UserSessionInfo {
-                id: hash.chars().take(12).collect(),
-                created_at: r.get(1)?,
-                expires_at: r.get(2)?,
-                last_seen_at: r.get(3)?,
-                user_agent: r.get(4)?,
+                id: if sid.is_empty() {
+                    hash.chars().take(12).collect()
+                } else {
+                    sid
+                },
+                created_at: r.get(2)?,
+                expires_at: r.get(3)?,
+                last_seen_at: r.get(4)?,
+                user_agent: r.get(5)?,
+                ip_hint: r.get(6)?,
+                sudo_verified_at: r.get(7)?,
                 current: !cur_hash.is_empty() && hash == cur_hash,
             })
         })?;
@@ -2229,6 +2287,33 @@ impl ServerStorage {
         bio: &str,
         website: &str,
     ) -> Result<UserAccount, StorageError> {
+        let current = self
+            .get_user_by_handle(current_handle)?
+            .ok_or_else(|| StorageError::NotFound(format!("user '{}' not found", current_handle)))?;
+        self.update_user_profile_full(
+            current_handle,
+            new_handle,
+            name,
+            bio,
+            website,
+            &current.company,
+            &current.location,
+            current.google_sync_enabled,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_user_profile_full(
+        &self,
+        current_handle: &str,
+        new_handle: &str,
+        name: &str,
+        bio: &str,
+        website: &str,
+        company: &str,
+        location: &str,
+        google_sync_enabled: bool,
+    ) -> Result<UserAccount, StorageError> {
         let target_handle = normalize_user_handle(new_handle)?;
         let clean_name = name.trim();
         if clean_name.is_empty() || clean_name.len() > 80 {
@@ -2242,6 +2327,8 @@ impl ServerStorage {
                 "bio must be 280 characters or fewer".to_string(),
             ));
         }
+        let clean_company: String = company.trim().chars().take(80).collect();
+        let clean_location: String = location.trim().chars().take(80).collect();
         let raw_web = website.trim();
         let clean_web = if raw_web.is_empty() {
             String::new()
@@ -2255,6 +2342,7 @@ impl ServerStorage {
         } else {
             format!("https://{}", raw_web)
         };
+        let now = utc_now_rfc3339();
 
         let mut conn = self.conn.lock().unwrap();
         if target_handle != current_handle {
@@ -2275,31 +2363,31 @@ impl ServerStorage {
             let res: Result<(), StorageError> = (|| {
                 let tx = conn.transaction()?;
                 tx.execute(
-                    "UPDATE users SET handle = ?1, name = ?2, bio = ?3, website = ?4 WHERE handle = ?5",
+                    "UPDATE users SET handle = ?1, name = ?2, bio = ?3, website = ?4, company = ?5, location = ?6, google_sync_enabled = ?7, updated_at = ?8 WHERE handle = ?9",
                     params![
                         &target_handle,
                         clean_name,
                         clean_bio,
                         clean_web,
+                        clean_company,
+                        clean_location,
+                        i64::from(google_sync_enabled),
+                        &now,
                         current_handle
                     ],
                 )?;
-                tx.execute(
+                for sql in [
                     "UPDATE owners SET owner = ?1 WHERE owner = ?2",
-                    params![&target_handle, current_handle],
-                )?;
-                tx.execute(
                     "UPDATE user_sessions SET user_handle = ?1 WHERE user_handle = ?2",
-                    params![&target_handle, current_handle],
-                )?;
-                tx.execute(
                     "UPDATE two_factor_challenges SET user_handle = ?1 WHERE user_handle = ?2",
-                    params![&target_handle, current_handle],
-                )?;
-                tx.execute(
                     "UPDATE tokens SET subject = ?1 WHERE subject = ?2",
-                    params![&target_handle, current_handle],
-                )?;
+                    "UPDATE oauth_identities SET user_handle = ?1 WHERE user_handle = ?2",
+                    "UPDATE totp_recovery_codes SET user_handle = ?1 WHERE user_handle = ?2",
+                    "UPDATE ssh_ed25519_keys SET user_handle = ?1 WHERE user_handle = ?2",
+                    "UPDATE audit_events SET user_handle = ?1 WHERE user_handle = ?2",
+                ] {
+                    tx.execute(sql, params![&target_handle, current_handle])?;
+                }
                 tx.commit()?;
                 Ok(())
             })();
@@ -2307,8 +2395,17 @@ impl ServerStorage {
             res?;
         } else {
             conn.execute(
-                "UPDATE users SET name = ?1, bio = ?2, website = ?3 WHERE handle = ?4",
-                params![clean_name, clean_bio, clean_web, current_handle],
+                "UPDATE users SET name = ?1, bio = ?2, website = ?3, company = ?4, location = ?5, google_sync_enabled = ?6, updated_at = ?7 WHERE handle = ?8",
+                params![
+                    clean_name,
+                    clean_bio,
+                    clean_web,
+                    clean_company,
+                    clean_location,
+                    i64::from(google_sync_enabled),
+                    &now,
+                    current_handle
+                ],
             )?;
         }
         query_user_by_handle_unlocked(&conn, &target_handle)?
@@ -2360,57 +2457,122 @@ impl ServerStorage {
     }
 
     pub fn begin_totp_setup(&self, handle: &str) -> Result<(String, String), StorageError> {
+        let (secret, _manual, uri, _qr) = self.begin_totp_setup_full(handle)?;
+        Ok((secret, uri))
+    }
+
+    pub fn begin_totp_setup_full(
+        &self,
+        handle: &str,
+    ) -> Result<(String, String, String, String), StorageError> {
         let secret = generate_totp_secret();
+        let manual = format_totp_manual_key(&secret);
         let uri = build_totp_uri(handle, &secret);
+        let qr_svg = render_totp_qr_svg(&uri)?;
+        let enc = encrypt_secret(&self.aead_key, &secret)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE users SET totp_secret = ?1, totp_enabled = 0 WHERE handle = ?2",
-            params![&secret, handle],
+            "UPDATE users SET totp_secret = NULL, totp_secret_enc = ?1, totp_enabled = 0 WHERE handle = ?2",
+            params![&enc, handle],
         )?;
-        Ok((secret, uri))
+        Ok((secret, manual, uri, qr_svg))
     }
 
     pub fn enable_totp(&self, handle: &str, code: &str) -> Result<Vec<String>, StorageError> {
         let conn = self.conn.lock().unwrap();
-        let secret: Option<String> = conn
+        let row: Option<(Option<String>, Option<String>)> = conn
             .query_row(
-                "SELECT totp_secret FROM users WHERE handle = ?1",
+                "SELECT totp_secret_enc, totp_secret FROM users WHERE handle = ?1",
                 params![handle],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?
-            .flatten();
-        let Some(sec) = secret else {
-            return Err(StorageError::InvalidInput(
-                "2FA setup has not been started".to_string(),
-            ));
+            .optional()?;
+        let sec = match row {
+            Some((Some(enc), _)) => decrypt_secret(&self.aead_key, &enc)?,
+            Some((None, Some(plain))) => plain,
+            _ => {
+                return Err(StorageError::InvalidInput(
+                    "Two-Step Verification setup has not been started".to_string(),
+                ));
+            }
         };
         if !verify_totp_code(&sec, code, utc_now_unix_secs()) {
             return Err(StorageError::Unauthorized(
-                "invalid 6-digit authenticator code".to_string(),
+                "That 6-digit code didn't match. Check your authenticator app and try again."
+                    .to_string(),
             ));
         }
-        let (plain_codes, hashed_codes) = generate_recovery_codes(8);
-        let codes_json = serde_json::to_string(&hashed_codes)?;
+        let (plain_codes, hashed_codes) = generate_salted_recovery_codes(10);
         conn.execute(
-            "UPDATE users SET totp_enabled = 1, recovery_codes_json = ?1 WHERE handle = ?2",
-            params![codes_json, handle],
+            "DELETE FROM totp_recovery_codes WHERE user_handle = ?1",
+            params![handle],
         )?;
+        for h in &hashed_codes {
+            let cid = generate_random_token("rc_", 8);
+            conn.execute(
+                "INSERT INTO totp_recovery_codes (id, user_handle, code_hash, used_at) VALUES (?1, ?2, ?3, NULL)",
+                params![cid, handle, h],
+            )?;
+        }
+        conn.execute(
+            "UPDATE users SET totp_enabled = 1, recovery_codes_json = '[]' WHERE handle = ?1",
+            params![handle],
+        )?;
+        Ok(plain_codes)
+    }
+
+    pub fn regenerate_recovery_codes(&self, handle: &str) -> Result<Vec<String>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let enabled: bool = conn
+            .query_row(
+                "SELECT totp_enabled FROM users WHERE handle = ?1",
+                params![handle],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            != 0;
+        if !enabled {
+            return Err(StorageError::InvalidInput(
+                "Turn on Two-Step Verification before generating backup codes.".to_string(),
+            ));
+        }
+        let (plain_codes, hashed_codes) = generate_salted_recovery_codes(10);
+        conn.execute(
+            "DELETE FROM totp_recovery_codes WHERE user_handle = ?1",
+            params![handle],
+        )?;
+        for h in &hashed_codes {
+            let cid = generate_random_token("rc_", 8);
+            conn.execute(
+                "INSERT INTO totp_recovery_codes (id, user_handle, code_hash, used_at) VALUES (?1, ?2, ?3, NULL)",
+                params![cid, handle, h],
+            )?;
+        }
         Ok(plain_codes)
     }
 
     pub fn disable_totp(&self, handle: &str, code: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().unwrap();
-        if !verify_user_2fa_unlocked(&conn, handle, code)? {
+        if !verify_user_2fa_unlocked(&conn, &self.aead_key, handle, code)? {
             return Err(StorageError::Unauthorized(
-                "invalid 2FA or recovery code".to_string(),
+                "That verification or backup code didn't match.".to_string(),
             ));
         }
         conn.execute(
-            "UPDATE users SET totp_secret = NULL, totp_enabled = 0, recovery_codes_json = '[]' WHERE handle = ?1",
+            "DELETE FROM totp_recovery_codes WHERE user_handle = ?1",
+            params![handle],
+        )?;
+        conn.execute(
+            "UPDATE users SET totp_secret = NULL, totp_secret_enc = NULL, totp_enabled = 0, recovery_codes_json = '[]' WHERE handle = ?1",
             params![handle],
         )?;
         Ok(())
+    }
+
+    pub fn verify_user_2fa_code(&self, handle: &str, code: &str) -> Result<bool, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        verify_user_2fa_unlocked(&conn, &self.aead_key, handle, code)
     }
 
     pub fn create_2fa_challenge(&self, handle: &str) -> Result<String, StorageError> {
@@ -2458,7 +2620,7 @@ impl ServerStorage {
                 "2FA challenge expired; please sign in again".to_string(),
             ));
         }
-        if !verify_user_2fa_unlocked(&conn, &handle, code)? {
+        if !verify_user_2fa_unlocked(&conn, &self.aead_key, &handle, code)? {
             return Err(StorageError::Unauthorized(
                 "invalid authenticator or recovery code".to_string(),
             ));
@@ -2498,6 +2660,643 @@ impl ServerStorage {
             .filter(|p| owned_targets.contains(&p.name))
             .collect())
     }
+
+    pub fn scopes_owned_by(&self, handle: &str) -> Result<Vec<String>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT target FROM owners WHERE owner = ?1 ORDER BY target ASC")?;
+        let rows = stmt.query_map(params![handle], |r| r.get::<_, String>(0))?;
+        let mut scopes = BTreeSet::new();
+        for r in rows {
+            let t = r?;
+            if t.starts_with('@') {
+                if let Some((scope, _)) = t.split_once('/') {
+                    scopes.insert(scope.to_string());
+                } else {
+                    scopes.insert(t);
+                }
+            }
+        }
+        Ok(scopes.into_iter().collect())
+    }
+
+    pub fn create_oauth_state(
+        &self,
+        provider: &str,
+        pkce_verifier: &str,
+        nonce: &str,
+        link_user_handle: Option<&str>,
+        include_drive_scope: bool,
+        return_to: &str,
+    ) -> Result<String, StorageError> {
+        let raw_state = generate_random_token("st_", 24);
+        let state_hash = blake3::hash(raw_state.as_bytes()).to_hex().to_string();
+        let expires_at = utc_now_plus_secs_rfc3339(600);
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO oauth_states (state_hash, provider, pkce_verifier, nonce, link_user_handle, include_drive_scope, return_to, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                state_hash,
+                provider,
+                pkce_verifier,
+                nonce,
+                link_user_handle,
+                i64::from(include_drive_scope),
+                return_to,
+                expires_at
+            ],
+        )?;
+        Ok(raw_state)
+    }
+
+    pub fn consume_oauth_state(
+        &self,
+        raw_state: &str,
+        expected_provider: &str,
+    ) -> Result<OAuthStateRecord, StorageError> {
+        let state_hash = blake3::hash(raw_state.trim().as_bytes())
+            .to_hex()
+            .to_string();
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(OAuthStateRecord, String)> = conn
+            .query_row(
+                "SELECT provider, pkce_verifier, nonce, link_user_handle, include_drive_scope, return_to, expires_at
+                 FROM oauth_states WHERE state_hash = ?1",
+                params![&state_hash],
+                |r| {
+                    Ok((
+                        OAuthStateRecord {
+                            provider: r.get(0)?,
+                            pkce_verifier: r.get(1)?,
+                            nonce: r.get(2)?,
+                            link_user_handle: r.get(3)?,
+                            include_drive_scope: r.get::<_, i64>(4)? != 0,
+                            return_to: r.get(5)?,
+                        },
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let _ = conn.execute(
+            "DELETE FROM oauth_states WHERE state_hash = ?1",
+            params![&state_hash],
+        );
+        let Some((rec, expires_at)) = row else {
+            return Err(StorageError::Unauthorized(
+                "Sign-in session expired or invalid. Please try again.".to_string(),
+            ));
+        };
+        if rec.provider != expected_provider {
+            return Err(StorageError::Unauthorized(
+                "Sign-in provider mismatch.".to_string(),
+            ));
+        }
+        if expires_at <= now {
+            return Err(StorageError::Unauthorized(
+                "Sign-in session expired. Please try again.".to_string(),
+            ));
+        }
+        Ok(rec)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_oauth_user_and_identity(
+        &self,
+        provider: &str,
+        provider_user_id: &str,
+        provider_username: &str,
+        email: &str,
+        email_verified: bool,
+        display_name: &str,
+        avatar_url: &str,
+        bio: &str,
+        locale: &str,
+        access_token_opt: Option<&str>,
+        link_to_handle_opt: Option<&str>,
+    ) -> Result<UserAccount, StorageError> {
+        let em = email.trim().to_ascii_lowercase();
+        let pid = provider_user_id.trim();
+        if pid.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "missing provider user id".to_string(),
+            ));
+        }
+        let now = utc_now_rfc3339();
+        let access_enc = match access_token_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tok) => Some(encrypt_secret(&self.aead_key, tok)?),
+            None => None,
+        };
+
+        let conn = self.conn.lock().unwrap();
+        let existing_owner: Option<String> = conn
+            .query_row(
+                "SELECT user_handle FROM oauth_identities WHERE provider = ?1 AND provider_user_id = ?2",
+                params![provider, pid],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let target_handle = if let Some(link_handle) = link_to_handle_opt {
+            if let Some(ref owner) = existing_owner {
+                if owner != link_handle {
+                    return Err(StorageError::InvalidInput(format!(
+                        "This {} account is already connected to another Loom profile.",
+                        provider
+                    )));
+                }
+            }
+            link_handle.to_string()
+        } else if let Some(owner) = existing_owner {
+            owner
+        } else if !em.is_empty() && email_verified {
+            let by_email: Option<String> = conn
+                .query_row(
+                    "SELECT handle FROM users WHERE email = ?1",
+                    params![&em],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(h) = by_email {
+                h
+            } else {
+                create_oauth_user_unlocked(
+                    &conn,
+                    provider,
+                    provider_username,
+                    &em,
+                    email_verified,
+                    display_name,
+                    avatar_url,
+                    bio,
+                    locale,
+                    &now,
+                )?
+            }
+        } else {
+            create_oauth_user_unlocked(
+                &conn,
+                provider,
+                provider_username,
+                &em,
+                email_verified,
+                display_name,
+                avatar_url,
+                bio,
+                locale,
+                &now,
+            )?
+        };
+
+        // Update user metadata if empty or verified
+        if !avatar_url.trim().is_empty() {
+            let _ = conn.execute(
+                "UPDATE users SET avatar_url = CASE WHEN avatar_url = '' THEN ?1 ELSE avatar_url END, updated_at = ?2 WHERE handle = ?3",
+                params![avatar_url.trim(), &now, &target_handle],
+            );
+        }
+        if !locale.trim().is_empty() {
+            let _ = conn.execute(
+                "UPDATE users SET locale = ?1, updated_at = ?2 WHERE handle = ?3",
+                params![locale.trim(), &now, &target_handle],
+            );
+        }
+        if email_verified && !em.is_empty() {
+            let _ = conn.execute(
+                "UPDATE users SET verified = 1, updated_at = ?1 WHERE handle = ?2",
+                params![&now, &target_handle],
+            );
+        }
+
+        let ident_id = generate_random_token("oid_", 8);
+        conn.execute(
+            "INSERT INTO oauth_identities (id, user_handle, provider, provider_user_id, provider_username, email, avatar_url, access_token_enc, linked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(user_handle, provider) DO UPDATE SET
+                 provider_user_id = excluded.provider_user_id,
+                 provider_username = excluded.provider_username,
+                 email = excluded.email,
+                 avatar_url = excluded.avatar_url,
+                 access_token_enc = COALESCE(excluded.access_token_enc, oauth_identities.access_token_enc),
+                 linked_at = excluded.linked_at",
+            params![
+                ident_id,
+                &target_handle,
+                provider,
+                pid,
+                provider_username.trim(),
+                &em,
+                avatar_url.trim(),
+                access_enc,
+                &now
+            ],
+        )?;
+
+        query_user_by_handle_unlocked(&conn, &target_handle)?
+            .ok_or_else(|| StorageError::NotFound(format!("user '{}' not found", target_handle)))
+    }
+
+    pub fn list_oauth_identities(&self, handle: &str) -> Result<Vec<OAuthIdentity>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_handle, provider, provider_user_id, provider_username, email, avatar_url, linked_at
+             FROM oauth_identities WHERE user_handle = ?1 ORDER BY provider ASC",
+        )?;
+        let rows = stmt.query_map(params![handle], |r| {
+            Ok(OAuthIdentity {
+                id: r.get(0)?,
+                user_handle: r.get(1)?,
+                provider: r.get(2)?,
+                provider_user_id: r.get(3)?,
+                provider_username: r.get(4)?,
+                email: r.get(5)?,
+                avatar_url: r.get(6)?,
+                linked_at: r.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_google_access_token(&self, handle: &str) -> Result<Option<String>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let enc_opt: Option<String> = conn
+            .query_row(
+                "SELECT access_token_enc FROM oauth_identities WHERE user_handle = ?1 AND provider = 'google'",
+                params![handle],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        match enc_opt {
+            Some(enc) => Ok(Some(decrypt_secret(&self.aead_key, &enc)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn unlink_oauth_identity(&self, handle: &str, provider: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let has_pw: bool = conn
+            .query_row(
+                "SELECT password_hash IS NOT NULL FROM users WHERE handle = ?1",
+                params![handle],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            != 0;
+        let ident_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM oauth_identities WHERE user_handle = ?1",
+            params![handle],
+            |r| r.get(0),
+        )?;
+        let exists_target: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM oauth_identities WHERE user_handle = ?1 AND provider = ?2",
+            params![handle, provider],
+            |r| r.get(0),
+        )?;
+        if exists_target == 0 {
+            return Err(StorageError::NotFound(format!(
+                "No connected {} account found.",
+                provider
+            )));
+        }
+        let remaining = (ident_count - 1) + i64::from(has_pw);
+        if remaining <= 0 {
+            return Err(StorageError::InvalidInput(
+                "You cannot disconnect your only sign-in method. Connect another account or set a password first.".to_string(),
+            ));
+        }
+        conn.execute(
+            "DELETE FROM oauth_identities WHERE user_handle = ?1 AND provider = ?2",
+            params![handle, provider],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_google_synced(&self, handle: &str) -> Result<String, StorageError> {
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE users SET google_sync_enabled = 1, google_last_synced_at = ?1, updated_at = ?1 WHERE handle = ?2",
+            params![&now, handle],
+        )?;
+        Ok(now)
+    }
+
+    pub fn add_user_signing_key(
+        &self,
+        handle: &str,
+        label: &str,
+        public_key: &str,
+    ) -> Result<UserSigningKey, StorageError> {
+        let clean_label = label.trim();
+        if clean_label.is_empty() || clean_label.len() > 80 {
+            return Err(StorageError::InvalidInput(
+                "Key label must be 1-80 characters.".to_string(),
+            ));
+        }
+        let raw_bytes = parse_ed25519_public_key_bytes(public_key)?;
+        let pub_hex = hex::encode(raw_bytes);
+        let fingerprint = format!("blake3:{}", hex::encode(blake3::hash(&raw_bytes).as_bytes()));
+        let id = generate_random_token("key_", 8);
+        let created_at = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ssh_ed25519_keys (id, user_handle, label, public_key, fingerprint, created_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            params![&id, handle, clean_label, &pub_hex, &fingerprint, &created_at],
+        )?;
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO maintainer_keys (key_id, owner, pubkey_hex, created_at, revoked_at, replaced_by)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL)",
+            params![&id, handle, &pub_hex, &created_at],
+        );
+        Ok(UserSigningKey {
+            id,
+            user_handle: handle.to_string(),
+            label: clean_label.to_string(),
+            public_key: pub_hex,
+            fingerprint,
+            created_at,
+            revoked_at: None,
+        })
+    }
+
+    pub fn list_user_signing_keys(&self, handle: &str) -> Result<Vec<UserSigningKey>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_handle, label, public_key, fingerprint, created_at, revoked_at
+             FROM ssh_ed25519_keys WHERE user_handle = ?1 AND revoked_at IS NULL ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![handle], |r| {
+            Ok(UserSigningKey {
+                id: r.get(0)?,
+                user_handle: r.get(1)?,
+                label: r.get(2)?,
+                public_key: r.get(3)?,
+                fingerprint: r.get(4)?,
+                created_at: r.get(5)?,
+                revoked_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn revoke_user_signing_key(&self, handle: &str, key_id: &str) -> Result<(), StorageError> {
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE ssh_ed25519_keys SET revoked_at = ?1 WHERE id = ?2 AND user_handle = ?3 AND revoked_at IS NULL",
+            params![&now, key_id, handle],
+        )?;
+        if updated == 0 {
+            return Err(StorageError::NotFound(format!("signing key '{}'", key_id)));
+        }
+        let _ = conn.execute(
+            "UPDATE maintainer_keys SET revoked_at = COALESCE(revoked_at, ?1) WHERE key_id = ?2 AND owner = ?3",
+            params![&now, key_id, handle],
+        );
+        Ok(())
+    }
+
+    pub fn append_user_audit_event(
+        &self,
+        handle: &str,
+        event_type: &str,
+        summary: &str,
+    ) -> Result<UserAuditEvent, StorageError> {
+        let created_at = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO audit_events (user_handle, event_type, summary, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![handle, event_type, summary, &created_at],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(UserAuditEvent {
+            id,
+            user_handle: handle.to_string(),
+            event_type: event_type.to_string(),
+            summary: summary.to_string(),
+            created_at,
+        })
+    }
+
+    pub fn list_user_audit_events(
+        &self,
+        handle: &str,
+        limit: usize,
+    ) -> Result<Vec<UserAuditEvent>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_handle, event_type, summary, created_at
+             FROM audit_events WHERE user_handle = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![handle, limit as i64], |r| {
+            Ok(UserAuditEvent {
+                id: r.get(0)?,
+                user_handle: r.get(1)?,
+                event_type: r.get(2)?,
+                summary: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_user_account(&self, handle: &str) -> Result<(), StorageError> {
+        let now = utc_now_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE subject = ?2",
+            params![&now, handle],
+        )?;
+        tx.execute(
+            "UPDATE maintainer_keys SET revoked_at = COALESCE(revoked_at, ?1) WHERE owner = ?2",
+            params![&now, handle],
+        )?;
+        tx.execute("DELETE FROM owners WHERE owner = ?1", params![handle])?;
+        tx.execute("DELETE FROM audit_events WHERE user_handle = ?1", params![handle])?;
+        let deleted = tx.execute("DELETE FROM users WHERE handle = ?1", params![handle])?;
+        if deleted == 0 {
+            return Err(StorageError::NotFound(format!("user '{}'", handle)));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+pub fn is_sudo_fresh(sudo_verified_at: Option<&str>, window_secs: u64) -> bool {
+    let Some(ts) = sudo_verified_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(verified_secs) = parse_rfc3339_unix_secs(ts) else {
+        return false;
+    };
+    let now = utc_now_unix_secs();
+    now.saturating_sub(verified_secs) <= window_secs
+}
+
+fn parse_rfc3339_unix_secs(s: &str) -> Option<u64> {
+    let date_time = s.strip_suffix('Z')?;
+    let (date, time) = date_time.split_once('T')?;
+    let mut dp = date.split('-');
+    let year: i64 = dp.next()?.parse().ok()?;
+    let month: u32 = dp.next()?.parse().ok()?;
+    let day: u32 = dp.next()?.parse().ok()?;
+    let mut tp = time.split(':');
+    let hour: u64 = tp.next()?.parse().ok()?;
+    let min: u64 = tp.next()?.parse().ok()?;
+    let sec_str = tp.next()?.split('.').next()?;
+    let sec: u64 = sec_str.parse().ok()?;
+    // Howard Hinnant civil_from_days inverse
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as i64;
+    let doy = ((153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day as i64 - 1) as u64;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + (doe as i64) - 719468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3600 + min * 60 + sec)
+}
+
+fn parse_ed25519_public_key_bytes(raw: &str) -> Result<[u8; 32], StorageError> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("ssh-ed25519 ") {
+        let b64 = rest.split_whitespace().next().unwrap_or("");
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+        let decoded = STANDARD
+            .decode(b64)
+            .map_err(|e| StorageError::InvalidInput(format!("invalid ssh-ed25519 key: {}", e)))?;
+        // OpenSSH wire format: 4-byte len + "ssh-ed25519" + 4-byte len + 32-byte pubkey
+        if decoded.len() >= 32 {
+            let tail = &decoded[decoded.len() - 32..];
+            let arr: [u8; 32] = tail.try_into().map_err(|_| {
+                StorageError::InvalidInput("invalid Ed25519 public key length".to_string())
+            })?;
+            return Ok(arr);
+        }
+    }
+    let bytes = hex::decode(trimmed)
+        .map_err(|_| StorageError::InvalidInput("Public key must be 64 hex characters or an ssh-ed25519 key.".to_string()))?;
+    let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+        StorageError::InvalidInput("Ed25519 public key must be 32 bytes.".to_string())
+    })?;
+    Ok(arr)
+}
+
+fn load_or_create_aead_key(data_dir: &Path) -> Result<[u8; 32], StorageError> {
+    let key_path = data_dir.join(".loom-aead.key");
+    if key_path.is_file() {
+        let raw = std::fs::read_to_string(&key_path)?;
+        if let Ok(bytes) = hex::decode(raw.trim()) {
+            if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+                return Ok(arr);
+            }
+        }
+    }
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    let _ = std::fs::write(&key_path, hex::encode(key));
+    Ok(key)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_oauth_user_unlocked(
+    conn: &Connection,
+    provider: &str,
+    provider_username: &str,
+    email: &str,
+    email_verified: bool,
+    display_name: &str,
+    avatar_url: &str,
+    bio: &str,
+    locale: &str,
+    now: &str,
+) -> Result<String, StorageError> {
+    let seed = if !provider_username.trim().is_empty() {
+        provider_username.trim()
+    } else if !email.is_empty() {
+        email.split('@').next().unwrap_or("user")
+    } else {
+        "developer"
+    };
+    let base_handle: String = seed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base_handle = base_handle.trim_matches('-');
+    let base_handle = if base_handle.len() < 3 {
+        format!("user-{}", base_handle)
+    } else {
+        base_handle.chars().take(28).collect()
+    };
+    let mut handle = base_handle.clone();
+    let mut suffix = 1u32;
+    while conn
+        .query_row(
+            "SELECT 1 FROM users WHERE handle = ?1",
+            params![&handle],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some()
+    {
+        suffix += 1;
+        handle = format!("{}-{}", base_handle, suffix);
+    }
+    let clean_name = if display_name.trim().is_empty() {
+        handle.clone()
+    } else {
+        display_name.trim().chars().take(80).collect()
+    };
+    let clean_bio: String = bio.trim().chars().take(280).collect();
+    let effective_email = if email.is_empty() {
+        format!("{}+{}@users.noreply.loom.veyll.org", handle, provider)
+    } else {
+        email.to_string()
+    };
+    conn.execute(
+        "INSERT INTO users (handle, email, name, password_hash, provider, verified, bio, website, company, location, avatar_url, locale, google_sync_enabled, totp_enabled, created_at, updated_at)
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, '', '', '', ?7, ?8, 0, 0, ?9, ?9)",
+        params![
+            &handle,
+            &effective_email,
+            &clean_name,
+            provider,
+            i64::from(email_verified),
+            clean_bio,
+            avatar_url.trim(),
+            locale.trim(),
+            now
+        ],
+    )?;
+    Ok(handle)
 }
 
 fn normalize_user_handle(handle: &str) -> Result<String, StorageError> {
@@ -2523,7 +3322,7 @@ fn query_user_by_handle_unlocked(
 ) -> Result<Option<UserAccount>, StorageError> {
     let row = conn
         .query_row(
-            "SELECT handle, email, name, password_hash, provider, verified, bio, website, totp_enabled, created_at
+            "SELECT handle, email, name, password_hash, provider, verified, bio, website, company, location, avatar_url, locale, totp_enabled, google_sync_enabled, google_last_synced_at, created_at, updated_at
              FROM users WHERE handle = ?1",
             params![handle],
             |r| {
@@ -2536,9 +3335,16 @@ fn query_user_by_handle_unlocked(
                     verified: r.get::<_, i64>(5)? != 0,
                     bio: r.get(6)?,
                     website: r.get(7)?,
-                    totp_enabled: r.get::<_, i64>(8)? != 0,
+                    company: r.get(8)?,
+                    location: r.get(9)?,
+                    avatar_url: r.get(10)?,
+                    locale: r.get(11)?,
+                    totp_enabled: r.get::<_, i64>(12)? != 0,
                     has_password: pw.is_some(),
-                    created_at: r.get(9)?,
+                    google_sync_enabled: r.get::<_, i64>(13)? != 0,
+                    google_last_synced_at: r.get(14)?,
+                    created_at: r.get(15)?,
+                    updated_at: r.get(16)?,
                 })
             },
         )
@@ -2548,24 +3354,56 @@ fn query_user_by_handle_unlocked(
 
 fn verify_user_2fa_unlocked(
     conn: &Connection,
+    aead_key: &[u8; 32],
     handle: &str,
     code: &str,
 ) -> Result<bool, StorageError> {
-    let row: Option<(Option<String>, String)> = conn
+    let row: Option<(Option<String>, Option<String>, String)> = conn
         .query_row(
-            "SELECT totp_secret, recovery_codes_json FROM users WHERE handle = ?1",
+            "SELECT totp_secret_enc, totp_secret, recovery_codes_json FROM users WHERE handle = ?1",
             params![handle],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((secret_opt, codes_json)) = row else {
+    let Some((enc_opt, secret_opt, codes_json)) = row else {
         return Ok(false);
     };
-    if let Some(sec) = secret_opt {
+    let secret = if let Some(enc) = enc_opt {
+        decrypt_secret(aead_key, &enc).ok()
+    } else {
+        secret_opt
+    };
+    if let Some(sec) = secret {
         if verify_totp_code(&sec, code, utc_now_unix_secs()) {
             return Ok(true);
         }
     }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, code_hash FROM totp_recovery_codes WHERE user_handle = ?1 AND used_at IS NULL",
+    )?;
+    let rows = stmt.query_map(params![handle], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut matched_id: Option<String> = None;
+    for r in rows {
+        let (id, hash) = r?;
+        if verify_salted_recovery_code(code, &hash) {
+            matched_id = Some(id);
+            break;
+        }
+    }
+    drop(stmt);
+    if let Some(cid) = matched_id {
+        let now = utc_now_rfc3339();
+        conn.execute(
+            "UPDATE totp_recovery_codes SET used_at = ?1 WHERE id = ?2",
+            params![now, cid],
+        )?;
+        return Ok(true);
+    }
+
+    // Legacy JSON fallback
     let clean = code.trim().to_ascii_uppercase();
     let digest = blake3::hash(clean.as_bytes()).to_hex().to_string();
     let mut hashes: Vec<String> = serde_json::from_str(&codes_json).unwrap_or_default();

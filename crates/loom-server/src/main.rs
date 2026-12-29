@@ -1,8 +1,8 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use loom_server::{start_server, ServerConfig};
+use loom_server::{start_server, AuthMode, ServerConfig};
 use loom_storage::{
-    backup_sqlite, migrate_down, migrate_up, migration_status, open_sqlite_wal, render_schema_sql,
-    restore_sqlite, BlobStoreConfig, SqlDialect,
+    backup_sqlite, derive_aead_key, migrate_down, migrate_up, migration_status, open_sqlite_wal,
+    render_schema_sql, restore_sqlite, BlobStoreConfig, SqlDialect,
 };
 use std::path::PathBuf;
 
@@ -56,6 +56,18 @@ struct Cli {
 
     #[arg(long, env = "LOOM_S3_TOKEN")]
     s3_token: Option<String>,
+
+    #[arg(long, env = "LOOM_AUTH_MODE", default_value = "disabled")]
+    auth_mode: String,
+
+    #[arg(long, env = "LOOM_GITHUB_CLIENT_ID")]
+    github_client_id: Option<String>,
+
+    #[arg(long, env = "LOOM_GITHUB_CLIENT_SECRET")]
+    github_client_secret: Option<String>,
+
+    #[arg(long, env = "LOOM_ENCRYPTION_KEY")]
+    encryption_key: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -162,6 +174,13 @@ fn main() -> anyhow::Result<()> {
         max_unpacked_bytes: cli.max_unpacked_bytes,
         audit_log_path: cli.audit_log,
         blob_store,
+        auth_mode: AuthMode::parse(&cli.auth_mode),
+        github_client_id: cli.github_client_id.or(defaults.github_client_id),
+        github_client_secret: cli.github_client_secret.or(defaults.github_client_secret),
+        encryption_key: cli
+            .encryption_key
+            .map(|s| derive_aead_key(&s))
+            .or(defaults.encryption_key),
         cors_origin: cli.cors_origin.or(defaults.cors_origin),
         ..defaults
     })?;

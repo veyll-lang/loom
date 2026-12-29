@@ -93,6 +93,7 @@
             <span class="caret" aria-hidden="true">▾</span>
           </button>
           <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Account Menu">
+            <div class="loom-dropdown-meta mono" id="account-2fa-status">▲ 2FA Recommended</div>
             <button type="button" class="loom-dropdown-item" role="option" data-action="profile">● Profile</button>
             <button type="button" class="loom-dropdown-item" role="option" data-action="settings">● Settings &amp; Tokens</button>
             <button type="button" class="loom-dropdown-item" role="option" data-action="signout">✕ Sign Out</button>
@@ -240,144 +241,437 @@
       <div id="advisories-list" class="adv-list"></div>
     </section>
 
-    <section id="view-profile" class="content-section glass-panel hidden" aria-label="Publisher Profile">
+    <section id="view-login" class="content-section hidden" aria-label="Sign In">
+      <div class="auth-page-wrap">
+        <div class="auth-page-card glass-panel">
+          <div class="auth-page-brand">
+            <img src="assets/loom-icon-dark.svg" alt="Veyll Loom" class="auth-page-logo" id="login-brand-logo">
+            <h2>Sign in to Veyll Loom</h2>
+            <p class="muted">Publish packages, manage your profile, and keep your account protected.</p>
+          </div>
+          <div id="login-page-error" class="badge-err mono hidden"></div>
+          <div class="auth-oauth-stack">
+            <button type="button" class="btn-github auth-full" id="page-github-signin-btn">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                <path d="M12 0.3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.6-4-1.6-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 0.3"/>
+              </svg>
+              <span>Continue with GitHub</span>
+            </button>
+            <button type="button" class="btn-google auth-full" id="page-google-signin-btn">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+                <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
+                <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+                <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+              </svg>
+              <span>Continue with Google</span>
+            </button>
+          </div>
+          <div class="auth-divider"><span>or sign in with email</span></div>
+          <div class="auth-form-grid">
+            <label class="auth-field">
+              <span class="auth-label">Email or Handle</span>
+              <input type="text" id="page-signin-identifier" class="search-input mono" placeholder="handle or you@veyll.org" autocomplete="username">
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">Password</span>
+              <input type="password" id="page-signin-password" class="search-input mono" placeholder="Enter your password" autocomplete="current-password">
+            </label>
+            <button type="button" class="btn-mint auth-full" id="page-password-signin-btn">Sign In</button>
+          </div>
+          <div class="auth-footer-row" style="justify-content:space-between">
+            <button type="button" class="btn-link" id="page-open-signup-btn">Create an account</button>
+            <button type="button" class="btn-link" id="page-login-back-btn">← Back to Registry</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-login-2fa" class="content-section hidden" aria-label="Two-Step Verification">
+      <div class="auth-page-wrap">
+        <div class="auth-page-card glass-panel">
+          <div class="auth-page-brand">
+            <img src="assets/loom-icon-dark.svg" alt="Veyll Loom" class="auth-page-logo">
+            <h2>Two-Step Verification</h2>
+            <p class="muted" id="page-2fa-hint">Open Google Authenticator on your phone and enter the 6-digit login code.</p>
+          </div>
+          <div id="page-2fa-error" class="badge-err mono hidden"></div>
+          <div id="page-2fa-otp-wrap" class="auth-form-grid">
+            <label class="auth-field">
+              <span class="auth-label">6-Digit Code</span>
+              <input type="text" id="page-2fa-otp" class="search-input otp-input mono" placeholder="000000" maxlength="6" inputmode="numeric" autocomplete="one-time-code">
+            </label>
+          </div>
+          <div id="page-2fa-backup-wrap" class="auth-form-grid hidden">
+            <label class="auth-field">
+              <span class="auth-label">Backup Code</span>
+              <input type="text" id="page-2fa-backup" class="search-input otp-input mono" placeholder="XXXX-XXXX" maxlength="12" autocomplete="off">
+            </label>
+          </div>
+          <button type="button" class="btn-mint auth-full" id="page-2fa-submit-btn">Verify &amp; Continue</button>
+          <div class="auth-footer-row" style="justify-content:space-between">
+            <button type="button" class="btn-link" id="page-2fa-toggle-backup">Use a backup code instead</button>
+            <button type="button" class="btn-link" id="page-2fa-back-login">← Start over</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-profile" class="content-section glass-panel hidden" aria-label="Developer Profile">
       <div class="section-header">
-        <h2>Publisher Profile</h2>
+        <h2>Developer Profile</h2>
         <button id="prof-back-btn" class="btn-ghost" type="button">← Registry</button>
       </div>
       <div id="profile-content"></div>
     </section>
 
-    <section id="view-settings" class="content-section glass-panel hidden" aria-label="Registry Settings and API Tokens">
+    <section id="view-settings" class="content-section glass-panel hidden" aria-label="Developer Settings">
       <div class="section-header">
-        <h2>Settings &amp; API Tokens</h2>
+        <div class="settings-title-row">
+          <h2>Developer Settings</h2>
+          <span class="badge-warn mono" id="settings-2fa-pill">▲ 2FA Recommended</span>
+        </div>
         <button id="set-back-btn" class="btn-ghost" type="button">← Registry</button>
       </div>
-      <div class="settings-grid">
-        <div class="glass-inner settings-card">
-          <h3>API Tokens</h3>
-          <p class="muted">Scoped bearer tokens for <code>loom publish</code> and CI.</p>
-          <div class="search-row">
-            <input type="text" id="new-token-name" class="search-input mono" placeholder="ci-release-token">
-            <div class="loom-dropdown" id="token-scope-dropdown" data-value="publish">
-              <button type="button" class="loom-dropdown-trigger mono" aria-haspopup="listbox" aria-expanded="false">
-                <span class="dropdown-label">publish</span>
-                <span class="caret" aria-hidden="true">▾</span>
-              </button>
-              <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Token scope">
-                <button type="button" class="loom-dropdown-item active" role="option" data-value="publish">publish</button>
-                <button type="button" class="loom-dropdown-item" role="option" data-value="yank">yank</button>
-                <button type="button" class="loom-dropdown-item" role="option" data-value="admin">admin</button>
-                <button type="button" class="loom-dropdown-item" role="option" data-value="read">read</button>
+
+      <div class="settings-shell">
+        <aside class="settings-sidebar" aria-label="Settings Navigation">
+          <button type="button" class="settings-nav-item active" data-settings-tab="profile">Profile</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="account">Account &amp; Connected Services</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="security">Security &amp; 2FA</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="tokens">Access Tokens</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="keys">Signing Keys</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="audit">Activity Log</button>
+        </aside>
+
+        <div class="settings-main">
+          <!-- Tab 1: Profile -->
+          <div id="settings-tab-profile" class="settings-pane">
+            <div class="glass-inner settings-card">
+              <div class="settings-profile-head">
+                <div class="avatar-lg mono" id="prof-preview-avatar">VL</div>
+                <div>
+                  <h3 style="margin:0">Public Profile</h3>
+                  <p class="muted" style="margin:4px 0 0">Choose how your name and details appear on your public developer page.</p>
+                </div>
+              </div>
+              <div class="auth-form-grid">
+                <div class="auth-two-col">
+                  <label class="auth-field">
+                    <span class="auth-label">Display Name</span>
+                    <input type="text" id="prof-edit-name" class="search-input" placeholder="Your name">
+                  </label>
+                  <label class="auth-field">
+                    <span class="auth-label">Handle (@handle)</span>
+                    <input type="text" id="prof-edit-handle" class="search-input mono" placeholder="handle">
+                  </label>
+                </div>
+                <label class="auth-field">
+                  <span class="auth-label">Bio</span>
+                  <input type="text" id="prof-edit-bio" class="search-input" placeholder="Tell others what you build (up to 280 characters)">
+                </label>
+                <div class="auth-two-col">
+                  <label class="auth-field">
+                    <span class="auth-label">Website</span>
+                    <input type="text" id="prof-edit-website" class="search-input mono" placeholder="veyll.org">
+                  </label>
+                  <label class="auth-field">
+                    <span class="auth-label">Company / Team</span>
+                    <input type="text" id="prof-edit-company" class="search-input" placeholder="Optional">
+                  </label>
+                </div>
+                <label class="auth-field">
+                  <span class="auth-label">Location</span>
+                  <input type="text" id="prof-edit-location" class="search-input" placeholder="City, Country (optional)">
+                </label>
+              </div>
+              <div class="google-sync-box glass-inner">
+                <div>
+                  <label class="toggle-row">
+                    <input type="checkbox" id="prof-google-sync-toggle">
+                    <span><strong>Save my profile to Google</strong></span>
+                  </label>
+                  <p class="muted" style="margin:4px 0 0;font-size:12px">Keep a backup copy of your Loom profile and settings in your Google account. <span class="mono" id="google-sync-timestamp">Not saved yet</span></p>
+                </div>
+                <button type="button" class="btn-ghost" id="sync-google-now-btn">Save Now</button>
+              </div>
+              <div class="drawer-actions" style="margin-top:12px">
+                <button type="button" class="btn-mint" id="save-profile-btn">Save Profile</button>
               </div>
             </div>
-            <button type="button" class="btn-mint" id="create-token-btn">Generate</button>
           </div>
-          <div id="created-token-banner" class="receipt-box hidden mono"></div>
-          <div id="tokens-list" class="con-list" style="margin-top:10px"></div>
-        </div>
 
-        <div class="glass-inner settings-card">
-          <h3>Security Policies</h3>
-          <p class="muted">Account-level verification gates for publishing.</p>
-          <div class="toggle-list">
-            <label class="toggle-row"><input type="checkbox" id="set-req-token" checked> <span>Require Scoped API Token</span></label>
-            <label class="toggle-row"><input type="checkbox" id="set-req-ed25519"> <span>Require Ed25519 Attestation</span></label>
-            <label class="toggle-row"><input type="checkbox" id="set-strict-knot" checked> <span>Enforce Strict Knot Purity</span></label>
-            <label class="toggle-row"><input type="checkbox" id="set-req-oidc"> <span>Require OIDC Trusted Publishing</span></label>
-            <label class="toggle-row"><input type="checkbox" id="set-immut-class" checked> <span>Immutable Class Guard</span></label>
-          </div>
-          <div class="drawer-actions" style="margin-top:12px">
-            <button type="button" class="btn-mint" id="save-settings-btn">Save Policies</button>
-          </div>
-        </div>
+          <!-- Tab 2: Account & Connected Services -->
+          <div id="settings-tab-account" class="settings-pane hidden">
+            <div class="glass-inner settings-card">
+              <h3>Email &amp; Connected Accounts</h3>
+              <p class="muted">Connect Google or GitHub so you can sign in with either account.</p>
+              <div class="con-row" id="account-email-row">
+                <div class="pkg-head">
+                  <strong>Primary Email</strong>
+                  <span class="badge-ok mono" id="account-email-verified-badge">● Verified</span>
+                </div>
+                <div class="mono muted" id="account-email-value">—</div>
+              </div>
+              <div class="connected-cards-grid" style="margin-top:10px">
+                <div class="con-row">
+                  <div class="pkg-head">
+                    <strong>Google</strong>
+                    <span class="mono muted" id="conn-google-status">Not connected</span>
+                  </div>
+                  <p class="muted" style="font-size:12px;margin:4px 0 8px">Sign in with your Google account and optionally back up your profile.</p>
+                  <button type="button" class="btn-ghost" id="conn-google-btn">Connect Google</button>
+                </div>
+                <div class="con-row">
+                  <div class="pkg-head">
+                    <strong>GitHub</strong>
+                    <span class="mono muted" id="conn-github-status">Not connected</span>
+                  </div>
+                  <p class="muted" style="font-size:12px;margin:4px 0 8px">Sign in with GitHub and show your verified GitHub badge on your profile.</p>
+                  <button type="button" class="btn-ghost" id="conn-github-btn">Connect GitHub</button>
+                </div>
+              </div>
+            </div>
 
-        <div class="glass-inner settings-card" id="profile-settings-card">
-          <h3>Profile &amp; Identity</h3>
-          <p class="muted">Manage your public handle, display name, bio, and website.</p>
-          <div class="auth-form-grid">
-            <label class="auth-field">
-              <span class="auth-label mono">Handle</span>
-              <input type="text" id="prof-edit-handle" class="search-input mono" placeholder="handle">
-            </label>
-            <label class="auth-field">
-              <span class="auth-label mono">Display Name</span>
-              <input type="text" id="prof-edit-name" class="search-input" placeholder="Display name">
-            </label>
-            <label class="auth-field">
-              <span class="auth-label mono">Bio</span>
-              <input type="text" id="prof-edit-bio" class="search-input" placeholder="Short bio (max 280 chars)">
-            </label>
-            <label class="auth-field">
-              <span class="auth-label mono">Website</span>
-              <input type="text" id="prof-edit-website" class="search-input mono" placeholder="veyll.org">
-            </label>
-          </div>
-          <div class="drawer-actions" style="margin-top:10px">
-            <button type="button" class="btn-mint" id="save-profile-btn">Save Profile</button>
-          </div>
-        </div>
+            <div class="glass-inner settings-card">
+              <h3>Appearance &amp; Data Export</h3>
+              <p class="muted">Choose your preferred color theme or download a copy of your account data.</p>
+              <div class="filter-bar-row">
+                <div class="segmented-bar" role="group" aria-label="Theme selection">
+                  <button type="button" class="seg-btn active" id="theme-dark-btn" data-theme-choice="dark">Dark</button>
+                  <button type="button" class="seg-btn" id="theme-light-btn" data-theme-choice="light">Light</button>
+                </div>
+                <button type="button" class="btn-ghost" id="export-account-btn">Download My Data (JSON)</button>
+              </div>
+            </div>
 
-        <div class="glass-inner settings-card" id="twofa-settings-card">
-          <div class="pkg-head">
-            <h3>Two-Factor Authentication</h3>
-            <span class="badge-warn mono" id="twofa-status-badge">▲ Not Enabled</span>
-          </div>
-          <p class="muted">Protect account sign-in and publishing with an authenticator app (TOTP).</p>
-          <div id="twofa-setup-controls" class="drawer-actions">
-            <button type="button" class="btn-mint" id="begin-2fa-btn">Set Up 2FA</button>
-          </div>
-          <div id="twofa-setup-panel" class="hidden" style="margin-top:10px">
-            <div class="con-row mono" id="twofa-secret-box"></div>
-            <div class="search-row" style="margin-top:8px">
-              <input type="text" id="twofa-enable-code" class="search-input mono" placeholder="6-digit code" maxlength="8">
-              <button type="button" class="btn-mint" id="confirm-enable-2fa-btn">Verify &amp; Enable</button>
+            <div class="glass-inner settings-card danger-card">
+              <h3 class="badge-err">Danger Zone</h3>
+              <p class="muted">Permanently delete your account, sign-in connections, and active tokens. Published packages stay immutable in the registry.</p>
+              <div class="search-row">
+                <input type="text" id="delete-confirm-handle" class="search-input mono" placeholder="Type your @handle to confirm">
+                <button type="button" class="btn-danger" id="delete-account-btn">Delete Account</button>
+              </div>
             </div>
           </div>
-          <div id="twofa-recovery-panel" class="receipt-box hidden mono" style="margin-top:10px"></div>
-          <div id="twofa-disable-panel" class="hidden" style="margin-top:10px">
-            <div class="search-row">
-              <input type="text" id="twofa-disable-code" class="search-input mono" placeholder="2FA or recovery code">
-              <button type="button" class="btn-ghost" id="disable-2fa-btn">Disable 2FA</button>
+
+          <!-- Tab 3: Security & 2FA -->
+          <div id="settings-tab-security" class="settings-pane hidden">
+            <div class="glass-inner settings-card" id="twofa-settings-card">
+              <div class="pkg-head">
+                <h3>Two-Step Verification (Extra Sign-In Protection)</h3>
+                <span class="badge-warn mono" id="twofa-status-badge">▲ 2FA Recommended</span>
+              </div>
+              <p class="muted">Add a 6-digit code from Google Authenticator, 1Password, or Authy when signing in or making sensitive changes.</p>
+              <div id="twofa-setup-controls" class="drawer-actions">
+                <button type="button" class="btn-mint" id="begin-2fa-btn">Set Up Two-Step Verification</button>
+              </div>
+              <div id="twofa-setup-panel" class="hidden" style="margin-top:12px">
+                <p class="muted" style="font-size:13px">Scan this code with Google Authenticator on your phone to get a 6-digit login code.</p>
+                <div class="qr-setup-grid">
+                  <div id="twofa-qr-container" class="qr-box"></div>
+                  <div class="qr-manual-col">
+                    <span class="auth-label">Or enter this setup key manually:</span>
+                    <div class="detail-cmd mono">
+                      <span id="twofa-manual-key"></span>
+                      <button type="button" class="btn-ghost" id="copy-2fa-key-btn">Copy</button>
+                    </div>
+                    <div class="search-row" style="margin-top:8px">
+                      <input type="text" id="twofa-enable-code" class="search-input mono" placeholder="Enter 6-digit code" maxlength="6" inputmode="numeric" autocomplete="one-time-code">
+                      <button type="button" class="btn-mint" id="confirm-enable-2fa-btn">Turn On</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="twofa-enabled-actions" class="hidden" style="margin-top:12px">
+                <div class="drawer-actions" style="justify-content:flex-start;flex-wrap:wrap">
+                  <button type="button" class="btn-ghost" id="regen-backup-codes-btn">Create New Backup Codes</button>
+                  <button type="button" class="btn-ghost" id="open-disable-2fa-btn">Turn Off Two-Step Verification</button>
+                </div>
+              </div>
+
+              <div id="twofa-recovery-panel" class="receipt-box hidden" style="margin-top:12px">
+                <div class="badge-ok mono">● Save these Backup Codes somewhere safe. Each code works once if you lose your phone.</div>
+                <div id="twofa-recovery-grid" class="recovery-grid mono"></div>
+                <div class="drawer-actions" style="margin-top:10px;justify-content:flex-start">
+                  <button type="button" class="btn-ghost" id="copy-recovery-btn">Copy Codes</button>
+                  <button type="button" class="btn-ghost" id="download-recovery-btn">Download .txt</button>
+                </div>
+              </div>
+
+              <div id="twofa-disable-panel" class="hidden" style="margin-top:12px">
+                <p class="muted" style="font-size:12px">Enter a 6-digit code from your authenticator app or a backup code to turn off protection.</p>
+                <div class="search-row">
+                  <input type="text" id="twofa-disable-code" class="search-input mono" placeholder="6-digit or backup code">
+                  <button type="button" class="btn-danger" id="disable-2fa-btn">Confirm Turn Off</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-inner settings-card" id="security-sessions-card">
+              <div class="pkg-head">
+                <h3>Active Devices</h3>
+                <button type="button" class="btn-ghost" id="revoke-other-sessions-btn">Sign Out All Others</button>
+              </div>
+              <p class="muted">Browsers and devices currently signed in to your Loom account.</p>
+              <div id="active-sessions-list" class="con-list" style="margin-top:10px"></div>
+            </div>
+
+            <div class="glass-inner settings-card">
+              <h3>Password</h3>
+              <p class="muted">Set or update a password for your account.</p>
+              <div class="auth-form-grid">
+                <input type="password" id="pw-current-input" class="search-input mono" placeholder="Current password (if set)" autocomplete="current-password">
+                <input type="password" id="pw-new-input" class="search-input mono" placeholder="New password (at least 8 characters)" autocomplete="new-password">
+              </div>
+              <div class="drawer-actions" style="margin-top:10px">
+                <button type="button" class="btn-mint" id="change-password-btn">Update Password</button>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="glass-inner settings-card" id="security-sessions-card">
-          <h3>Password &amp; Active Sessions</h3>
-          <p class="muted">Update your password or revoke other signed-in sessions.</p>
-          <div class="auth-form-grid">
-            <input type="password" id="pw-current-input" class="search-input mono" placeholder="Current password (if set)" autocomplete="current-password">
-            <input type="password" id="pw-new-input" class="search-input mono" placeholder="New password (min 8 chars)" autocomplete="new-password">
-          </div>
-          <div class="drawer-actions" style="margin-top:10px">
-            <button type="button" class="btn-mint" id="change-password-btn">Update Password</button>
-            <button type="button" class="btn-ghost" id="revoke-other-sessions-btn">Sign Out Other Sessions</button>
-          </div>
-          <div id="active-sessions-list" class="con-list" style="margin-top:10px"></div>
-        </div>
+          <!-- Tab 4: Access Tokens -->
+          <div id="settings-tab-tokens" class="settings-pane hidden">
+            <div class="glass-inner settings-card">
+              <h3>Create Access Token</h3>
+              <p class="muted">Use access tokens to publish packages from the <code>loom</code> CLI or CI pipelines.</p>
+              <div class="auth-form-grid">
+                <div class="auth-two-col">
+                  <label class="auth-field">
+                    <span class="auth-label">Token Name</span>
+                    <input type="text" id="new-token-name" class="search-input mono" placeholder="laptop-cli or ci-release">
+                  </label>
+                  <label class="auth-field">
+                    <span class="auth-label">Expires</span>
+                    <div class="loom-dropdown" id="token-expiry-dropdown" data-value="90">
+                      <button type="button" class="loom-dropdown-trigger mono" aria-haspopup="listbox" aria-expanded="false">
+                        <span class="dropdown-label">90 days</span>
+                        <span class="caret" aria-hidden="true">▾</span>
+                      </button>
+                      <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Token expiration">
+                        <button type="button" class="loom-dropdown-item" role="option" data-value="30">30 days</button>
+                        <button type="button" class="loom-dropdown-item active" role="option" data-value="90">90 days</button>
+                        <button type="button" class="loom-dropdown-item" role="option" data-value="365">1 year</button>
+                        <button type="button" class="loom-dropdown-item" role="option" data-value="never">Never</button>
+                      </div>
+                    </div>
+                  </label>
+                </div>
+                <div class="token-scopes-row">
+                  <span class="auth-label">Permissions:</span>
+                  <label class="toggle-row"><input type="checkbox" class="token-scope-cb" value="publish" checked> <span>publish</span></label>
+                  <label class="toggle-row"><input type="checkbox" class="token-scope-cb" value="yank"> <span>yank</span></label>
+                  <label class="toggle-row"><input type="checkbox" class="token-scope-cb" value="read" checked> <span>read</span></label>
+                </div>
+                <div class="loom-dropdown hidden" id="token-scope-dropdown" data-value="publish">
+                  <button type="button" class="loom-dropdown-trigger mono" aria-haspopup="listbox" aria-expanded="false">
+                    <span class="dropdown-label">publish</span>
+                  </button>
+                  <div class="loom-dropdown-menu glass-panel hidden" role="listbox">
+                    <button type="button" class="loom-dropdown-item active" role="option" data-value="publish">publish</button>
+                  </div>
+                </div>
+                <div class="drawer-actions">
+                  <button type="button" class="btn-mint" id="create-token-btn">Create Token</button>
+                </div>
+              </div>
+              <div id="created-token-banner" class="receipt-box hidden mono" style="margin-top:10px"></div>
+            </div>
 
-        <div class="glass-inner settings-card">
-          <h3>Appearance</h3>
-          <p class="muted">Select portal surface theme.</p>
-          <div class="segmented-bar" role="group" aria-label="Theme selection">
-            <button type="button" class="seg-btn active" id="theme-dark-btn" data-theme-choice="dark">Dark</button>
-            <button type="button" class="seg-btn" id="theme-light-btn" data-theme-choice="light">Light</button>
+            <div class="glass-inner settings-card">
+              <h3>Your Access Tokens</h3>
+              <div id="tokens-list" class="con-list" style="margin-top:8px"></div>
+            </div>
           </div>
-        </div>
 
-        <div class="glass-inner settings-card">
-          <h3>OIDC Trusted Publishers</h3>
-          <p class="muted">Bind GitHub Actions repositories to keyless OIDC publishing.</p>
-          <div class="search-row">
-            <input type="text" id="oidc-repo-input" class="search-input mono" placeholder="owner/repo (e.g. veyll-lang/non-neg)">
-            <button type="button" class="btn-mint" id="add-oidc-btn">Add Policy</button>
+          <!-- Tab 5: Signing Keys -->
+          <div id="settings-tab-keys" class="settings-pane hidden">
+            <div class="glass-inner settings-card">
+              <h3>Signing Keys (Ed25519)</h3>
+              <p class="muted">Add an Ed25519 public key to verify the packages you publish.</p>
+              <div class="auth-form-grid">
+                <label class="auth-field">
+                  <span class="auth-label">Key Label</span>
+                  <input type="text" id="new-key-label" class="search-input" placeholder="Work laptop">
+                </label>
+                <label class="auth-field">
+                  <span class="auth-label">Public Key (ssh-ed25519 or 64-char hex)</span>
+                  <input type="text" id="new-key-pub" class="search-input mono" placeholder="ssh-ed25519 AAAA... or 64-char hex">
+                </label>
+                <div class="drawer-actions">
+                  <button type="button" class="btn-mint" id="add-signing-key-btn">Add Signing Key</button>
+                </div>
+              </div>
+              <div id="signing-keys-list" class="con-list" style="margin-top:12px"></div>
+            </div>
+
+            <div class="glass-inner settings-card">
+              <h3>Publishing Rules &amp; CI</h3>
+              <p class="muted">Optional verification rules for your packages.</p>
+              <div class="toggle-list">
+                <label class="toggle-row"><input type="checkbox" id="set-req-token" checked> <span>Require an Access Token to publish</span></label>
+                <label class="toggle-row"><input type="checkbox" id="set-req-ed25519"> <span>Require an Ed25519 signature</span></label>
+                <label class="toggle-row"><input type="checkbox" id="set-strict-knot" checked> <span>Check Knot purity before publishing</span></label>
+                <label class="toggle-row"><input type="checkbox" id="set-req-oidc"> <span>Require GitHub Actions CI publishing</span></label>
+                <label class="toggle-row"><input type="checkbox" id="set-immut-class" checked> <span>Keep package class locked across versions</span></label>
+              </div>
+              <div class="drawer-actions" style="margin-top:12px">
+                <button type="button" class="btn-mint" id="save-settings-btn">Save Rules</button>
+              </div>
+              <div class="search-row" style="margin-top:12px">
+                <input type="text" id="oidc-repo-input" class="search-input mono" placeholder="owner/repo (e.g. veyll-lang/non-neg)">
+                <button type="button" class="btn-ghost" id="add-oidc-btn">Add GitHub Repo</button>
+              </div>
+              <div id="oidc-policies-list" class="con-list" style="margin-top:8px"></div>
+            </div>
           </div>
-          <div id="oidc-policies-list" class="con-list" style="margin-top:8px"></div>
+
+          <!-- Tab 6: Activity Log -->
+          <div id="settings-tab-audit" class="settings-pane hidden">
+            <div class="glass-inner settings-card">
+              <h3>Activity Log</h3>
+              <p class="muted">A chronological record of sign-ins and security changes on your account.</p>
+              <div id="user-audit-list" class="con-list" style="margin-top:10px"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   </main>
+
+  <div id="sudo-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <div id="sudo-modal" class="auth-modal glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="sudo-modal-title">
+    <div class="drawer-head">
+      <div>
+        <h2 id="sudo-modal-title">Confirm it's you</h2>
+        <p class="muted">Enter your 6-digit code or backup code to continue.</p>
+      </div>
+      <button type="button" class="btn-ghost" id="close-sudo-btn" aria-label="Close">✕</button>
+    </div>
+    <div class="auth-body">
+      <div id="sudo-error" class="badge-err mono hidden"></div>
+      <input type="text" id="sudo-code-input" class="search-input otp-input mono" placeholder="123456 or XXXX-XXXX" autocomplete="one-time-code">
+      <button type="button" class="btn-mint auth-full" id="confirm-sudo-btn">Confirm</button>
+    </div>
+  </div>
+
+  <div id="confirm-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <div id="confirm-modal" class="auth-modal glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="drawer-head">
+      <div>
+        <h2 id="confirm-modal-title">Are you sure?</h2>
+      </div>
+      <button type="button" class="btn-ghost" id="close-confirm-btn" aria-label="Close">✕</button>
+    </div>
+    <div class="auth-body">
+      <p id="confirm-modal-message" class="muted"></p>
+      <div class="drawer-actions">
+        <button type="button" class="btn-ghost" id="confirm-cancel-btn">Cancel</button>
+        <button type="button" class="btn-danger" id="confirm-ok-btn">Continue</button>
+      </div>
+    </div>
+  </div>
 
   <div id="auth-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
   <div id="auth-modal" class="auth-modal glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">

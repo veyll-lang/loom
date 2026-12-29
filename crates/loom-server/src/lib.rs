@@ -1,11 +1,14 @@
 //! Self-hostable sparse index, HTTP registry server, RBAC/OIDC auth, metrics, and web portal (`loom-server`).
 
+pub mod auth_routes;
+pub use auth_routes::AuthMode;
+
 use loom_core::{
     check_knot_purity, extract_archive_text_files, inspect_archive_with_limit, Advisory,
     PackageAttestation, PackageClass,
 };
 use loom_storage::{
-    BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError, UserAccount,
+    derive_aead_key, BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError, UserAccount,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,8 +38,12 @@ pub struct ServerConfig {
     pub drain_timeout_ms: u64,
     pub strict_knot_purity: bool,
     pub strict_class_immutability: bool,
+    pub auth_mode: AuthMode,
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
+    pub github_client_id: Option<String>,
+    pub github_client_secret: Option<String>,
+    pub encryption_key: Option<[u8; 32]>,
     pub public_url: Option<String>,
     pub cors_origin: Option<String>,
 }
@@ -55,6 +62,10 @@ impl Default for ServerConfig {
         let public_url = env_or_dotenv("LOOM_PUBLIC_URL");
         let cors_origin = env_or_dotenv("LOOM_CORS_ORIGIN")
             .or_else(|| public_url.as_deref().and_then(extract_origin));
+        let auth_mode = env_or_dotenv("LOOM_AUTH_MODE")
+            .map(|s| AuthMode::parse(&s))
+            .unwrap_or(AuthMode::Disabled);
+        let encryption_key = env_or_dotenv("LOOM_ENCRYPTION_KEY").map(|s| derive_aead_key(&s));
         Self {
             bind: "127.0.0.1:7420".to_string(),
             data_dir: PathBuf::from("./loom-data"),
@@ -70,8 +81,12 @@ impl Default for ServerConfig {
             drain_timeout_ms: 5_000,
             strict_knot_purity: false,
             strict_class_immutability: false,
+            auth_mode,
             google_client_id: env_or_dotenv("LOOM_GOOGLE_CLIENT_ID").or(file_cid),
             google_client_secret: env_or_dotenv("LOOM_GOOGLE_CLIENT_SECRET").or(file_csec),
+            github_client_id: env_or_dotenv("LOOM_GITHUB_CLIENT_ID"),
+            github_client_secret: env_or_dotenv("LOOM_GITHUB_CLIENT_SECRET"),
+            encryption_key,
             public_url,
             cors_origin,
         }
@@ -297,18 +312,21 @@ impl ServerMetrics {
     }
 }
 
-struct RequestContext<'a> {
-    storage: &'a ServerStorage,
-    require_auth: bool,
-    max_archive_bytes: usize,
-    max_unpacked_bytes: u64,
+pub struct RequestContext<'a> {
+    pub storage: &'a ServerStorage,
+    pub require_auth: bool,
+    pub max_archive_bytes: usize,
+    pub max_unpacked_bytes: u64,
     metrics: &'a ServerMetrics,
     inflight: &'a AtomicUsize,
-    sessions: &'a Mutex<BTreeMap<String, UserProfile>>,
+    pub sessions: &'a Mutex<BTreeMap<String, UserProfile>>,
     user_settings: &'a Mutex<BTreeMap<String, UserSettings>>,
-    google_client_id: Option<&'a str>,
-    google_client_secret: Option<&'a str>,
-    public_url: Option<&'a str>,
+    pub auth_mode: AuthMode,
+    pub google_client_id: Option<&'a str>,
+    pub google_client_secret: Option<&'a str>,
+    pub github_client_id: Option<&'a str>,
+    pub github_client_secret: Option<&'a str>,
+    pub public_url: Option<&'a str>,
     cors_origin: Option<&'a str>,
 }
 
@@ -345,7 +363,7 @@ fn verify_google_id_token(
     Ok((email, name))
 }
 
-fn account_to_profile(account: &UserAccount) -> UserProfile {
+pub fn account_to_profile(account: &UserAccount) -> UserProfile {
     let initials: String = account
         .name
         .split_whitespace()
@@ -361,8 +379,13 @@ fn account_to_profile(account: &UserAccount) -> UserProfile {
         verified: account.verified,
         bio: account.bio.clone(),
         website: account.website.clone(),
+        company: account.company.clone(),
+        location: account.location.clone(),
+        avatar_url: account.avatar_url.clone(),
         totp_enabled: account.totp_enabled,
         has_password: account.has_password,
+        google_sync_enabled: account.google_sync_enabled,
+        google_last_synced_at: account.google_last_synced_at.clone(),
         avatar_initials: if initials.is_empty() {
             account
                 .handle
@@ -376,7 +399,7 @@ fn account_to_profile(account: &UserAccount) -> UserProfile {
     }
 }
 
-fn extract_user_agent(req: &Request) -> String {
+pub fn extract_user_agent(req: &Request) -> String {
     req.headers()
         .iter()
         .find(|h| h.field.equiv("User-Agent"))
@@ -449,9 +472,14 @@ fn issue_google_session(
 }
 
 fn classify_tier(method: &Method, path: &str) -> RateTier {
-    if path.starts_with("/api/v1/tokens")
+    if path.starts_with("/auth/")
+        || path.starts_with("/api/v1/tokens")
         || path.starts_with("/api/v1/oidc")
         || path.starts_with("/api/v1/auth/")
+        || path.starts_with("/api/v1/me/2fa/")
+        || path.starts_with("/api/v1/me/tokens")
+        || path.starts_with("/api/v1/me/sudo")
+        || path.starts_with("/api/v1/me/identities/")
     {
         return RateTier::Auth;
     }
@@ -470,6 +498,7 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
         audit_log_path: config.audit_log_path.clone(),
         strict_knot_purity: config.strict_knot_purity,
         strict_class_immutability: config.strict_class_immutability,
+        encryption_key: config.encryption_key,
     })?);
     if let Some(tok) = &config.bootstrap_token {
         storage.register_token("bootstrap", tok)?;
@@ -498,8 +527,11 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     let max_archive_bytes = config.max_archive_bytes;
     let max_unpacked_bytes = config.max_unpacked_bytes;
     let drain_timeout_ms = config.drain_timeout_ms;
+    let auth_mode = config.auth_mode;
     let google_client_id = config.google_client_id.clone();
     let google_client_secret = config.google_client_secret.clone();
+    let github_client_id = config.github_client_id.clone();
+    let github_client_secret = config.github_client_secret.clone();
     let public_url = config.public_url.clone();
     let cors_origin = config.cors_origin.clone();
 
@@ -544,8 +576,11 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
                         inflight: &inflight,
                         sessions: &sessions,
                         user_settings: &user_settings,
+                        auth_mode,
                         google_client_id: google_client_id.as_deref(),
                         google_client_secret: google_client_secret.as_deref(),
+                        github_client_id: github_client_id.as_deref(),
+                        github_client_secret: github_client_secret.as_deref(),
                         public_url: public_url.as_deref(),
                         cors_origin: cors_origin.as_deref(),
                     };
@@ -597,21 +632,31 @@ struct AddOidcPolicyBody {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct UserProfile {
-    handle: String,
-    name: String,
-    email: String,
-    provider: String,
-    verified: bool,
+pub struct UserProfile {
+    pub handle: String,
+    pub name: String,
+    pub email: String,
+    pub provider: String,
+    pub verified: bool,
     #[serde(default)]
-    bio: String,
+    pub bio: String,
     #[serde(default)]
-    website: String,
+    pub website: String,
     #[serde(default)]
-    totp_enabled: bool,
+    pub company: String,
     #[serde(default)]
-    has_password: bool,
-    avatar_initials: String,
+    pub location: String,
+    #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
+    pub totp_enabled: bool,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default)]
+    pub google_sync_enabled: bool,
+    #[serde(default)]
+    pub google_last_synced_at: Option<String>,
+    pub avatar_initials: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -776,8 +821,15 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         return;
     }
 
-    // Web UI & static assets
-    if method == Method::Get && path == "/" {
+    // Web UI & static assets (+ SPA routes for public registry)
+    if method == Method::Get
+        && (path == "/"
+            || path == "/login"
+            || path == "/login/2fa"
+            || path == "/settings"
+            || path.starts_with("/settings/")
+            || path.starts_with("/@"))
+    {
         respond(req, html_response(loom_web::INDEX_HTML));
         return;
     }
@@ -1496,7 +1548,11 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
 
     // Auth & User Profile / Settings routes
     if method == Method::Get && path == "/api/v1/auth/config" {
-        let google_enabled = ctx.google_client_id.is_some() && ctx.google_client_secret.is_some();
+        let public_enabled = ctx.auth_mode == AuthMode::Public;
+        let google_enabled =
+            public_enabled && ctx.google_client_id.is_some() && ctx.google_client_secret.is_some();
+        let github_enabled =
+            public_enabled && ctx.github_client_id.is_some() && ctx.github_client_secret.is_some();
         let redirect_uri = ctx
             .public_url
             .map(|u| format!("{}/", u.trim_end_matches('/')))
@@ -1504,14 +1560,38 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         respond(
             req,
             json_ok(&serde_json::json!({
+                "auth_mode": ctx.auth_mode.as_str(),
+                "public_auth_enabled": public_enabled,
                 "google_enabled": google_enabled,
-                "google_client_id": ctx.google_client_id,
+                "github_enabled": github_enabled,
+                "google_client_id": if public_enabled { ctx.google_client_id } else { None },
                 "google_auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
                 "redirect_uri": redirect_uri,
                 "github_oidc_enabled": true,
-                "password_auth_enabled": true,
-                "registration_enabled": true,
+                "password_auth_enabled": public_enabled,
+                "registration_enabled": public_enabled,
             })),
+        );
+        return;
+    }
+
+    if let Some(resp) = auth_routes::handle_public_route(&mut req, ctx, &method, path, query) {
+        respond(req, resp);
+        return;
+    }
+
+    if ctx.auth_mode != AuthMode::Public
+        && (path.starts_with("/auth/")
+            || path.starts_with("/api/v1/auth/")
+            || path.starts_with("/api/v1/me")
+            || path.starts_with("/api/v1/users/"))
+    {
+        respond(
+            req,
+            json_error(
+                404,
+                "User accounts are disabled in local/offline registry mode.",
+            ),
         );
         return;
     }
@@ -1711,8 +1791,13 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     verified: true,
                     bio: String::new(),
                     website: String::new(),
+                    company: String::new(),
+                    location: String::new(),
+                    avatar_url: String::new(),
                     totp_enabled: false,
                     has_password: false,
+                    google_sync_enabled: false,
+                    google_last_synced_at: None,
                     avatar_initials: handle
                         .chars()
                         .take(2)
@@ -1770,8 +1855,13 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                         verified: true,
                         bio: String::new(),
                         website: String::new(),
+                        company: String::new(),
+                        location: String::new(),
+                        avatar_url: String::new(),
                         totp_enabled: false,
                         has_password: false,
+                        google_sync_enabled: false,
+                        google_last_synced_at: None,
                         avatar_initials: h.chars().take(2).collect::<String>().to_ascii_uppercase(),
                     }
                 })
@@ -2368,6 +2458,12 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     if method == Method::Put
         && (path == "/api/v1/packages/new" || path == "/api/v1/packages/publish")
     {
+        if ctx.auth_mode == AuthMode::Public {
+            if let Err(resp) = auth_routes::check_publish_session_sudo(&req, storage) {
+                respond(req, resp);
+                return;
+            }
+        }
         let raw_tok = extract_bearer(&req);
         if ctx.require_auth && raw_tok.is_none() {
             ctx.metrics
@@ -2795,7 +2891,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
     respond(req, json_error(404, "not found"));
 }
 
-fn extract_bearer(req: &Request) -> Option<&str> {
+pub(crate) fn extract_bearer(req: &Request) -> Option<&str> {
     let hdr = req
         .headers()
         .iter()
@@ -2856,7 +2952,7 @@ fn read_bounded_bytes(reader: &mut dyn Read, max_bytes: usize) -> Result<Vec<u8>
     Ok(buf)
 }
 
-fn storage_err_response(err: StorageError) -> Response<std::io::Cursor<Vec<u8>>> {
+pub(crate) fn storage_err_response(err: StorageError) -> Response<std::io::Cursor<Vec<u8>>> {
     match err {
         StorageError::Unauthorized(m) => json_error(401, &m),
         StorageError::Forbidden(m) => json_error(403, &m),
@@ -2872,7 +2968,7 @@ fn storage_err_response(err: StorageError) -> Response<std::io::Cursor<Vec<u8>>>
     }
 }
 
-fn parse_query(q: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_query(q: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for pair in q.split('&') {
         if pair.is_empty() {
@@ -2925,7 +3021,7 @@ fn bytes_asset_response(body: &[u8], ctype: &str) -> Response<std::io::Cursor<Ve
     Response::from_data(body.to_vec()).with_header(hdr)
 }
 
-fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {
+pub(crate) fn json_ok<T: serde::Serialize>(val: &T) -> Response<std::io::Cursor<Vec<u8>>> {
     let body = serde_json::to_string_pretty(val).unwrap_or_else(|_| "{}".to_string());
     let hdr = Header::from_bytes(
         &b"Content-Type"[..],
@@ -2958,8 +3054,9 @@ fn with_cors_headers(
             ),
             (
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, X-Loom-Class",
+                "Authorization, Content-Type, X-Loom-Class, X-Loom-Csrf",
             ),
+            ("Access-Control-Allow-Credentials", "true"),
             ("Access-Control-Max-Age", "86400"),
             ("Vary", "Origin"),
         ] {
@@ -2971,7 +3068,7 @@ fn with_cors_headers(
     resp
 }
 
-fn json_error(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+pub(crate) fn json_error(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     let body = serde_json::json!({ "error": msg, "status": status }).to_string();
     let hdr = Header::from_bytes(
         &b"Content-Type"[..],

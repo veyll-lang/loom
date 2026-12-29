@@ -16,10 +16,14 @@ pub mod server_store;
 pub mod vendor;
 
 pub use auth::{
-    build_totp_uri, constant_time_eq, generate_recovery_codes, generate_totp_secret, glob_match,
-    hash_password, scope_allows, sign_eddsa_jwt, totp_code_at, verify_eddsa_jwt, verify_password,
-    verify_totp_code, AuditLogEntry, CreatedToken, OidcClaims, OidcExchangeResponse, OidcJwk,
-    OidcTrustPolicy, TokenInfo, UserAccount, UserSessionInfo,
+    build_totp_uri, constant_time_eq, decrypt_secret, derive_aead_key, encrypt_secret,
+    format_totp_manual_key, generate_pkce_verifier_and_challenge, generate_random_token,
+    generate_recovery_codes, generate_salted_recovery_codes, generate_totp_secret, glob_match,
+    hash_password, render_totp_qr_svg, scope_allows, sign_eddsa_jwt, totp_code_at,
+    verify_eddsa_jwt, verify_password, verify_salted_recovery_code, verify_totp_code,
+    AuditLogEntry, CreatedToken, OAuthIdentity, OAuthStateRecord, OidcClaims,
+    OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount,
+    UserAuditEvent, UserSessionInfo, UserSigningKey,
 };
 pub use blob_store::{BlobStore, BlobStoreConfig};
 pub use cache::{CacheStats, CacheVerifyReport, LocalCache};
@@ -43,8 +47,8 @@ pub use mirror::{
 };
 pub use pipeline::materialize_lockfile_parallel;
 pub use server_store::{
-    ClassStats, ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine, GraphEdge, GraphNode,
-    HealthStats, PackageDocsResponse, PackageGraphResponse, ReverseDepRecord, ServerStorage,
-    ServerStorageConfig, VersionDiffResponse,
+    is_sudo_fresh, ClassStats, ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine,
+    GraphEdge, GraphNode, HealthStats, PackageDocsResponse, PackageGraphResponse,
+    ReverseDepRecord, ServerStorage, ServerStorageConfig, VersionDiffResponse,
 };
 pub use vendor::{vendor_packages, verify_vendored, VendorManifest, VendorReport};

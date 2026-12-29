@@ -519,6 +519,9 @@ pub struct CacheArgs {
 pub struct LoginArgs {
     #[arg(long)]
     pub token: Option<String>,
+    /// Open the registry web portal to create and paste an access token
+    #[arg(long)]
+    pub browser: bool,
 }
 
 #[derive(Debug, Args)]

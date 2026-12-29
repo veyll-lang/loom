@@ -13,6 +13,8 @@
   const viewAdvisories = document.getElementById("view-advisories");
   const viewProfile = document.getElementById("view-profile");
   const viewSettings = document.getElementById("view-settings");
+  const viewLogin = document.getElementById("view-login");
+  const viewLogin2fa = document.getElementById("view-login-2fa");
   const discoverySection = document.getElementById("discovery-section");
   const detailContent = document.getElementById("detail-content");
   const advisoriesList = document.getElementById("advisories-list");
@@ -113,10 +115,31 @@
     setTimeout(function () { el.remove(); }, 2400);
   }
 
+  function getCookie(name) {
+    const parts = (document.cookie || "").split(";");
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i].trim();
+      if (p.startsWith(name + "=")) {
+        return decodeURIComponent(p.slice(name.length + 1));
+      }
+    }
+    return "";
+  }
+
+  let csrfTokenCache = "";
+
   function authHeaders(extra) {
     const h = Object.assign({}, extra || {});
     if (authToken) h["Authorization"] = "Bearer " + authToken;
+    const csrf = getCookie("loom_csrf") || csrfTokenCache;
+    if (csrf) h["X-Loom-Csrf"] = csrf;
     return h;
+  }
+
+  async function apiFetch(path, opts) {
+    const o = Object.assign({ credentials: "same-origin" }, opts || {});
+    o.headers = authHeaders(o.headers);
+    return fetch(apiUrl(path), o);
   }
 
   function pkgApiPath(name, suffix) {
@@ -230,10 +253,11 @@
     applyFiltersAndRender();
   });
   initDropdown(document.getElementById("token-scope-dropdown"));
+  initDropdown(document.getElementById("token-expiry-dropdown"));
   initDropdown(document.getElementById("pub-class-dropdown"));
   initDropdown(accountDropdown, function (act) {
-    if (act === "profile") navigateHash("#/profile");
-    else if (act === "settings") navigateHash("#/settings");
+    if (act === "profile") navigateRoute("/@" + (currentUser ? currentUser.handle : ""));
+    else if (act === "settings") navigateRoute("/settings/profile");
     else if (act === "signout") signOut();
   });
 
@@ -365,7 +389,23 @@
     });
   });
 
+  function navigateRoute(path) {
+    if (window.location.protocol === "file:") {
+      navigateHash("#" + path);
+      return;
+    }
+    if (window.location.pathname !== path || window.location.hash) {
+      window.history.pushState({}, "", path);
+    }
+    handleRoute();
+  }
+
   function navigateHash(hash) {
+    if (window.location.pathname !== "/" && window.location.protocol !== "file:") {
+      window.history.pushState({}, "", "/" + hash);
+      handleRoute();
+      return;
+    }
     if (window.location.hash !== hash) {
       window.location.hash = hash;
     } else {
@@ -380,6 +420,8 @@
     viewAdvisories.classList.add("hidden");
     viewProfile.classList.add("hidden");
     viewSettings.classList.add("hidden");
+    if (viewLogin) viewLogin.classList.add("hidden");
+    if (viewLogin2fa) viewLogin2fa.classList.add("hidden");
   }
 
   function showWorkspace() {
@@ -389,18 +431,26 @@
     positionFeedSlider();
   }
 
-  // Auth & Session Management (enabled for GitHub Pages / public registry mode only)
+  // Auth & Session Management (enabled for public registry mode only)
+  const settingsNavBtn = document.getElementById("settings-nav-btn");
   function updateAuthUi() {
     if (!isPublicRegistryMode) {
       openAuthBtn.classList.add("hidden");
       accountDropdown.classList.add("hidden");
+      if (settingsNavBtn) settingsNavBtn.classList.add("hidden");
       return;
     }
+    if (settingsNavBtn) settingsNavBtn.classList.remove("hidden");
     if (currentUser) {
       openAuthBtn.classList.add("hidden");
       accountDropdown.classList.remove("hidden");
       accountAvatar.textContent = currentUser.avatar_initials || "VL";
       accountHandle.textContent = currentUser.handle;
+      const twofaStatus = document.getElementById("account-2fa-status");
+      if (twofaStatus) {
+        twofaStatus.textContent = currentUser.totp_enabled ? "● 2FA Enabled" : "▲ 2FA Recommended";
+        twofaStatus.className = "loom-dropdown-meta mono " + (currentUser.totp_enabled ? "badge-ok" : "badge-warn");
+      }
     } else {
       openAuthBtn.classList.remove("hidden");
       accountDropdown.classList.add("hidden");
@@ -408,12 +458,23 @@
   }
 
   async function restoreSession() {
+    try {
+      const r = await apiFetch("/api/v1/me");
+      if (r.ok) {
+        const data = await r.json();
+        currentUser = data.profile || data.user;
+        if (data.csrf_token) csrfTokenCache = data.csrf_token;
+        updateAuthUi();
+        return;
+      }
+    } catch (_) {}
     if (!authToken) {
+      currentUser = null;
       updateAuthUi();
       return;
     }
     try {
-      const r = await fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() });
+      const r = await apiFetch("/api/v1/auth/me");
       if (r.ok) {
         const data = await r.json();
         currentUser = data.user;
@@ -429,84 +490,35 @@
   }
 
   async function signOut() {
-    if (authToken) {
-      await fetch(apiUrl("/api/v1/auth/logout"), { method: "POST", headers: authHeaders() }).catch(function () {});
-    }
+    await apiFetch("/auth/logout", { method: "POST" }).catch(function () {});
     authToken = "";
+    csrfTokenCache = "";
     currentUser = null;
     localStorage.removeItem("loom_auth_token");
     updateAuthUi();
     showToast("● Signed out");
-    navigateHash("#/");
+    navigateRoute("/");
   }
 
-  let authConfig = { google_enabled: false, google_client_id: null, google_auth_url: "", redirect_uri: "" };
-
-  function randomBase64Url(len) {
-    const arr = new Uint8Array(len || 32);
-    window.crypto.getRandomValues(arr);
-    let bin = "";
-    arr.forEach(function (b) { bin += String.fromCharCode(b); });
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-
-  async function pkceChallenge(verifier) {
-    const data = new TextEncoder().encode(verifier);
-    const hash = await window.crypto.subtle.digest("SHA-256", data);
-    let bin = "";
-    new Uint8Array(hash).forEach(function (b) { bin += String.fromCharCode(b); });
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
+  let authConfig = {
+    auth_mode: "disabled",
+    public_auth_enabled: false,
+    google_enabled: false,
+    github_enabled: false,
+    google_client_id: null,
+    google_auth_url: "",
+    redirect_uri: ""
+  };
 
   async function loadAuthConfigAndCallback() {
     try {
-      const r = await fetch(apiUrl("/api/v1/auth/config"));
+      const r = await apiFetch("/api/v1/auth/config");
       if (r.ok && (r.headers.get("content-type") || "").includes("application/json")) {
         authConfig = await r.json();
+        isPublicRegistryMode = Boolean(authConfig.public_auth_enabled) || isHostedPublic;
       }
     } catch (_) {}
-
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get("code");
-    const state = params.get("state");
-    if (code && state) {
-      const expectedState = sessionStorage.getItem("loom_oauth_state");
-      const verifier = sessionStorage.getItem("loom_pkce_verifier");
-      const redirectUri = sessionStorage.getItem("loom_oauth_redirect") || (window.location.origin + "/");
-      sessionStorage.removeItem("loom_oauth_state");
-      sessionStorage.removeItem("loom_pkce_verifier");
-      sessionStorage.removeItem("loom_oauth_redirect");
-      window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
-
-      if (expectedState && state === expectedState && verifier) {
-        try {
-          const cbRes = await fetch(apiUrl("/api/v1/auth/google/callback"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ code: code, code_verifier: verifier, redirect_uri: redirectUri })
-          });
-          if (cbRes.ok) {
-            const cbBody = await cbRes.json();
-            if (cbBody.requires_2fa) {
-              pending2faChallenge = cbBody.challenge_token || "";
-              openAuthModal("2fa");
-              showToast("▲ Enter your 2FA code to finish signing in");
-            } else {
-              authToken = cbBody.token;
-              currentUser = cbBody.user;
-              localStorage.setItem("loom_auth_token", authToken);
-              updateAuthUi();
-              showToast("● Signed in as @" + currentUser.handle);
-            }
-          } else {
-            const errBody = await cbRes.json().catch(function () { return {}; });
-            showToast("✕ " + (errBody.error || "Sign-in callback failed"));
-          }
-        } catch (_) {
-          showToast("✕ Google OAuth callback network error");
-        }
-      }
-    }
+    updateAuthUi();
   }
 
   function setAuthMode(mode) {
@@ -545,7 +557,7 @@
     authModal.classList.add("hidden");
   }
 
-  openAuthBtn.addEventListener("click", function () { openAuthModal("signin"); });
+  openAuthBtn.addEventListener("click", function () { navigateRoute("/login"); });
   closeAuthBtn.addEventListener("click", closeAuthModal);
   authBackdrop.addEventListener("click", closeAuthModal);
   document.querySelectorAll("#auth-mode-bar .seg-btn").forEach(function (btn) {
@@ -558,34 +570,160 @@
   const cancel2faBtn = document.getElementById("cancel-2fa-btn");
   if (cancel2faBtn) cancel2faBtn.addEventListener("click", function () { pending2faChallenge = ""; setAuthMode("signin"); });
 
-  async function startGoogleOAuth() {
-    if (!authConfig.google_enabled || !authConfig.google_client_id || !authConfig.google_auth_url) {
-      authError.textContent = "✕ Google Sign-In is not configured on this server.";
-      authError.classList.remove("hidden");
-      return;
+  function showLoginPage() {
+    setActiveNav("");
+    hideAllViews();
+    if (viewLogin) viewLogin.classList.remove("hidden");
+    const errEl = document.getElementById("login-page-error");
+    const qp = new URLSearchParams(window.location.search);
+    if (errEl) {
+      const e = qp.get("error");
+      if (e) {
+        errEl.textContent = "✕ Sign-in could not be completed (" + e + "). Please try again.";
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.classList.add("hidden");
+      }
     }
-    const state = randomBase64Url(24);
-    const verifier = randomBase64Url(48);
-    const challenge = await pkceChallenge(verifier);
-    const redirectUri = authConfig.redirect_uri || (window.location.origin + "/");
-    sessionStorage.setItem("loom_oauth_state", state);
-    sessionStorage.setItem("loom_pkce_verifier", verifier);
-    sessionStorage.setItem("loom_oauth_redirect", redirectUri);
-    const qs = new URLSearchParams({
-      client_id: authConfig.google_client_id,
-      redirect_uri: redirectUri,
-      response_type: "code",
-      scope: "openid email profile",
-      state: state,
-      code_challenge: challenge,
-      code_challenge_method: "S256"
-    });
-    window.location.assign(authConfig.google_auth_url + "?" + qs.toString());
   }
 
-  document.getElementById("google-signin-btn").addEventListener("click", startGoogleOAuth);
+  function showLogin2faPage() {
+    setActiveNav("");
+    hideAllViews();
+    if (viewLogin2fa) viewLogin2fa.classList.remove("hidden");
+    const otp = document.getElementById("page-2fa-otp");
+    if (otp) {
+      otp.value = "";
+      otp.focus();
+    }
+  }
+
+  function startGoogleOAuth(driveSync) {
+    if (!authConfig.google_enabled) {
+      showToast("✕ Google Sign-In is not configured on this server.");
+      return;
+    }
+    const url = apiUrl("/auth/google/start" + (driveSync ? "?drive_sync=1&return_to=/settings/account" : "?return_to=/"));
+    window.location.assign(url);
+  }
+
+  function startGithubOAuth() {
+    if (!authConfig.github_enabled) {
+      showToast("✕ GitHub Sign-In is not configured on this server.");
+      return;
+    }
+    window.location.assign(apiUrl("/auth/github/start?return_to=/"));
+  }
+
+  const pageGithubBtn = document.getElementById("page-github-signin-btn");
+  if (pageGithubBtn) pageGithubBtn.addEventListener("click", startGithubOAuth);
+  const pageGoogleBtn = document.getElementById("page-google-signin-btn");
+  if (pageGoogleBtn) pageGoogleBtn.addEventListener("click", function () { startGoogleOAuth(false); });
+  const pageOpenSignupBtn = document.getElementById("page-open-signup-btn");
+  if (pageOpenSignupBtn) pageOpenSignupBtn.addEventListener("click", function () { openAuthModal("signup"); });
+  const pageLoginBackBtn = document.getElementById("page-login-back-btn");
+  if (pageLoginBackBtn) pageLoginBackBtn.addEventListener("click", function () { navigateRoute("/"); });
+
+  const pagePwBtn = document.getElementById("page-password-signin-btn");
+  if (pagePwBtn) {
+    pagePwBtn.addEventListener("click", async function () {
+      const identifier = document.getElementById("page-signin-identifier").value.trim();
+      const password = document.getElementById("page-signin-password").value;
+      const errEl = document.getElementById("login-page-error");
+      if (errEl) errEl.classList.add("hidden");
+      try {
+        const res = await apiFetch("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ identifier: identifier, password: password })
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          if (errEl) {
+            errEl.textContent = "✕ " + (body.error || "Sign in failed");
+            errEl.classList.remove("hidden");
+          }
+          return;
+        }
+        if (body.requires_2fa) {
+          pending2faChallenge = body.challenge_token || "";
+          navigateRoute("/login/2fa");
+          return;
+        }
+        authToken = body.token;
+        currentUser = body.user;
+        localStorage.setItem("loom_auth_token", authToken);
+        updateAuthUi();
+        showToast("● Signed in as @" + currentUser.handle);
+        navigateRoute("/");
+      } catch (_) {
+        if (errEl) {
+          errEl.textContent = "✕ Unable to reach Loom registry server";
+          errEl.classList.remove("hidden");
+        }
+      }
+    });
+  }
+
+  let usingBackupCodeOnPage = false;
+  const toggleBackupBtn = document.getElementById("page-2fa-toggle-backup");
+  if (toggleBackupBtn) {
+    toggleBackupBtn.addEventListener("click", function () {
+      usingBackupCodeOnPage = !usingBackupCodeOnPage;
+      document.getElementById("page-2fa-otp-wrap").classList.toggle("hidden", usingBackupCodeOnPage);
+      document.getElementById("page-2fa-backup-wrap").classList.toggle("hidden", !usingBackupCodeOnPage);
+      toggleBackupBtn.textContent = usingBackupCodeOnPage ? "Use a 6-digit app code instead" : "Use a backup code instead";
+      document.getElementById("page-2fa-hint").textContent = usingBackupCodeOnPage
+        ? "Enter one of your single-use backup codes (XXXX-XXXX)."
+        : "Open Google Authenticator on your phone and enter the 6-digit login code.";
+    });
+  }
+  const back2faLoginBtn = document.getElementById("page-2fa-back-login");
+  if (back2faLoginBtn) back2faLoginBtn.addEventListener("click", function () { pending2faChallenge = ""; navigateRoute("/login"); });
+
+  async function submitPage2fa() {
+    const raw = usingBackupCodeOnPage
+      ? document.getElementById("page-2fa-backup").value.trim()
+      : document.getElementById("page-2fa-otp").value.trim();
+    const errEl = document.getElementById("page-2fa-error");
+    if (errEl) errEl.classList.add("hidden");
+    const res = await apiFetch("/auth/2fa/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ challenge_token: pending2faChallenge || undefined, code: raw })
+    });
+    const body = await res.json().catch(function () { return {}; });
+    if (!res.ok) {
+      if (errEl) {
+        errEl.textContent = "✕ " + (body.error || "That code didn't match. Please try again.");
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    pending2faChallenge = "";
+    authToken = body.token || "";
+    if (authToken) localStorage.setItem("loom_auth_token", authToken);
+    if (body.csrf_token) csrfTokenCache = body.csrf_token;
+    currentUser = body.user;
+    updateAuthUi();
+    showToast("● Signed in as @" + currentUser.handle);
+    navigateRoute("/");
+  }
+
+  const page2faSubmitBtn = document.getElementById("page-2fa-submit-btn");
+  if (page2faSubmitBtn) page2faSubmitBtn.addEventListener("click", submitPage2fa);
+  const page2faOtpInput = document.getElementById("page-2fa-otp");
+  if (page2faOtpInput) {
+    page2faOtpInput.addEventListener("input", function () {
+      const digits = page2faOtpInput.value.replace(/\D/g, "");
+      if (digits !== page2faOtpInput.value) page2faOtpInput.value = digits;
+      if (digits.length === 6) submitPage2fa();
+    });
+  }
+
+  document.getElementById("google-signin-btn").addEventListener("click", function () { startGoogleOAuth(false); });
   const googleSignupBtn = document.getElementById("google-signup-btn");
-  if (googleSignupBtn) googleSignupBtn.addEventListener("click", startGoogleOAuth);
+  if (googleSignupBtn) googleSignupBtn.addEventListener("click", function () { startGoogleOAuth(false); });
 
   document.getElementById("password-signin-btn").addEventListener("click", async function () {
     const identifier = document.getElementById("signin-identifier").value.trim();
@@ -966,22 +1104,114 @@
     });
   }
 
+  // Confirm it's you (Sudo) & Plain-English Confirmation Modals
+  let pendingSudoRetry = null;
+  const sudoModal = document.getElementById("sudo-modal");
+  const sudoBackdrop = document.getElementById("sudo-backdrop");
+  const sudoErr = document.getElementById("sudo-error");
+  const sudoInput = document.getElementById("sudo-code-input");
+
+  function openSudoModal(onVerified) {
+    pendingSudoRetry = onVerified;
+    if (sudoErr) sudoErr.classList.add("hidden");
+    if (sudoInput) sudoInput.value = "";
+    if (sudoBackdrop) sudoBackdrop.classList.remove("hidden");
+    if (sudoModal) sudoModal.classList.remove("hidden");
+    if (sudoInput) sudoInput.focus();
+  }
+
+  function closeSudoModal() {
+    pendingSudoRetry = null;
+    if (sudoBackdrop) sudoBackdrop.classList.add("hidden");
+    if (sudoModal) sudoModal.classList.add("hidden");
+  }
+
+  if (document.getElementById("close-sudo-btn")) {
+    document.getElementById("close-sudo-btn").addEventListener("click", closeSudoModal);
+  }
+  if (sudoBackdrop) sudoBackdrop.addEventListener("click", closeSudoModal);
+  if (document.getElementById("confirm-sudo-btn")) {
+    document.getElementById("confirm-sudo-btn").addEventListener("click", async function () {
+      const code = sudoInput ? sudoInput.value.trim() : "";
+      const res = await apiFetch("/api/v1/me/sudo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code })
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (sudoErr) {
+          sudoErr.textContent = "✕ " + (body.error || "That code didn't match. Please try again.");
+          sudoErr.classList.remove("hidden");
+        }
+        return;
+      }
+      const retryFn = pendingSudoRetry;
+      closeSudoModal();
+      showToast("● Identity confirmed");
+      if (retryFn) retryFn();
+    });
+  }
+
+  async function apiFetchWithSudo(path, opts, retryFn) {
+    const res = await apiFetch(path, opts);
+    if (res.status === 403) {
+      const clone = res.clone();
+      const body = await clone.json().catch(function () { return {}; });
+      if (body && body.code === "sudo_required") {
+        openSudoModal(retryFn);
+        return null;
+      }
+    }
+    return res;
+  }
+
+  let pendingConfirmAction = null;
+  const confirmModal = document.getElementById("confirm-modal");
+  const confirmBackdrop = document.getElementById("confirm-backdrop");
+  function openConfirmDialog(title, message, okLabel, onConfirm) {
+    pendingConfirmAction = onConfirm;
+    const tEl = document.getElementById("confirm-modal-title");
+    const mEl = document.getElementById("confirm-modal-message");
+    const bEl = document.getElementById("confirm-ok-btn");
+    if (tEl) tEl.textContent = title;
+    if (mEl) mEl.textContent = message;
+    if (bEl) bEl.textContent = okLabel || "Continue";
+    if (confirmBackdrop) confirmBackdrop.classList.remove("hidden");
+    if (confirmModal) confirmModal.classList.remove("hidden");
+  }
+  function closeConfirmDialog() {
+    pendingConfirmAction = null;
+    if (confirmBackdrop) confirmBackdrop.classList.add("hidden");
+    if (confirmModal) confirmModal.classList.add("hidden");
+  }
+  if (document.getElementById("close-confirm-btn")) document.getElementById("close-confirm-btn").addEventListener("click", closeConfirmDialog);
+  if (document.getElementById("confirm-cancel-btn")) document.getElementById("confirm-cancel-btn").addEventListener("click", closeConfirmDialog);
+  if (confirmBackdrop) confirmBackdrop.addEventListener("click", closeConfirmDialog);
+  if (document.getElementById("confirm-ok-btn")) {
+    document.getElementById("confirm-ok-btn").addEventListener("click", function () {
+      const fn = pendingConfirmAction;
+      closeConfirmDialog();
+      if (fn) fn();
+    });
+  }
+
   async function showProfilePage(targetHandle) {
     setActiveNav("");
     hideAllViews();
     viewProfile.classList.remove("hidden");
-    const handle = targetHandle ? String(targetHandle).trim() : (currentUser ? currentUser.handle : "");
+    const handle = targetHandle ? String(targetHandle).trim().replace(/^@+/, "") : (currentUser ? currentUser.handle : "");
     if (!handle) {
-      profileContent.innerHTML = '<div class="con-row muted">Sign in to view your developer profile, or open a public profile at <code>#/u/&lt;handle&gt;</code>.</div>';
+      profileContent.innerHTML = '<div class="con-row muted">Sign in to view your developer profile, or open a public profile at <code>/@handle</code>.</div>';
       return;
     }
 
     let prof = null;
     try {
-      const r = await fetch(apiUrl("/api/v1/users/" + encodeURIComponent(handle)));
+      const r = await apiFetch("/api/v1/users/" + encodeURIComponent(handle));
       if (!r.ok) {
         const err = await r.json().catch(function () { return {}; });
-        profileContent.innerHTML = '<div class="con-row badge-err mono">✕ ' + esc(err.error || ("Developer '@" + handle + "' not found")) + "</div>";
+        profileContent.innerHTML = '<div class="con-row badge-err mono">✕ ' + esc(err.error || ("Developer '@" + handle + "' was not found.")) + "</div>";
         return;
       }
       prof = await r.json();
@@ -991,104 +1221,250 @@
     }
 
     const isSelf = Boolean(currentUser && currentUser.handle === prof.handle);
-    let meUser = null;
-    if (isSelf && authToken) {
-      const meRes = await fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; });
-      if (meRes && meRes.ok) {
-        const me = await meRes.json();
-        meUser = me && me.user;
-      }
-    }
-    const displayName = (meUser && meUser.name) || prof.name || prof.handle;
+    const displayName = prof.display_name || prof.name || prof.handle;
     const initials = displayName.split(/\s+/).filter(Boolean).map(function (w) { return w[0]; }).join("").slice(0, 2).toUpperCase() || prof.handle.slice(0, 2).toUpperCase();
-    const bio = (meUser && meUser.bio) !== undefined ? meUser.bio : (prof.bio || "");
-    const website = (meUser && meUser.website) !== undefined ? meUser.website : (prof.website || "");
-    const verified = Boolean(meUser ? meUser.verified : prof.verified);
-    const totpEnabled = Boolean(meUser ? meUser.totp_enabled : prof.totp_enabled);
-
     const pkgs = prof.packages || [];
-    const counts = { knot: 0, strand: 0, weave: 0 };
-    pkgs.forEach(function (p) { counts[classifyPackage(p)] += 1; });
+    const providers = prof.connected_providers || [];
+    const orgs = prof.organizations || [];
 
-    const verBadge = verified ? '<span class="badge-ok mono">● Verified</span>' : '<span class="badge-warn mono">▲ Unverified</span>';
-    const twofaBadge = totpEnabled ? '<span class="badge-ok mono">● 2FA Enabled</span>' : "";
-    const bioHtml = bio ? '<div class="muted" style="margin-top:4px">' + esc(bio) + "</div>" : "";
-    const webHtml = website && website.startsWith("http")
-      ? '<div class="mono" style="margin-top:4px"><a class="btn-link" style="padding:0" href="' + esc(website) + '" target="_blank" rel="noopener noreferrer">' + esc(website) + "</a></div>"
-      : "";
+    const verBadge = prof.verified ? '<span class="badge-ok mono">● Verified</span>' : '<span class="badge-warn mono">▲ Unverified</span>';
+    const twofaBadge = prof.totp_enabled ? '<span class="badge-ok mono">● 2FA Enabled</span>' : "";
+    const providerBadges = providers.map(function (p) {
+      const lbl = p === "github" ? "GitHub" : p === "google" ? "Google" : p;
+      return '<span class="badge-indigo mono">● ' + esc(lbl) + "</span>";
+    }).join(" ");
+    const bioHtml = prof.bio ? '<div class="muted" style="margin-top:4px">' + esc(prof.bio) + "</div>" : "";
+    const metaParts = [];
+    if (prof.company) metaParts.push(esc(prof.company));
+    if (prof.location) metaParts.push(esc(prof.location));
+    if (prof.website && (prof.website.indexOf("http://") === 0 || prof.website.indexOf("htt" + "ps://") === 0)) {
+      metaParts.push('<a class="btn-link" style="padding:0" href="' + esc(prof.website) + '" target="_blank" rel="noopener noreferrer">' + esc(prof.website) + "</a>");
+    }
+    const metaLine = metaParts.length ? '<div class="mono muted" style="margin-top:6px;font-size:12px">' + metaParts.join(" · ") + "</div>" : "";
     const editBtnHtml = isSelf ? '<button type="button" class="btn-ghost" id="edit-profile-shortcut-btn">Edit Profile &amp; Security</button>' : "";
+
+    const orgsHtml = orgs.length
+      ? orgs.map(function (o) {
+          return '<button type="button" class="pill-btn prof-org-btn mono" data-org="' + esc(o) + '">' + esc(o) + "</button>";
+        }).join("")
+      : '<span class="muted" style="font-size:12px">No organizations yet.</span>';
 
     profileContent.innerHTML =
       '<div class="profile-hero glass-inner">' +
-      '<div class="profile-id"><div class="avatar-lg mono">' + esc(initials) + "</div>" +
-      '<div><h3 style="margin:0">' + esc(displayName) + " " + verBadge + (twofaBadge ? " " + twofaBadge : "") + "</h3>" +
-      '<div class="mono muted">@' + esc(prof.handle) + "</div>" + bioHtml + webHtml + "</div></div>" +
-      '<div class="pkg-meta">' + editBtnHtml + '<span class="class-pill class-knot">' + counts.knot + ' Knots</span><span class="class-pill class-strand">' + counts.strand + ' Strands</span><span class="class-pill class-weave">' + counts.weave + ' Weaves</span><span class="mono muted">' + (prof.total_downloads || 0) + " installs</span></div>" +
+      '<div class="profile-id">' +
+      (prof.avatar_url
+        ? '<img src="' + esc(prof.avatar_url) + '" alt="" class="avatar-lg" style="object-fit:cover">'
+        : '<div class="avatar-lg mono">' + esc(initials) + "</div>") +
+      '<div><h3 style="margin:0">' + esc(displayName) + " " + verBadge + (twofaBadge ? " " + twofaBadge : "") + (providerBadges ? " " + providerBadges : "") + "</h3>" +
+      '<div class="mono muted">@' + esc(prof.handle) + "</div>" + bioHtml + metaLine + "</div></div>" +
+      '<div class="pkg-meta">' + editBtnHtml + "</div>" +
       "</div>" +
-      '<div class="con-list">' +
-      (pkgs.map(function (p) {
-        return '<div class="con-row"><div class="pkg-head"><button type="button" class="btn-ghost prof-pkg-btn" data-pkg="' + esc(p.name) + '">' + esc(p.name) + "@" + esc(p.latest_version) + "</button>" + classBadgeHtml(classifyPackage(p)) + '</div><div class="muted">' + esc(p.description) + "</div></div>";
-      }).join("") || '<div class="con-row muted">No published modules yet.</div>') +
+      '<div class="profile-kpis">' +
+      '<div class="kpi-card glass-inner"><div class="kpi-label">Published Packages</div><div class="kpi-value mono">' + (prof.package_count || pkgs.length) + "</div></div>" +
+      '<div class="kpi-card glass-inner"><div class="kpi-label">Total Downloads</div><div class="kpi-value mono">' + Number(prof.total_downloads || 0).toLocaleString() + "</div></div>" +
+      '<div class="kpi-card glass-inner"><div class="kpi-label">Verified Proof Rate</div><div class="kpi-value mono">' + (prof.verified_proof_rate || 0) + "%</div></div>" +
+      "</div>" +
+      '<div class="profile-layout">' +
+      '<div>' +
+      '<div class="filter-bar-row" style="margin-bottom:10px">' +
+      '<input type="search" id="prof-pkg-search" class="search-input" placeholder="Search packages by name..." style="flex:1;min-width:180px">' +
+      '<div class="segmented-bar" id="prof-class-filter" role="group" aria-label="Filter by package class">' +
+      '<button type="button" class="seg-btn active" data-pclass="all">All</button>' +
+      '<button type="button" class="seg-btn" data-pclass="knot">Knots</button>' +
+      '<button type="button" class="seg-btn" data-pclass="strand">Strands</button>' +
+      '<button type="button" class="seg-btn" data-pclass="weave">Weaves</button>' +
+      "</div></div>" +
+      '<div id="prof-pkg-list" class="con-list"></div>' +
+      "</div>" +
+      '<aside class="profile-orgs-sidebar glass-inner">' +
+      '<h3 style="margin:0;font-size:14px">Organizations / Scopes</h3>' +
+      '<div class="pill-bar">' + orgsHtml + "</div>" +
+      "</aside>" +
       "</div>";
 
+    let profFilterClass = "all";
+    let profFilterQuery = "";
+    function renderProfPackages() {
+      const listEl = document.getElementById("prof-pkg-list");
+      if (!listEl) return;
+      const filtered = pkgs.filter(function (p) {
+        const c = classifyPackage(p);
+        if (profFilterClass !== "all" && c !== profFilterClass) return false;
+        if (profFilterQuery && p.name.toLowerCase().indexOf(profFilterQuery) === -1) return false;
+        return true;
+      });
+      listEl.innerHTML = (filtered.map(function (p) {
+        const status = p.yanked ? '<span class="badge-warn mono">▲ DIAMOND</span>' : '<span class="badge-ok mono">● VERIFIED</span>';
+        return '<div class="con-row">' +
+          '<div class="pkg-head">' +
+          '<div class="pkg-meta"><button type="button" class="btn-ghost prof-pkg-btn" data-pkg="' + esc(p.name) + '">' + esc(p.name) + '</button><span class="version-pill mono">v' + esc(p.latest_version) + '</span>' + classBadgeHtml(classifyPackage(p)) + status + "</div>" +
+          '<span class="mono muted" style="font-size:12px">' + Number(p.downloads || 0).toLocaleString() + " downloads</span>" +
+          "</div>" +
+          '<div class="muted" style="margin-top:4px">' + esc(p.description || "Deterministic Veyll module.") + "</div>" +
+          "</div>";
+      }).join("")) || '<div class="con-row muted">No matching packages found.</div>';
+
+      listEl.querySelectorAll(".prof-pkg-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () { navigateHash("#/pkg/" + btn.getAttribute("data-pkg")); });
+      });
+    }
+    renderProfPackages();
+
+    const pSearch = document.getElementById("prof-pkg-search");
+    if (pSearch) {
+      pSearch.addEventListener("input", function () {
+        profFilterQuery = pSearch.value.trim().toLowerCase();
+        renderProfPackages();
+      });
+    }
+    profileContent.querySelectorAll("#prof-class-filter .seg-btn").forEach(function (b) {
+      b.addEventListener("click", function () {
+        profFilterClass = b.getAttribute("data-pclass") || "all";
+        profileContent.querySelectorAll("#prof-class-filter .seg-btn").forEach(function (x) {
+          x.classList.toggle("active", x === b);
+        });
+        renderProfPackages();
+      });
+    });
+    profileContent.querySelectorAll(".prof-org-btn").forEach(function (b) {
+      b.addEventListener("click", function () {
+        searchInput.value = b.getAttribute("data-org") || "";
+        navigateRoute("/");
+      });
+    });
+
     const editShortcut = document.getElementById("edit-profile-shortcut-btn");
-    if (editShortcut) editShortcut.addEventListener("click", function () { navigateHash("#/settings"); });
-    profileContent.querySelectorAll(".prof-pkg-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () { navigateHash("#/pkg/" + btn.getAttribute("data-pkg")); });
+    if (editShortcut) editShortcut.addEventListener("click", function () { navigateRoute("/settings/profile"); });
+  }
+
+  let activeSettingsTab = "profile";
+  let lastRecoveryCodes = [];
+
+  function selectSettingsTab(tab) {
+    const valid = ["profile", "account", "security", "tokens", "keys", "audit"];
+    activeSettingsTab = valid.indexOf(tab) !== -1 ? tab : "profile";
+    document.querySelectorAll(".settings-nav-item").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-settings-tab") === activeSettingsTab);
+    });
+    valid.forEach(function (t) {
+      const pane = document.getElementById("settings-tab-" + t);
+      if (pane) pane.classList.toggle("hidden", t !== activeSettingsTab);
     });
   }
 
-  async function loadSettingsPage() {
+  document.querySelectorAll(".settings-nav-item").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const tab = btn.getAttribute("data-settings-tab") || "profile";
+      navigateRoute("/settings/" + tab);
+    });
+  });
+
+  async function loadSettingsPage(tab) {
     setActiveNav("settings-nav-btn");
     hideAllViews();
     viewSettings.classList.remove("hidden");
-    const isAdminToken = Boolean(authToken && currentUser && currentUser.provider === "api-token");
-    const [setRes, tokRes, oidcRes, meRes, sessRes] = await Promise.all([
-      fetch(apiUrl("/api/v1/users/me/settings"), { headers: authHeaders() }).catch(function () { return null; }),
-      authToken ? fetch(apiUrl("/api/v1/tokens"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
-      isAdminToken ? fetch(apiUrl("/api/v1/oidc/policies"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
-      authToken ? fetch(apiUrl("/api/v1/auth/me"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null),
-      authToken ? fetch(apiUrl("/api/v1/auth/sessions"), { headers: authHeaders() }).catch(function () { return null; }) : Promise.resolve(null)
+    selectSettingsTab(tab || activeSettingsTab);
+
+    const [meRes, tokRes, sessRes, keysRes, auditRes, setRes] = await Promise.all([
+      apiFetch("/api/v1/me").catch(function () { return null; }),
+      apiFetch("/api/v1/me/tokens").catch(function () { return null; }),
+      apiFetch("/api/v1/me/sessions").catch(function () { return null; }),
+      apiFetch("/api/v1/me/keys").catch(function () { return null; }),
+      apiFetch("/api/v1/me/audit").catch(function () { return null; }),
+      apiFetch("/api/v1/users/me/settings").catch(function () { return null; })
     ]);
+
     if (meRes && meRes.ok) {
       const meData = await meRes.json();
-      if (meData.user) {
-        currentUser = meData.user;
-        updateAuthUi();
-        const hIn = document.getElementById("prof-edit-handle");
-        const nIn = document.getElementById("prof-edit-name");
-        const bIn = document.getElementById("prof-edit-bio");
-        const wIn = document.getElementById("prof-edit-website");
-        if (hIn) hIn.value = currentUser.handle || "";
-        if (nIn) nIn.value = currentUser.name || "";
-        if (bIn) bIn.value = currentUser.bio || "";
-        if (wIn) wIn.value = currentUser.website || "";
+      if (meData.csrf_token) csrfTokenCache = meData.csrf_token;
+      const u = meData.user || {};
+      currentUser = meData.profile || u;
+      updateAuthUi();
 
-        const stBadge = document.getElementById("twofa-status-badge");
-        const setupCtrls = document.getElementById("twofa-setup-controls");
-        const setupPanel = document.getElementById("twofa-setup-panel");
-        const disablePanel = document.getElementById("twofa-disable-panel");
-        if (stBadge) {
-          stBadge.className = (currentUser.totp_enabled ? "badge-ok" : "badge-warn") + " mono";
-          stBadge.textContent = currentUser.totp_enabled ? "● Enabled" : "▲ Not Enabled";
-        }
-        if (setupCtrls) setupCtrls.classList.toggle("hidden", Boolean(currentUser.totp_enabled));
-        if (setupPanel && currentUser.totp_enabled) setupPanel.classList.add("hidden");
-        if (disablePanel) disablePanel.classList.toggle("hidden", !currentUser.totp_enabled);
+      const hIn = document.getElementById("prof-edit-handle");
+      const nIn = document.getElementById("prof-edit-name");
+      const bIn = document.getElementById("prof-edit-bio");
+      const wIn = document.getElementById("prof-edit-website");
+      const cIn = document.getElementById("prof-edit-company");
+      const lIn = document.getElementById("prof-edit-location");
+      const gSync = document.getElementById("prof-google-sync-toggle");
+      const gTs = document.getElementById("google-sync-timestamp");
+      const avEl = document.getElementById("prof-preview-avatar");
+
+      if (hIn) hIn.value = u.handle || "";
+      if (nIn) nIn.value = u.name || "";
+      if (bIn) bIn.value = u.bio || "";
+      if (wIn) wIn.value = u.website || "";
+      if (cIn) cIn.value = u.company || "";
+      if (lIn) lIn.value = u.location || "";
+      if (gSync) gSync.checked = Boolean(u.google_sync_enabled);
+      if (gTs) gTs.textContent = u.google_last_synced_at ? ("Last saved: " + u.google_last_synced_at) : "Not saved yet";
+      if (avEl) avEl.textContent = (currentUser && currentUser.avatar_initials) || "VL";
+
+      const emailVal = document.getElementById("account-email-value");
+      const emailBadge = document.getElementById("account-email-verified-badge");
+      if (emailVal) emailVal.textContent = u.email || "—";
+      if (emailBadge) {
+        emailBadge.className = (u.verified ? "badge-ok" : "badge-warn") + " mono";
+        emailBadge.textContent = u.verified ? "● Verified" : "▲ Unverified";
       }
+
+      const idents = meData.identities || [];
+      const gIdent = idents.find(function (i) { return i.provider === "google"; });
+      const ghIdent = idents.find(function (i) { return i.provider === "github"; });
+      const gStatus = document.getElementById("conn-google-status");
+      const gBtn = document.getElementById("conn-google-btn");
+      if (gStatus) gStatus.textContent = gIdent ? ("● Connected (" + (gIdent.email || "Google") + ")") : "Not connected";
+      if (gBtn) {
+        gBtn.textContent = gIdent ? "Disconnect Google" : "Connect Google";
+        gBtn.setAttribute("data-connected", gIdent ? "1" : "0");
+      }
+      const ghStatus = document.getElementById("conn-github-status");
+      const ghBtn = document.getElementById("conn-github-btn");
+      if (ghStatus) ghStatus.textContent = ghIdent ? ("● Connected (@" + (ghIdent.provider_username || "github") + ")") : "Not connected";
+      if (ghBtn) {
+        ghBtn.textContent = ghIdent ? "Disconnect GitHub" : "Connect GitHub";
+        ghBtn.setAttribute("data-connected", ghIdent ? "1" : "0");
+      }
+
+      const stBadge = document.getElementById("twofa-status-badge");
+      const topPill = document.getElementById("settings-2fa-pill");
+      const setupCtrls = document.getElementById("twofa-setup-controls");
+      const setupPanel = document.getElementById("twofa-setup-panel");
+      const enabledActs = document.getElementById("twofa-enabled-actions");
+      const disablePanel = document.getElementById("twofa-disable-panel");
+      const enabled = Boolean(u.totp_enabled);
+      [stBadge, topPill].forEach(function (el) {
+        if (!el) return;
+        el.className = (enabled ? "badge-ok" : "badge-warn") + " mono";
+        el.textContent = enabled ? "● 2FA Enabled" : "▲ 2FA Recommended";
+      });
+      if (setupCtrls) setupCtrls.classList.toggle("hidden", enabled);
+      if (setupPanel && enabled) setupPanel.classList.add("hidden");
+      if (enabledActs) enabledActs.classList.toggle("hidden", !enabled);
+      if (disablePanel && !enabled) disablePanel.classList.add("hidden");
     }
+
     const sessListEl = document.getElementById("active-sessions-list");
     if (sessListEl) {
       if (sessRes && sessRes.ok) {
         const sessions = await sessRes.json();
         sessListEl.innerHTML = (sessions.map(function (s) {
-          const curTag = s.current ? '<span class="badge-ok mono">● Current</span>' : '<span class="mono muted">Active</span>';
-          return '<div class="con-row"><div class="pkg-head"><span class="mono">' + esc(s.id) + "</span>" + curTag + '</div><div class="mono muted">Last seen: ' + esc(s.last_seen_at || s.created_at) + "</div></div>";
-        }).join("")) || '<div class="con-row muted mono">No active sessions.</div>';
+          const curTag = s.current ? '<span class="badge-ok mono">● This device</span>' : '<button type="button" class="btn-ghost signout-dev-btn" data-id="' + esc(s.id) + '">Sign Out</button>';
+          return '<div class="con-row"><div class="pkg-head"><span class="mono">' + esc(s.user_agent ? s.user_agent.slice(0, 48) : s.id) + "</span>" + curTag + '</div><div class="mono muted" style="font-size:12px">' + esc(s.ip_hint || "local") + " · Last active: " + esc(s.last_seen_at || s.created_at) + "</div></div>";
+        }).join("")) || '<div class="con-row muted mono">No active devices.</div>';
+        sessListEl.querySelectorAll(".signout-dev-btn").forEach(function (btn) {
+          btn.addEventListener("click", async function () {
+            await apiFetch("/api/v1/me/sessions/" + encodeURIComponent(btn.getAttribute("data-id")), { method: "DELETE" });
+            showToast("● Signed out device");
+            loadSettingsPage("security");
+          });
+        });
       } else {
-        sessListEl.innerHTML = '<div class="con-row muted mono">Sign in to inspect active sessions.</div>';
+        sessListEl.innerHTML = '<div class="con-row muted mono">Sign in to inspect your active devices.</div>';
       }
     }
+
     if (setRes && setRes.ok && (setRes.headers.get("content-type") || "").includes("application/json")) {
       const s = await setRes.json();
       document.getElementById("set-req-token").checked = Boolean(s.require_token_for_publish);
@@ -1097,91 +1473,237 @@
       document.getElementById("set-req-oidc").checked = Boolean(s.require_oidc_ci);
       document.getElementById("set-immut-class").checked = Boolean(s.immutable_class_guard);
     }
+
     const listEl = document.getElementById("tokens-list");
-    if (tokRes && tokRes.ok) {
-      const tokens = await tokRes.json();
-      listEl.innerHTML = (tokens.map(function (t) {
-        return '<div class="con-row"><div class="pkg-head"><span class="mono">● ' + esc(t.name) + ' [' + esc((t.scopes || []).join(", ")) + ']</span><button type="button" class="btn-ghost revoke-tok-btn" data-id="' + esc(t.id) + '">✕ Revoke</button></div></div>';
-      }).join("")) || '<div class="con-row muted mono">No active API tokens yet.</div>';
-      listEl.querySelectorAll(".revoke-tok-btn").forEach(function (btn) {
-        btn.addEventListener("click", async function () {
-          await fetch(apiUrl("/api/v1/tokens/" + encodeURIComponent(btn.getAttribute("data-id"))), {
-            method: "DELETE",
-            headers: authHeaders()
-          });
-          showToast("● Token revoked");
-          loadSettingsPage();
-        });
-      });
-    } else {
-      listEl.innerHTML = '<div class="con-row muted mono">Sign in to manage scoped API tokens.</div>';
-    }
-    const oidcList = document.getElementById("oidc-policies-list");
-    if (oidcList) {
-      if (oidcRes && oidcRes.ok && (oidcRes.headers.get("content-type") || "").includes("application/json")) {
-        const policies = await oidcRes.json();
-        oidcList.innerHTML = (policies.map(function (p) {
-          return '<div class="con-row"><div class="pkg-head"><span class="mono">● ' + esc(p.subject_pattern) + '</span><button type="button" class="btn-ghost del-oidc-btn" data-id="' + esc(p.id) + '">✕ Remove</button></div></div>';
-        }).join("")) || '<div class="con-row muted mono">No OIDC trust policies configured.</div>';
-        oidcList.querySelectorAll(".del-oidc-btn").forEach(function (btn) {
-          btn.addEventListener("click", async function () {
-            await fetch(apiUrl("/api/v1/oidc/policies/" + encodeURIComponent(btn.getAttribute("data-id"))), {
-              method: "DELETE",
-              headers: authHeaders()
-            });
-            showToast("● OIDC policy removed");
-            loadSettingsPage();
+    if (listEl) {
+      if (tokRes && tokRes.ok) {
+        const tokens = await tokRes.json();
+        listEl.innerHTML = (tokens.filter(function (t) { return !t.revoked_at; }).map(function (t) {
+          return '<div class="con-row"><div class="pkg-head"><span><strong class="mono">' + esc(t.name) + '</strong> <span class="muted mono">(' + esc(t.prefix || "loom") + '…)</span> · [' + esc((t.scopes || []).join(", ")) + ']</span><button type="button" class="btn-ghost revoke-tok-btn" data-id="' + esc(t.id) + '">Remove</button></div>' +
+            '<div class="mono muted" style="font-size:12px">Last used: ' + esc(t.last_used_at || "Never") + " · Expires: " + esc(t.expires_at || "Never") + "</div></div>";
+        }).join("")) || '<div class="con-row muted mono">No active access tokens yet.</div>';
+        listEl.querySelectorAll(".revoke-tok-btn").forEach(function (btn) {
+          btn.addEventListener("click", function runRevoke() {
+            apiFetchWithSudo("/api/v1/me/tokens/" + encodeURIComponent(btn.getAttribute("data-id")), { method: "DELETE" }, runRevoke)
+              .then(function (r) {
+                if (r && r.ok) {
+                  showToast("● Access token removed");
+                  loadSettingsPage("tokens");
+                }
+              });
           });
         });
       } else {
-        oidcList.innerHTML = '<div class="con-row muted mono">Configure OIDC policies when authenticated as admin.</div>';
+        listEl.innerHTML = '<div class="con-row muted mono">Sign in to create and manage access tokens.</div>';
+      }
+    }
+
+    const keysListEl = document.getElementById("signing-keys-list");
+    if (keysListEl) {
+      if (keysRes && keysRes.ok) {
+        const keys = await keysRes.json();
+        keysListEl.innerHTML = (keys.map(function (k) {
+          return '<div class="con-row"><div class="pkg-head"><strong>' + esc(k.label) + '</strong><button type="button" class="btn-ghost remove-key-btn" data-id="' + esc(k.id) + '">Remove</button></div>' +
+            '<div class="mono muted" style="font-size:12px">' + esc(k.fingerprint) + " · Added " + esc(k.created_at) + "</div></div>";
+        }).join("")) || '<div class="con-row muted mono">No signing keys added yet.</div>';
+        keysListEl.querySelectorAll(".remove-key-btn").forEach(function (btn) {
+          btn.addEventListener("click", function runDelKey() {
+            apiFetchWithSudo("/api/v1/me/keys/" + encodeURIComponent(btn.getAttribute("data-id")), { method: "DELETE" }, runDelKey)
+              .then(function (r) {
+                if (r && r.ok) {
+                  showToast("● Signing key removed");
+                  loadSettingsPage("keys");
+                }
+              });
+          });
+        });
+      } else {
+        keysListEl.innerHTML = '<div class="con-row muted mono">Sign in to manage your signing keys.</div>';
+      }
+    }
+
+    const auditListEl = document.getElementById("user-audit-list");
+    if (auditListEl) {
+      if (auditRes && auditRes.ok) {
+        const events = await auditRes.json();
+        auditListEl.innerHTML = (events.map(function (ev) {
+          return '<div class="con-row"><div class="pkg-head"><span>● ' + esc(ev.summary) + '</span><span class="mono muted" style="font-size:12px">' + esc(ev.created_at) + "</span></div></div>";
+        }).join("")) || '<div class="con-row muted mono">No security activity recorded yet.</div>';
+      } else {
+        auditListEl.innerHTML = '<div class="con-row muted mono">Sign in to view your activity log.</div>';
       }
     }
   }
 
-  const addOidcBtn = document.getElementById("add-oidc-btn");
-  if (addOidcBtn) {
-    addOidcBtn.addEventListener("click", async function () {
-      const repo = document.getElementById("oidc-repo-input").value.trim();
-      if (!repo) return;
-      const res = await fetch(apiUrl("/api/v1/oidc/policies"), {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          issuer: "token.actions.githubusercontent.com",
-          subject_pattern: "repo:" + repo + ":*",
-          audience: "loom.veyll.org",
-          scopes: ["publish"]
-        })
-      });
+  function showRecoveryCodes(codes) {
+    lastRecoveryCodes = codes || [];
+    const recPanel = document.getElementById("twofa-recovery-panel");
+    const recGrid = document.getElementById("twofa-recovery-grid");
+    if (recGrid) {
+      recGrid.innerHTML = lastRecoveryCodes.map(function (c) {
+        return '<div class="recovery-code-item">' + esc(c) + "</div>";
+      }).join("");
+    }
+    if (recPanel) recPanel.classList.remove("hidden");
+  }
+
+  if (document.getElementById("copy-recovery-btn")) {
+    document.getElementById("copy-recovery-btn").addEventListener("click", function () {
+      copyText(lastRecoveryCodes.join("\n"), this);
+    });
+  }
+  if (document.getElementById("download-recovery-btn")) {
+    document.getElementById("download-recovery-btn").addEventListener("click", function () {
+      const blob = new Blob([lastRecoveryCodes.join("\n") + "\n"], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "veyll-loom-backup-codes.txt";
+      a.click();
+    });
+  }
+
+  if (document.getElementById("conn-google-btn")) {
+    document.getElementById("conn-google-btn").addEventListener("click", function () {
+      if (this.getAttribute("data-connected") === "1") {
+        openConfirmDialog("Disconnect Google?", "You will no longer be able to sign in with Google or save your profile to Google unless you reconnect it later.", "Disconnect Google", function runUnlinkGoogle() {
+          apiFetchWithSudo("/api/v1/me/identities/google/unlink", { method: "POST" }, runUnlinkGoogle).then(async function (r) {
+            if (!r) return;
+            const b = await r.json().catch(function () { return {}; });
+            if (r.ok) {
+              showToast("● Disconnected Google account");
+              loadSettingsPage("account");
+            } else {
+              showToast("✕ " + (b.error || "Could not disconnect Google"));
+            }
+          });
+        });
+      } else {
+        startGoogleOAuth(false);
+      }
+    });
+  }
+
+  if (document.getElementById("conn-github-btn")) {
+    document.getElementById("conn-github-btn").addEventListener("click", function () {
+      if (this.getAttribute("data-connected") === "1") {
+        openConfirmDialog("Disconnect GitHub?", "You will no longer be able to sign in with GitHub unless you reconnect it later.", "Disconnect GitHub", function runUnlinkGh() {
+          apiFetchWithSudo("/api/v1/me/identities/github/unlink", { method: "POST" }, runUnlinkGh).then(async function (r) {
+            if (!r) return;
+            const b = await r.json().catch(function () { return {}; });
+            if (r.ok) {
+              showToast("● Disconnected GitHub account");
+              loadSettingsPage("account");
+            } else {
+              showToast("✕ " + (b.error || "Could not disconnect GitHub"));
+            }
+          });
+        });
+      } else {
+        startGithubOAuth();
+      }
+    });
+  }
+
+  if (document.getElementById("sync-google-now-btn")) {
+    document.getElementById("sync-google-now-btn").addEventListener("click", async function () {
+      const res = await apiFetch("/api/v1/me/sync-google", { method: "POST" });
+      const body = await res.json().catch(function () { return {}; });
       if (res.ok) {
-        showToast("● Added OIDC trusted publisher for " + repo);
-        loadSettingsPage();
+        showToast("● Saved profile to Google");
+        loadSettingsPage("profile");
       } else {
-        showToast("✕ Admin token required to add OIDC policy");
+        showToast("✕ " + (body.error || "Could not save to Google"));
       }
     });
   }
 
-  document.getElementById("create-token-btn").addEventListener("click", async function () {
-    const name = document.getElementById("new-token-name").value.trim() || "loom-cli-token";
-    const scope = document.getElementById("token-scope-dropdown").getAttribute("data-value") || "publish";
-    const res = await fetch(apiUrl("/api/v1/tokens"), {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ name: name, scopes: [scope] })
+  if (document.getElementById("export-account-btn")) {
+    document.getElementById("export-account-btn").addEventListener("click", async function () {
+      const res = await apiFetch("/api/v1/me/export");
+      if (!res.ok) { showToast("✕ Sign in to download your data"); return; }
+      const data = await res.text();
+      const blob = new Blob([data], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "loom-account-export.json";
+      a.click();
+      showToast("● Downloaded account export");
     });
-    const body = await res.json();
-    const banner = document.getElementById("created-token-banner");
-    banner.classList.remove("hidden");
-    if (res.ok) {
-      banner.innerHTML = '<span class="badge-ok">● Copy now (shown once): </span><code>' + esc(body.token) + "</code>";
-      showToast("● Generated scoped API token");
-      loadSettingsPage();
-    } else {
-      banner.innerHTML = '<span class="badge-err">✕ ' + esc(body.error || "Sign in with admin scope to generate tokens") + "</span>";
-    }
+  }
+
+  if (document.getElementById("delete-account-btn")) {
+    document.getElementById("delete-account-btn").addEventListener("click", function () {
+      const confirmHandle = document.getElementById("delete-confirm-handle").value.trim();
+      openConfirmDialog("Delete your account?", "This permanently deletes your account, access tokens, and sign-in connections. This cannot be undone.", "Delete Account", function runDelete() {
+        apiFetchWithSudo("/api/v1/me", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm_handle: confirmHandle })
+        }, runDelete).then(async function (r) {
+          if (!r) return;
+          const b = await r.json().catch(function () { return {}; });
+          if (r.ok) {
+            authToken = "";
+            currentUser = null;
+            localStorage.removeItem("loom_auth_token");
+            updateAuthUi();
+            showToast("● Account deleted");
+            navigateRoute("/");
+          } else {
+            showToast("✕ " + (b.error || "Could not delete account"));
+          }
+        });
+      });
+    });
+  }
+
+  document.getElementById("create-token-btn").addEventListener("click", function runCreateToken() {
+    const name = document.getElementById("new-token-name").value.trim() || "loom-cli-token";
+    const scopes = Array.from(document.querySelectorAll(".token-scope-cb:checked")).map(function (c) { return c.value; });
+    const expDd = document.getElementById("token-expiry-dropdown");
+    const expVal = expDd ? expDd.getAttribute("data-value") : "90";
+    const expires_in_days = expVal && expVal !== "never" ? Number(expVal) : null;
+    apiFetchWithSudo("/api/v1/me/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name, scopes: scopes.length ? scopes : ["publish"], expires_in_days: expires_in_days })
+    }, runCreateToken).then(async function (res) {
+      if (!res) return;
+      const body = await res.json().catch(function () { return {}; });
+      const banner = document.getElementById("created-token-banner");
+      banner.classList.remove("hidden");
+      if (res.ok) {
+        banner.innerHTML = '<span class="badge-warn">▲ Copy this token now — you won\'t be able to see it again. </span><code>' + esc(body.token) + "</code>";
+        showToast("● Created access token");
+        loadSettingsPage("tokens");
+      } else {
+        banner.innerHTML = '<span class="badge-err">✕ ' + esc(body.error || "Sign in to create access tokens") + "</span>";
+      }
+    });
   });
+
+  if (document.getElementById("add-signing-key-btn")) {
+    document.getElementById("add-signing-key-btn").addEventListener("click", function runAddKey() {
+      const label = document.getElementById("new-key-label").value.trim();
+      const public_key = document.getElementById("new-key-pub").value.trim();
+      apiFetchWithSudo("/api/v1/me/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: label, public_key: public_key })
+      }, runAddKey).then(async function (res) {
+        if (!res) return;
+        const body = await res.json().catch(function () { return {}; });
+        if (res.ok) {
+          document.getElementById("new-key-label").value = "";
+          document.getElementById("new-key-pub").value = "";
+          showToast("● Signing key added");
+          loadSettingsPage("keys");
+        } else {
+          showToast("✕ " + (body.error || "Could not add signing key"));
+        }
+      });
+    });
+  }
 
   document.getElementById("save-settings-btn").addEventListener("click", async function () {
     const payload = {
@@ -1192,12 +1714,12 @@
       immutable_class_guard: document.getElementById("set-immut-class").checked,
       theme: document.documentElement.getAttribute("data-theme") || "dark"
     };
-    const res = await fetch(apiUrl("/api/v1/users/me/settings"), {
+    const res = await apiFetch("/api/v1/users/me/settings", {
       method: "PUT",
-      headers: authHeaders({ "Content-Type": "application/json" }),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    if (res.ok) showToast("● Security policies saved");
+    if (res.ok) showToast("● Publishing rules saved");
   });
 
   const saveProfileBtn = document.getElementById("save-profile-btn");
@@ -1207,23 +1729,26 @@
       const rawName = document.getElementById("prof-edit-name").value.trim();
       const payload = {
         handle: rawHandle,
-        name: rawName || rawHandle,
+        display_name: rawName || rawHandle,
         bio: document.getElementById("prof-edit-bio").value.trim(),
-        website: document.getElementById("prof-edit-website").value.trim()
+        website: document.getElementById("prof-edit-website").value.trim(),
+        company: document.getElementById("prof-edit-company").value.trim(),
+        location: document.getElementById("prof-edit-location").value.trim(),
+        google_sync_enabled: document.getElementById("prof-google-sync-toggle").checked
       };
-      const res = await fetch(apiUrl("/api/v1/users/me/profile"), {
+      const res = await apiFetch("/api/v1/me", {
         method: "PATCH",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
       const body = await res.json().catch(function () { return {}; });
-      if (res.ok && body.user) {
-        currentUser = body.user;
+      if (res.ok && (body.profile || body.user)) {
+        currentUser = body.profile || body.user;
         updateAuthUi();
-        showToast("● Profile updated (@" + currentUser.handle + ")");
-        loadSettingsPage();
+        showToast("● Profile saved (@" + currentUser.handle + ")");
+        loadSettingsPage("profile");
       } else {
-        showToast("✕ " + (body.error || "Sign in to update profile"));
+        showToast("✕ " + (body.error || "Sign in to update your profile"));
       }
     });
   }
@@ -1231,23 +1756,25 @@
   const begin2faBtn = document.getElementById("begin-2fa-btn");
   if (begin2faBtn) {
     begin2faBtn.addEventListener("click", async function () {
-      const res = await fetch(apiUrl("/api/v1/auth/2fa/setup"), {
-        method: "POST",
-        headers: authHeaders()
-      });
+      const res = await apiFetch("/api/v1/me/2fa/setup", { method: "POST" });
       const body = await res.json().catch(function () { return {}; });
       if (res.ok) {
         const panel = document.getElementById("twofa-setup-panel");
-        const box = document.getElementById("twofa-secret-box");
-        if (box) {
-          box.innerHTML =
-            "<div><strong>Secret Key:</strong> <code>" + esc(body.secret) + "</code></div>" +
-            '<div class="muted" style="word-break:break-all;margin-top:4px">' + esc(body.otpauth_uri) + "</div>";
-        }
+        const qrEl = document.getElementById("twofa-qr-container");
+        const keyEl = document.getElementById("twofa-manual-key");
+        if (qrEl) qrEl.innerHTML = body.qr_svg || "";
+        if (keyEl) keyEl.textContent = body.manual_key || body.secret || "";
         if (panel) panel.classList.remove("hidden");
       } else {
-        showToast("✕ " + (body.error || "Sign in to configure 2FA"));
+        showToast("✕ " + (body.error || "Sign in to set up Two-Step Verification"));
       }
+    });
+  }
+
+  if (document.getElementById("copy-2fa-key-btn")) {
+    document.getElementById("copy-2fa-key-btn").addEventListener("click", function () {
+      const keyEl = document.getElementById("twofa-manual-key");
+      if (keyEl) copyText(keyEl.textContent, this);
     });
   }
 
@@ -1255,46 +1782,66 @@
   if (confirmEnable2faBtn) {
     confirmEnable2faBtn.addEventListener("click", async function () {
       const code = document.getElementById("twofa-enable-code").value.trim();
-      const res = await fetch(apiUrl("/api/v1/auth/2fa/enable"), {
+      const res = await apiFetch("/api/v1/me/2fa/enable", {
         method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: code })
       });
       const body = await res.json().catch(function () { return {}; });
       if (res.ok) {
-        const recPanel = document.getElementById("twofa-recovery-panel");
-        if (recPanel) {
-          recPanel.classList.remove("hidden");
-          recPanel.innerHTML =
-            '<div class="badge-ok">● 2FA Enabled — Save these single-use recovery codes:</div>' +
-            '<div style="margin-top:6px">' + (body.recovery_codes || []).map(esc).join(" &nbsp; ") + "</div>";
-        }
-        showToast("● Two-factor authentication enabled");
-        loadSettingsPage();
+        showRecoveryCodes(body.recovery_codes || []);
+        showToast("● Two-Step Verification turned on");
+        loadSettingsPage("security");
       } else {
-        showToast("✕ " + (body.error || "Invalid authenticator code"));
+        showToast("✕ " + (body.error || "That 6-digit code didn't match"));
       }
+    });
+  }
+
+  if (document.getElementById("regen-backup-codes-btn")) {
+    document.getElementById("regen-backup-codes-btn").addEventListener("click", function runRegen() {
+      apiFetchWithSudo("/api/v1/me/2fa/recovery/regenerate", { method: "POST" }, runRegen).then(async function (res) {
+        if (!res) return;
+        const body = await res.json().catch(function () { return {}; });
+        if (res.ok) {
+          showRecoveryCodes(body.recovery_codes || []);
+          showToast("● Created new backup codes");
+        } else {
+          showToast("✕ " + (body.error || "Could not create new backup codes"));
+        }
+      });
+    });
+  }
+
+  if (document.getElementById("open-disable-2fa-btn")) {
+    document.getElementById("open-disable-2fa-btn").addEventListener("click", function () {
+      const p = document.getElementById("twofa-disable-panel");
+      if (p) p.classList.toggle("hidden");
     });
   }
 
   const disable2faBtn = document.getElementById("disable-2fa-btn");
   if (disable2faBtn) {
-    disable2faBtn.addEventListener("click", async function () {
+    disable2faBtn.addEventListener("click", function () {
       const code = document.getElementById("twofa-disable-code").value.trim();
-      const res = await fetch(apiUrl("/api/v1/auth/2fa/disable"), {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ code: code })
+      openConfirmDialog("Turn off Two-Step Verification?", "Your account will only be protected by your sign-in provider or password.", "Turn Off", function runDisable2fa() {
+        apiFetchWithSudo("/api/v1/me/2fa/disable", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: code })
+        }, runDisable2fa).then(async function (res) {
+          if (!res) return;
+          const body = await res.json().catch(function () { return {}; });
+          if (res.ok) {
+            const recPanel = document.getElementById("twofa-recovery-panel");
+            if (recPanel) recPanel.classList.add("hidden");
+            showToast("▲ Two-Step Verification turned off");
+            loadSettingsPage("security");
+          } else {
+            showToast("✕ " + (body.error || "Invalid verification or backup code"));
+          }
+        });
       });
-      const body = await res.json().catch(function () { return {}; });
-      if (res.ok) {
-        const recPanel = document.getElementById("twofa-recovery-panel");
-        if (recPanel) recPanel.classList.add("hidden");
-        showToast("▲ Two-factor authentication disabled");
-        loadSettingsPage();
-      } else {
-        showToast("✕ " + (body.error || "Invalid 2FA or recovery code"));
-      }
     });
   }
 
@@ -1303,17 +1850,17 @@
     changePasswordBtn.addEventListener("click", async function () {
       const current_password = document.getElementById("pw-current-input").value;
       const new_password = document.getElementById("pw-new-input").value;
-      const res = await fetch(apiUrl("/api/v1/auth/password"), {
+      const res = await apiFetch("/api/v1/auth/password", {
         method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ current_password: current_password, new_password: new_password })
       });
       const body = await res.json().catch(function () { return {}; });
       if (res.ok) {
         document.getElementById("pw-current-input").value = "";
         document.getElementById("pw-new-input").value = "";
-        showToast("● Password updated & other sessions signed out");
-        loadSettingsPage();
+        showToast("● Password updated & other devices signed out");
+        loadSettingsPage("security");
       } else {
         showToast("✕ " + (body.error || "Password update failed"));
       }
@@ -1323,16 +1870,13 @@
   const revokeOtherSessBtn = document.getElementById("revoke-other-sessions-btn");
   if (revokeOtherSessBtn) {
     revokeOtherSessBtn.addEventListener("click", async function () {
-      const res = await fetch(apiUrl("/api/v1/auth/sessions/revoke-all"), {
-        method: "POST",
-        headers: authHeaders()
-      });
+      const res = await apiFetch("/api/v1/me/sessions", { method: "DELETE" });
       const body = await res.json().catch(function () { return {}; });
       if (res.ok) {
-        showToast("● Signed out " + (body.revoked || 0) + " other session(s)");
-        loadSettingsPage();
+        showToast("● Signed out " + (body.revoked || 0) + " other device(s)");
+        loadSettingsPage("security");
       } else {
-        showToast("✕ " + (body.error || "Failed to revoke sessions"));
+        showToast("✕ " + (body.error || "Failed to sign out other devices"));
       }
     });
   }
@@ -1972,7 +2516,29 @@
   });
 
   function handleRoute() {
-    const h = window.location.hash || "#/";
+    const p = window.location.pathname || "/";
+    const h = window.location.hash || "";
+    if (p === "/login" || h === "#/login") {
+      showLoginPage();
+      return;
+    }
+    if (p === "/login/2fa" || h === "#/login/2fa") {
+      showLogin2faPage();
+      return;
+    }
+    if (p === "/settings" || p.startsWith("/settings/") || h === "#/settings" || h.startsWith("#/settings/")) {
+      const raw = p.startsWith("/settings/") ? p.slice("/settings/".length)
+        : h.startsWith("#/settings/") ? h.slice("#/settings/".length)
+        : "profile";
+      const tab = raw.startsWith("tokens") ? "tokens" : raw.split("/")[0];
+      loadSettingsPage(tab);
+      return;
+    }
+    if (p.startsWith("/@") || h.startsWith("#/@")) {
+      const handle = p.startsWith("/@") ? p.slice(2) : h.slice(3);
+      showProfilePage(decodeURIComponent(handle));
+      return;
+    }
     if (h === "#/constraints") {
       loadConstraintExplorer();
     } else if (h === "#/advisories") {
@@ -1981,8 +2547,6 @@
       showProfilePage();
     } else if (h.startsWith("#/u/")) {
       showProfilePage(decodeURIComponent(h.slice("#/u/".length)));
-    } else if (h === "#/settings") {
-      loadSettingsPage();
     } else if (h.startsWith("#/pkg/")) {
       const rest = h.slice("#/pkg/".length);
       const validTabs = ["overview", "dag", "diff", "verify", "dependents", "docs"];
@@ -2036,6 +2600,7 @@
   });
 
   window.addEventListener("hashchange", handleRoute);
+  window.addEventListener("popstate", handleRoute);
   window.addEventListener("resize", positionFeedSlider);
   loadAuthConfigAndCallback().then(restoreSession);
   loadHealth();

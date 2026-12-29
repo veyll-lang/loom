@@ -1516,7 +1516,10 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
             .unwrap();
         assert!(mig_st.status.success());
         let st_json: serde_json::Value = serde_json::from_slice(&mig_st.stdout).unwrap();
-        assert_eq!(st_json["current_version"], 3);
+        assert_eq!(
+            st_json["current_version"],
+            loom_storage::latest_migration_version()
+        );
 
         let snap = tmp.path().join("snap.db");
         let mig_bk = Command::new(&srv_bin)
@@ -2560,7 +2563,10 @@ fn test_v09_rc_completions_manpage_csp_nocolor_and_upgrade_drill() {
     {
         let conn = open_sqlite_wal(&db_path).unwrap();
         let rep4 = migrate_up(&conn, None).unwrap();
-        assert_eq!(rep4.current_version, 6);
+        assert_eq!(
+            rep4.current_version,
+            loom_storage::latest_migration_version()
+        );
     }
 
     let server = start_server(ServerConfig {

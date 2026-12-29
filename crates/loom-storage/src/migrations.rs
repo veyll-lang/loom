@@ -377,6 +377,168 @@ CREATE TABLE IF NOT EXISTS two_factor_challenges (
 );
 "#,
     },
+    MigrationDef {
+        version: 7,
+        name: "public_auth_oauth_2fa_profiles",
+        sqlite_up: r#"
+ALTER TABLE users ADD COLUMN company TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN location TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN locale TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN google_sync_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN google_last_synced_at TEXT;
+ALTER TABLE users ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN totp_secret_enc TEXT;
+ALTER TABLE user_sessions ADD COLUMN id TEXT NOT NULL DEFAULT '';
+ALTER TABLE user_sessions ADD COLUMN ip_hint TEXT NOT NULL DEFAULT '';
+ALTER TABLE user_sessions ADD COLUMN sudo_verified_at TEXT;
+ALTER TABLE user_sessions ADD COLUMN csrf_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN last_used_at TEXT;
+CREATE TABLE IF NOT EXISTS oauth_identities (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_handle TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    provider_user_id TEXT NOT NULL,
+    provider_username TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    access_token_enc TEXT,
+    linked_at TEXT NOT NULL,
+    FOREIGN KEY (user_handle) REFERENCES users(handle) ON DELETE CASCADE,
+    UNIQUE(provider, provider_user_id),
+    UNIQUE(user_handle, provider)
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_identities_user ON oauth_identities(user_handle);
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state_hash TEXT PRIMARY KEY NOT NULL,
+    provider TEXT NOT NULL,
+    pkce_verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL DEFAULT '',
+    link_user_handle TEXT,
+    include_drive_scope INTEGER NOT NULL DEFAULT 0,
+    return_to TEXT NOT NULL DEFAULT '/',
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS totp_recovery_codes (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_handle TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    used_at TEXT,
+    FOREIGN KEY (user_handle) REFERENCES users(handle) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_totp_recovery_user ON totp_recovery_codes(user_handle);
+CREATE TABLE IF NOT EXISTS ssh_ed25519_keys (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_handle TEXT NOT NULL,
+    label TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    FOREIGN KEY (user_handle) REFERENCES users(handle) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_keys_user ON ssh_ed25519_keys(user_handle);
+CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_handle TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_user ON audit_events(user_handle, id DESC);
+"#,
+        sqlite_down: r#"
+DROP INDEX IF EXISTS idx_audit_events_user;
+DROP TABLE IF EXISTS audit_events;
+DROP INDEX IF EXISTS idx_ssh_keys_user;
+DROP TABLE IF EXISTS ssh_ed25519_keys;
+DROP INDEX IF EXISTS idx_totp_recovery_user;
+DROP TABLE IF EXISTS totp_recovery_codes;
+DROP TABLE IF EXISTS oauth_states;
+DROP INDEX IF EXISTS idx_oauth_identities_user;
+DROP TABLE IF EXISTS oauth_identities;
+ALTER TABLE tokens DROP COLUMN last_used_at;
+ALTER TABLE tokens DROP COLUMN prefix;
+ALTER TABLE user_sessions DROP COLUMN csrf_token;
+ALTER TABLE user_sessions DROP COLUMN sudo_verified_at;
+ALTER TABLE user_sessions DROP COLUMN ip_hint;
+ALTER TABLE user_sessions DROP COLUMN id;
+ALTER TABLE users DROP COLUMN totp_secret_enc;
+ALTER TABLE users DROP COLUMN updated_at;
+ALTER TABLE users DROP COLUMN google_last_synced_at;
+ALTER TABLE users DROP COLUMN google_sync_enabled;
+ALTER TABLE users DROP COLUMN locale;
+ALTER TABLE users DROP COLUMN avatar_url;
+ALTER TABLE users DROP COLUMN location;
+ALTER TABLE users DROP COLUMN company;
+"#,
+        postgres_up: r#"
+ALTER TABLE users ADD COLUMN IF NOT EXISTS company TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sync_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_last_synced_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT;
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS id TEXT NOT NULL DEFAULT '';
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS ip_hint TEXT NOT NULL DEFAULT '';
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS sudo_verified_at TIMESTAMPTZ;
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS csrf_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS oauth_identities (
+    id TEXT PRIMARY KEY,
+    user_handle TEXT NOT NULL REFERENCES users(handle) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    provider_user_id TEXT NOT NULL,
+    provider_username TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    access_token_enc TEXT,
+    linked_at TIMESTAMPTZ NOT NULL,
+    UNIQUE(provider, provider_user_id),
+    UNIQUE(user_handle, provider)
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_identities_user ON oauth_identities(user_handle);
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state_hash TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    pkce_verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL DEFAULT '',
+    link_user_handle TEXT,
+    include_drive_scope BOOLEAN NOT NULL DEFAULT FALSE,
+    return_to TEXT NOT NULL DEFAULT '/',
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS totp_recovery_codes (
+    id TEXT PRIMARY KEY,
+    user_handle TEXT NOT NULL REFERENCES users(handle) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_totp_recovery_user ON totp_recovery_codes(user_handle);
+CREATE TABLE IF NOT EXISTS ssh_ed25519_keys (
+    id TEXT PRIMARY KEY,
+    user_handle TEXT NOT NULL REFERENCES users(handle) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_keys_user ON ssh_ed25519_keys(user_handle);
+CREATE TABLE IF NOT EXISTS audit_events (
+    id BIGSERIAL PRIMARY KEY,
+    user_handle TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_user ON audit_events(user_handle, id DESC);
+"#,
+    },
 ];
 
 pub fn latest_migration_version() -> i64 {
