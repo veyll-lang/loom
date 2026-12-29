@@ -184,6 +184,26 @@ pub struct UserAuditEvent {
     pub created_at: String,
 }
 
+/// GitHub-backed public registry package listing (no tarball stored on server).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubPackageListing {
+    pub id: String,
+    pub user_handle: String,
+    pub package_name: String,
+    pub version: String,
+    pub class: String,
+    pub description: String,
+    pub license: Option<String>,
+    pub repo_url: String,
+    pub release_tag: String,
+    pub commit_sha: String,
+    pub download_url: String,
+    pub blake3_hash: String,
+    pub status: String,
+    pub pr_url: Option<String>,
+    pub created_at: String,
+}
+
 /// Check whether `granted_scopes` permits `required_action` on optional `target`.
 ///
 /// Supported scope syntax:
@@ -644,12 +664,12 @@ pub fn encrypt_secret(master_key: &[u8; 32], plaintext: &str) -> Result<String, 
 
 /// Decrypt a `v1:<base64url>` XChaCha20-Poly1305 encrypted secret.
 pub fn decrypt_secret(master_key: &[u8; 32], encoded: &str) -> Result<String, StorageError> {
-    let payload = encoded
-        .strip_prefix("v1:")
-        .ok_or_else(|| StorageError::InvalidInput("unsupported encrypted secret format".to_string()))?;
-    let raw = URL_SAFE_NO_PAD
-        .decode(payload)
-        .map_err(|e| StorageError::InvalidInput(format!("invalid encrypted secret encoding: {}", e)))?;
+    let payload = encoded.strip_prefix("v1:").ok_or_else(|| {
+        StorageError::InvalidInput("unsupported encrypted secret format".to_string())
+    })?;
+    let raw = URL_SAFE_NO_PAD.decode(payload).map_err(|e| {
+        StorageError::InvalidInput(format!("invalid encrypted secret encoding: {}", e))
+    })?;
     if raw.len() < 24 + 16 {
         return Err(StorageError::InvalidInput(
             "encrypted secret payload truncated".to_string(),

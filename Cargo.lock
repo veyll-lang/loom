@@ -1100,6 +1100,7 @@ name = "loom-server"
 version = "1.0.1"
 dependencies = [
  "anyhow",
+ "base64",
  "blake3",
  "clap",
  "hex",
@@ -1110,6 +1111,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny_http",
+ "toml",
  "ureq",
 ]
 

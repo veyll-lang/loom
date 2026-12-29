@@ -21,7 +21,7 @@ pub use auth::{
     generate_recovery_codes, generate_salted_recovery_codes, generate_totp_secret, glob_match,
     hash_password, render_totp_qr_svg, scope_allows, sign_eddsa_jwt, totp_code_at,
     verify_eddsa_jwt, verify_password, verify_salted_recovery_code, verify_totp_code,
-    AuditLogEntry, CreatedToken, OAuthIdentity, OAuthStateRecord, OidcClaims,
+    AuditLogEntry, CreatedToken, GitHubPackageListing, OAuthIdentity, OAuthStateRecord, OidcClaims,
     OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount,
     UserAuditEvent, UserSessionInfo, UserSigningKey,
 };
@@ -48,7 +48,7 @@ pub use mirror::{
 pub use pipeline::materialize_lockfile_parallel;
 pub use server_store::{
     is_sudo_fresh, ClassStats, ConstraintIndexEntry, DocModule, FileDiffEntry, FileDiffLine,
-    GraphEdge, GraphNode, HealthStats, PackageDocsResponse, PackageGraphResponse,
-    ReverseDepRecord, ServerStorage, ServerStorageConfig, VersionDiffResponse,
+    GraphEdge, GraphNode, HealthStats, PackageDocsResponse, PackageGraphResponse, ReverseDepRecord,
+    ServerStorage, ServerStorageConfig, VersionDiffResponse,
 };
 pub use vendor::{vendor_packages, verify_vendored, VendorManifest, VendorReport};

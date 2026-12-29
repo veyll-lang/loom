@@ -1,6 +1,7 @@
 //! Self-hostable sparse index, HTTP registry server, RBAC/OIDC auth, metrics, and web portal (`loom-server`).
 
 pub mod auth_routes;
+pub mod github_publish;
 pub use auth_routes::AuthMode;
 
 use loom_core::{
@@ -44,6 +45,10 @@ pub struct ServerConfig {
     pub github_client_id: Option<String>,
     pub github_client_secret: Option<String>,
     pub encryption_key: Option<[u8; 32]>,
+    pub registry_github_repo: Option<String>,
+    pub registry_github_token: Option<String>,
+    pub github_api_base: Option<String>,
+    pub github_raw_base: Option<String>,
     pub public_url: Option<String>,
     pub cors_origin: Option<String>,
 }
@@ -64,7 +69,13 @@ impl Default for ServerConfig {
             .or_else(|| public_url.as_deref().and_then(extract_origin));
         let auth_mode = env_or_dotenv("LOOM_AUTH_MODE")
             .map(|s| AuthMode::parse(&s))
-            .unwrap_or(AuthMode::Disabled);
+            .unwrap_or_else(|| {
+                if std::env::var("RENDER").is_ok() {
+                    AuthMode::Public
+                } else {
+                    AuthMode::Disabled
+                }
+            });
         let encryption_key = env_or_dotenv("LOOM_ENCRYPTION_KEY").map(|s| derive_aead_key(&s));
         Self {
             bind: "127.0.0.1:7420".to_string(),
@@ -87,6 +98,10 @@ impl Default for ServerConfig {
             github_client_id: env_or_dotenv("LOOM_GITHUB_CLIENT_ID"),
             github_client_secret: env_or_dotenv("LOOM_GITHUB_CLIENT_SECRET"),
             encryption_key,
+            registry_github_repo: env_or_dotenv("LOOM_REGISTRY_GITHUB_REPO"),
+            registry_github_token: env_or_dotenv("LOOM_REGISTRY_GITHUB_TOKEN"),
+            github_api_base: env_or_dotenv("LOOM_GITHUB_API_BASE"),
+            github_raw_base: env_or_dotenv("LOOM_GITHUB_RAW_BASE"),
             public_url,
             cors_origin,
         }
@@ -326,6 +341,10 @@ pub struct RequestContext<'a> {
     pub google_client_secret: Option<&'a str>,
     pub github_client_id: Option<&'a str>,
     pub github_client_secret: Option<&'a str>,
+    pub registry_github_repo: Option<&'a str>,
+    pub registry_github_token: Option<&'a str>,
+    pub github_api_base: Option<&'a str>,
+    pub github_raw_base: Option<&'a str>,
     pub public_url: Option<&'a str>,
     cors_origin: Option<&'a str>,
 }
@@ -480,6 +499,8 @@ fn classify_tier(method: &Method, path: &str) -> RateTier {
         || path.starts_with("/api/v1/me/tokens")
         || path.starts_with("/api/v1/me/sudo")
         || path.starts_with("/api/v1/me/identities/")
+        || path.starts_with("/api/v1/packages/github/")
+        || path == "/api/v1/packages/report"
     {
         return RateTier::Auth;
     }
@@ -532,6 +553,10 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     let google_client_secret = config.google_client_secret.clone();
     let github_client_id = config.github_client_id.clone();
     let github_client_secret = config.github_client_secret.clone();
+    let registry_github_repo = config.registry_github_repo.clone();
+    let registry_github_token = config.registry_github_token.clone();
+    let github_api_base = config.github_api_base.clone();
+    let github_raw_base = config.github_raw_base.clone();
     let public_url = config.public_url.clone();
     let cors_origin = config.cors_origin.clone();
 
@@ -581,6 +606,10 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
                         google_client_secret: google_client_secret.as_deref(),
                         github_client_id: github_client_id.as_deref(),
                         github_client_secret: github_client_secret.as_deref(),
+                        registry_github_repo: registry_github_repo.as_deref(),
+                        registry_github_token: registry_github_token.as_deref(),
+                        github_api_base: github_api_base.as_deref(),
+                        github_raw_base: github_raw_base.as_deref(),
                         public_url: public_url.as_deref(),
                         cors_origin: cors_origin.as_deref(),
                     };
@@ -826,6 +855,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         && (path == "/"
             || path == "/login"
             || path == "/login/2fa"
+            || path == "/publish"
             || path == "/settings"
             || path.starts_with("/settings/")
             || path.starts_with("/@"))
@@ -2459,10 +2489,14 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         && (path == "/api/v1/packages/new" || path == "/api/v1/packages/publish")
     {
         if ctx.auth_mode == AuthMode::Public {
-            if let Err(resp) = auth_routes::check_publish_session_sudo(&req, storage) {
-                respond(req, resp);
-                return;
-            }
+            respond(
+                req,
+                json_error(
+                    403,
+                    "Direct package uploads are disabled on the public registry. Use Add from GitHub instead.",
+                ),
+            );
+            return;
         }
         let raw_tok = extract_bearer(&req);
         if ctx.require_auth && raw_tok.is_none() {
@@ -2778,7 +2812,18 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         let name = pkg_name.as_str();
         match action_parts {
             [] if method == Method::Get => match storage.get_package_detail(name) {
-                Ok(detail) => respond(req, json_ok(&detail)),
+                Ok(detail) => {
+                    let mut val = serde_json::to_value(&detail).unwrap_or(serde_json::Value::Null);
+                    if let Ok(Some(gh)) = storage.get_latest_github_listing_for_package(name) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert(
+                                "github_listing".to_string(),
+                                serde_json::to_value(&gh).unwrap_or(serde_json::Value::Null),
+                            );
+                        }
+                    }
+                    respond(req, json_ok(&val));
+                }
                 Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
                 Err(e) => respond(req, json_error(500, &e.to_string())),
             },

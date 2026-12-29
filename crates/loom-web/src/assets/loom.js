@@ -294,8 +294,10 @@
     if (themeDarkBtn) themeDarkBtn.classList.toggle("active", t === "dark");
     if (themeLightBtn) themeLightBtn.classList.toggle("active", t === "light");
     const logoPath = t === "light" ? "assets/loom-icon-light.svg" : "assets/loom-icon-dark.svg";
-    const brandLogo = document.getElementById("brand-logo");
-    if (brandLogo) brandLogo.setAttribute("src", logoPath);
+    ["brand-logo", "modal-brand-logo", "login-brand-logo"].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute("src", logoPath);
+    });
     const faviconPath = t === "light" ? "assets/social/light/favicon.svg" : "assets/social/favicon.svg";
     const faviconLink = document.getElementById("favicon-link");
     if (faviconLink) faviconLink.setAttribute("href", faviconPath);
@@ -390,22 +392,11 @@
   });
 
   function navigateRoute(path) {
-    if (window.location.protocol === "file:") {
-      navigateHash("#" + path);
-      return;
-    }
-    if (window.location.pathname !== path || window.location.hash) {
-      window.history.pushState({}, "", path);
-    }
-    handleRoute();
+    const clean = path.startsWith("/") ? path : "/" + path;
+    navigateHash("#" + clean);
   }
 
   function navigateHash(hash) {
-    if (window.location.pathname !== "/" && window.location.protocol !== "file:") {
-      window.history.pushState({}, "", "/" + hash);
-      handleRoute();
-      return;
-    }
     if (window.location.hash !== hash) {
       window.location.hash = hash;
     } else {
@@ -434,6 +425,13 @@
   // Auth & Session Management (enabled for public registry mode only)
   const settingsNavBtn = document.getElementById("settings-nav-btn");
   function updateAuthUi() {
+    const directTab = document.getElementById("pub-tab-direct");
+    if (openPublishBtn) {
+      openPublishBtn.textContent = isPublicRegistryMode ? "+ Add from GitHub" : "+ Publish";
+    }
+    if (directTab) {
+      directTab.classList.toggle("hidden", isPublicRegistryMode);
+    }
     if (!isPublicRegistryMode) {
       openAuthBtn.classList.add("hidden");
       accountDropdown.classList.add("hidden");
@@ -458,6 +456,12 @@
   }
 
   async function restoreSession() {
+    const hasSessionHint = Boolean(authToken || getCookie("loom_csrf"));
+    if (!authConfig.public_auth_enabled || !hasSessionHint) {
+      currentUser = null;
+      updateAuthUi();
+      return;
+    }
     try {
       const r = await apiFetch("/api/v1/me");
       if (r.ok) {
@@ -557,7 +561,7 @@
     authModal.classList.add("hidden");
   }
 
-  openAuthBtn.addEventListener("click", function () { navigateRoute("/login"); });
+  openAuthBtn.addEventListener("click", function () { openAuthModal("signin"); });
   closeAuthBtn.addEventListener("click", closeAuthModal);
   authBackdrop.addEventListener("click", closeAuthModal);
   document.querySelectorAll("#auth-mode-bar .seg-btn").forEach(function (btn) {
@@ -724,6 +728,41 @@
   document.getElementById("google-signin-btn").addEventListener("click", function () { startGoogleOAuth(false); });
   const googleSignupBtn = document.getElementById("google-signup-btn");
   if (googleSignupBtn) googleSignupBtn.addEventListener("click", function () { startGoogleOAuth(false); });
+  const modalGhSignIn = document.getElementById("modal-github-signin-btn");
+  if (modalGhSignIn) modalGhSignIn.addEventListener("click", startGithubOAuth);
+  const modalGhSignUp = document.getElementById("modal-github-signup-btn");
+  if (modalGhSignUp) modalGhSignUp.addEventListener("click", startGithubOAuth);
+
+  let modalUsingBackup = false;
+  const modalToggleBackup = document.getElementById("modal-2fa-toggle-backup");
+  const modal2faInput = document.getElementById("signin-2fa-code");
+  if (modalToggleBackup && modal2faInput) {
+    modalToggleBackup.addEventListener("click", function () {
+      modalUsingBackup = !modalUsingBackup;
+      modalToggleBackup.textContent = modalUsingBackup ? "Use a 6-digit app code instead" : "Use a backup code instead";
+      const lbl = document.getElementById("modal-2fa-label");
+      const hint = document.getElementById("modal-2fa-hint");
+      if (lbl) lbl.textContent = modalUsingBackup ? "Backup Code" : "6-Digit Code";
+      if (hint) {
+        hint.textContent = modalUsingBackup
+          ? "Enter one of your single-use backup codes (XXXX-XXXX)."
+          : "Open Google Authenticator on your phone and enter the 6-digit login code.";
+      }
+      modal2faInput.placeholder = modalUsingBackup ? "XXXX-XXXX" : "000000";
+      modal2faInput.value = "";
+      modal2faInput.focus();
+    });
+    modal2faInput.addEventListener("input", function () {
+      if (!modalUsingBackup) {
+        const digits = modal2faInput.value.replace(/\D/g, "");
+        if (digits !== modal2faInput.value) modal2faInput.value = digits;
+        if (digits.length === 6) {
+          const btn = document.getElementById("verify-2fa-btn");
+          if (btn) btn.click();
+        }
+      }
+    });
+  }
 
   document.getElementById("password-signin-btn").addEventListener("click", async function () {
     const identifier = document.getElementById("signin-identifier").value.trim();
@@ -1295,10 +1334,16 @@
       });
       listEl.innerHTML = (filtered.map(function (p) {
         const status = p.yanked ? '<span class="badge-warn mono">▲ DIAMOND</span>' : '<span class="badge-ok mono">● VERIFIED</span>';
+        const ghLink = p.repo_url
+          ? '<a class="btn-link mono" style="padding:0;font-size:12px" href="' + esc(p.repo_url) + '" target="_blank" rel="noopener noreferrer">View on GitHub</a>'
+          : "";
+        const tagBadge = p.release_tag
+          ? '<span class="version-pill mono">' + esc(p.release_tag) + (p.commit_sha ? " · " + esc(p.commit_sha.slice(0, 7)) : "") + "</span>"
+          : "";
         return '<div class="con-row">' +
           '<div class="pkg-head">' +
-          '<div class="pkg-meta"><button type="button" class="btn-ghost prof-pkg-btn" data-pkg="' + esc(p.name) + '">' + esc(p.name) + '</button><span class="version-pill mono">v' + esc(p.latest_version) + '</span>' + classBadgeHtml(classifyPackage(p)) + status + "</div>" +
-          '<span class="mono muted" style="font-size:12px">' + Number(p.downloads || 0).toLocaleString() + " downloads</span>" +
+          '<div class="pkg-meta"><button type="button" class="btn-ghost prof-pkg-btn" data-pkg="' + esc(p.name) + '">' + esc(p.name) + '</button><span class="version-pill mono">v' + esc(p.latest_version) + '</span>' + classBadgeHtml(classifyPackage(p)) + status + tagBadge + "</div>" +
+          '<div class="pkg-meta">' + ghLink + '<span class="mono muted" style="font-size:12px">' + Number(p.downloads || 0).toLocaleString() + " downloads</span></div>" +
           "</div>" +
           '<div class="muted" style="margin-top:4px">' + esc(p.description || "Deterministic Veyll module.") + "</div>" +
           "</div>";
@@ -1365,13 +1410,14 @@
     viewSettings.classList.remove("hidden");
     selectSettingsTab(tab || activeSettingsTab);
 
+    const hasAuth = Boolean(authConfig.public_auth_enabled && (authToken || getCookie("loom_csrf")));
     const [meRes, tokRes, sessRes, keysRes, auditRes, setRes] = await Promise.all([
-      apiFetch("/api/v1/me").catch(function () { return null; }),
-      apiFetch("/api/v1/me/tokens").catch(function () { return null; }),
-      apiFetch("/api/v1/me/sessions").catch(function () { return null; }),
-      apiFetch("/api/v1/me/keys").catch(function () { return null; }),
-      apiFetch("/api/v1/me/audit").catch(function () { return null; }),
-      apiFetch("/api/v1/users/me/settings").catch(function () { return null; })
+      hasAuth ? apiFetch("/api/v1/me").catch(function () { return null; }) : Promise.resolve(null),
+      hasAuth ? apiFetch("/api/v1/me/tokens").catch(function () { return null; }) : Promise.resolve(null),
+      hasAuth ? apiFetch("/api/v1/me/sessions").catch(function () { return null; }) : Promise.resolve(null),
+      hasAuth ? apiFetch("/api/v1/me/keys").catch(function () { return null; }) : Promise.resolve(null),
+      hasAuth ? apiFetch("/api/v1/me/audit").catch(function () { return null; }) : Promise.resolve(null),
+      hasAuth ? apiFetch("/api/v1/users/me/settings").catch(function () { return null; }) : Promise.resolve(null)
     ]);
 
     if (meRes && meRes.ok) {
@@ -1939,12 +1985,23 @@
     }).join("");
 
     const statusBadge = latest.yanked ? '<span class="badge-warn mono">▲ YANKED</span>' : '<span class="badge-ok mono">● VERIFIED</span>';
+    const gh = pkg.github_listing || null;
+    const ghRepoUrl = (gh && gh.repo_url) || pkg.repository || "";
+    const ghBar = ghRepoUrl
+      ? '<div class="pkg-meta" style="margin-bottom:8px">' +
+        '<a class="btn-ghost mono" style="text-decoration:none" href="' + esc(ghRepoUrl) + '" target="_blank" rel="noopener noreferrer">View on GitHub</a>' +
+        (gh && gh.release_tag ? '<span class="version-pill mono">' + esc(gh.release_tag) + (gh.commit_sha ? " · " + esc(gh.commit_sha.slice(0, 7)) : "") + "</span>" : "") +
+        (gh && gh.status ? '<span class="badge-ok mono">● ' + esc(gh.status === "listed" ? "Listed" : gh.status) + "</span>" : "") +
+        '<button type="button" class="btn-ghost" id="report-pkg-btn">Report</button>' +
+        "</div>"
+      : "";
 
     detailContent.className = "detail-card";
     detailContent.innerHTML =
       '<div class="pkg-head"><span class="pkg-name"><img src="assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + "</span>" +
       '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + statusBadge + '<span class="pkg-ver mono">v' + esc(latest.vers) + " · " + pkg.downloads + " installs</span></div></div>" +
       '<p class="pkg-desc">' + esc(pkg.description || "") + "</p>" +
+      ghBar +
       '<div id="pkg-owners-row" class="pill-bar" style="margin-bottom:10px"></div>' +
       '<div class="snippet-grid">' +
       '<div class="detail-cmd"><span>' + esc(addCmd) + '</span><button type="button" class="btn-ghost" id="copy-add-btn">Copy CLI</button></div>' +
@@ -1955,6 +2012,19 @@
 
     document.getElementById("copy-add-btn").addEventListener("click", function () { copyText(addCmd, this); });
     document.getElementById("copy-toml-btn").addEventListener("click", function () { copyText(tomlSnippet, this); });
+    const reportBtn = document.getElementById("report-pkg-btn");
+    if (reportBtn) {
+      reportBtn.addEventListener("click", function () {
+        openConfirmDialog("Report this package?", "Let Loom maintainers know if this package is broken, misleading, or unsafe.", "Report Package", async function () {
+          const r = await apiFetch("/api/v1/packages/report", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ package_name: pkg.name, reason: "Reported from package inspector" })
+          });
+          if (r.ok) showToast("● Thank you. Package reported for review.");
+        });
+      });
+    }
 
     const tabEls = Array.from(detailContent.querySelectorAll(".tab-btn"));
     tabEls.forEach(function (btn, idx) {
@@ -2405,11 +2475,74 @@
       document.querySelectorAll("#pub-mode-bar .seg-btn").forEach(function (b) {
         b.classList.toggle("active", b === btn);
       });
+      const pGh = document.getElementById("pub-panel-github");
+      if (pGh) pGh.classList.toggle("hidden", mode !== "github");
       document.getElementById("pub-panel-oidc").classList.toggle("hidden", mode !== "oidc");
       document.getElementById("pub-panel-pr").classList.toggle("hidden", mode !== "pr");
       document.getElementById("pub-panel-direct").classList.toggle("hidden", mode !== "direct");
     });
   });
+
+  const ghPreviewBtn = document.getElementById("gh-pub-preview-btn");
+  if (ghPreviewBtn) {
+    ghPreviewBtn.addEventListener("click", async function () {
+      const repo_url = (document.getElementById("gh-pub-repo").value || "").trim();
+      const release_tag = (document.getElementById("gh-pub-tag").value || "").trim();
+      const box = document.getElementById("gh-pub-preview-box");
+      const rec = document.getElementById("gh-pub-receipt");
+      if (rec) rec.classList.add("hidden");
+      if (box) {
+        box.classList.remove("hidden");
+        box.innerHTML = '<span class="muted mono">Checking GitHub repository &amp; veyl.toml...</span>';
+      }
+      const res = await apiFetch("/api/v1/packages/github/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_url: repo_url, release_tag: release_tag })
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (!box) return;
+      if (!res.ok) {
+        box.innerHTML = '<div class="badge-err mono">✕ Verification Failed: ' + esc(body.error || "Could not verify repository") + "</div>";
+        return;
+      }
+      const ownBadge = body.ownership_verified
+        ? '<span class="badge-ok mono">● GitHub owner verified</span>'
+        : '<span class="badge-warn mono">▲ Sign in with GitHub to verify ownership</span>';
+      box.innerHTML =
+        '<div class="pkg-head"><strong>' + esc(body.package_name) + " v" + esc(body.version) + "</strong>" + classBadgeHtml(String(body.class || "weave").toLowerCase()) + "</div>" +
+        '<div class="muted" style="margin:4px 0">' + esc(body.description || "") + "</div>" +
+        '<div class="mono" style="font-size:11px">' + ownBadge + " · " + esc(body.blake3_hash || "") + "</div>";
+    });
+  }
+
+  const ghSubmitBtn = document.getElementById("gh-pub-submit-btn");
+  if (ghSubmitBtn) {
+    ghSubmitBtn.addEventListener("click", function runGhSubmit() {
+      const repo_url = (document.getElementById("gh-pub-repo").value || "").trim();
+      const release_tag = (document.getElementById("gh-pub-tag").value || "").trim();
+      const rec = document.getElementById("gh-pub-receipt");
+      apiFetchWithSudo("/api/v1/packages/github/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_url: repo_url, release_tag: release_tag })
+      }, runGhSubmit).then(async function (res) {
+        if (!res) return;
+        const body = await res.json().catch(function () { return {}; });
+        if (!rec) return;
+        rec.classList.remove("hidden");
+        if (res.ok) {
+          const prHtml = body.pr_url ? ' · <a class="btn-link" href="' + esc(body.pr_url) + '" target="_blank" rel="noopener noreferrer">View commit</a>' : "";
+          rec.innerHTML = '<div class="badge-ok mono">● Listed ' + esc(body.package_name) + "@" + esc(body.version) + " (" + esc(body.release_tag) + ")" + prHtml + "</div>";
+          showToast("● Package listed from GitHub");
+          loadHealth();
+          loadPackages();
+        } else {
+          rec.innerHTML = '<div class="badge-err mono">✕ ' + esc(body.error || "Could not list package from GitHub") + "</div>";
+        }
+      });
+    });
+  }
 
   function openPublishDrawer() {
     publishBackdrop.classList.remove("hidden");
@@ -2524,6 +2657,10 @@
     }
     if (p === "/login/2fa" || h === "#/login/2fa") {
       showLogin2faPage();
+      return;
+    }
+    if (p === "/publish" || h === "#/publish") {
+      loadPackages().then(openPublishDrawer);
       return;
     }
     if (p === "/settings" || p.startsWith("/settings/") || h === "#/settings" || h.startsWith("#/settings/")) {

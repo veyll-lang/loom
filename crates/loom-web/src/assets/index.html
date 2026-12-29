@@ -12,6 +12,7 @@
   <meta name="color-scheme" content="dark light">
   <meta name="application-name" content="Veyll Loom">
   <meta name="apple-mobile-web-app-title" content="Veyll Loom">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0A0C10" media="(prefers-color-scheme: dark)">
@@ -675,10 +676,14 @@
 
   <div id="auth-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
   <div id="auth-modal" class="auth-modal glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="auth-modal-glow" aria-hidden="true"></div>
     <div class="drawer-head">
-      <div>
-        <h2 id="auth-modal-title">Sign In</h2>
-        <p class="muted">Veyll Loom Registry</p>
+      <div class="auth-modal-brand">
+        <img src="assets/loom-icon-dark.svg" alt="Veyll Loom" class="auth-modal-logo" id="modal-brand-logo">
+        <div>
+          <h2 id="auth-modal-title">Sign in to Veyll Loom</h2>
+          <p class="muted">Publish packages, manage your profile, and stay protected.</p>
+        </div>
       </div>
       <button type="button" class="btn-ghost" id="close-auth-btn" aria-label="Close sign in dialog">✕</button>
     </div>
@@ -690,22 +695,30 @@
       </div>
 
       <div id="auth-panel-signin" class="auth-panel">
-        <button type="button" class="btn-google auth-full" id="google-signin-btn">
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
-            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
-            <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
-            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
-          </svg>
-          <span>Sign in with Google</span>
-        </button>
+        <div class="auth-oauth-stack">
+          <button type="button" class="btn-github auth-full" id="modal-github-signin-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+              <path d="M12 0.3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.6-4-1.6-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 0.3"/>
+            </svg>
+            <span>Continue with GitHub</span>
+          </button>
+          <button type="button" class="btn-google auth-full" id="google-signin-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+              <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+        </div>
 
-        <div class="auth-divider"><span>or</span></div>
+        <div class="auth-divider"><span>or sign in with email</span></div>
 
         <div class="auth-form-grid">
           <label class="auth-field">
             <span class="auth-label">Email or Handle</span>
-            <input type="text" id="signin-identifier" class="search-input mono" placeholder="handle or you@domain.org" autocomplete="username">
+            <input type="text" id="signin-identifier" class="search-input mono" placeholder="handle or you@veyll.org" autocomplete="username">
           </label>
           <label class="auth-field">
             <span class="auth-label">Password</span>
@@ -714,22 +727,30 @@
         </div>
         <button type="button" class="btn-mint auth-full" id="password-signin-btn">Sign In</button>
         <div class="auth-footer-row">
-          <button type="button" class="btn-link" id="switch-to-signup-btn">Don't have an account? Create one</button>
+          <button type="button" class="btn-link" id="switch-to-signup-btn">New here? Create an account</button>
         </div>
       </div>
 
       <div id="auth-panel-signup" class="auth-panel hidden">
-        <button type="button" class="btn-google auth-full" id="google-signup-btn">
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
-            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
-            <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
-            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
-          </svg>
-          <span>Sign in with Google</span>
-        </button>
+        <div class="auth-oauth-stack">
+          <button type="button" class="btn-github auth-full" id="modal-github-signup-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+              <path d="M12 0.3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.6-4-1.6-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 0.3"/>
+            </svg>
+            <span>Continue with GitHub</span>
+          </button>
+          <button type="button" class="btn-google auth-full" id="google-signup-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+              <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+        </div>
 
-        <div class="auth-divider"><span>or</span></div>
+        <div class="auth-divider"><span>or create with email</span></div>
 
         <div class="auth-form-grid">
           <div class="auth-two-col">
@@ -744,7 +765,7 @@
           </div>
           <label class="auth-field">
             <span class="auth-label">Email</span>
-            <input type="email" id="signup-email" class="search-input mono" placeholder="you@domain.org" autocomplete="email">
+            <input type="email" id="signup-email" class="search-input mono" placeholder="you@veyll.org" autocomplete="email">
           </label>
           <div class="auth-two-col">
             <label class="auth-field">
@@ -764,26 +785,28 @@
       </div>
 
       <div id="auth-panel-token" class="auth-panel hidden">
+        <p class="muted" style="margin:0">Paste an access token you created in Developer Settings.</p>
         <div class="auth-form-grid">
           <label class="auth-field">
-            <span class="auth-label">Scoped API Token</span>
-            <input type="password" id="token-signin-input" class="search-input mono" placeholder="loom_tok_...">
+            <span class="auth-label">Access Token</span>
+            <input type="password" id="token-signin-input" class="search-input mono" placeholder="loom_...">
           </label>
         </div>
         <button type="button" class="btn-mint auth-full" id="token-signin-btn">Sign In with Token</button>
       </div>
 
       <div id="auth-panel-2fa" class="auth-panel hidden">
-        <p class="muted">Enter the 6-digit code from your authenticator app or a single-use recovery code.</p>
+        <p class="muted" id="modal-2fa-hint" style="margin:0">Open Google Authenticator on your phone and enter the 6-digit login code.</p>
         <div class="auth-form-grid">
           <label class="auth-field">
-            <span class="auth-label">Verification Code</span>
-            <input type="text" id="signin-2fa-code" class="search-input mono" placeholder="123456 or XXXX-XXXX" autocomplete="one-time-code">
+            <span class="auth-label" id="modal-2fa-label">6-Digit Code</span>
+            <input type="text" id="signin-2fa-code" class="search-input otp-input mono" placeholder="000000" maxlength="12" inputmode="numeric" autocomplete="one-time-code">
           </label>
         </div>
-        <button type="button" class="btn-mint auth-full" id="verify-2fa-btn">Verify &amp; Sign In</button>
-        <div class="auth-footer-row">
-          <button type="button" class="btn-link" id="cancel-2fa-btn">← Back to Sign In</button>
+        <button type="button" class="btn-mint auth-full" id="verify-2fa-btn">Verify &amp; Continue</button>
+        <div class="auth-footer-row" style="justify-content:space-between">
+          <button type="button" class="btn-link" id="modal-2fa-toggle-backup">Use a backup code instead</button>
+          <button type="button" class="btn-link" id="cancel-2fa-btn">← Back</button>
         </div>
       </div>
 
@@ -803,12 +826,34 @@
 
     <div class="drawer-body">
       <div class="segmented-bar" id="pub-mode-bar" role="group" aria-label="Publishing Mode">
-        <button type="button" class="seg-btn active" data-pub-mode="oidc">GitHub OIDC</button>
+        <button type="button" class="seg-btn active" data-pub-mode="github" id="pub-tab-github">Add from GitHub</button>
+        <button type="button" class="seg-btn" data-pub-mode="oidc">GitHub OIDC</button>
         <button type="button" class="seg-btn" data-pub-mode="pr">GitHub PR</button>
-        <button type="button" class="seg-btn" data-pub-mode="direct">Direct Upload</button>
+        <button type="button" class="seg-btn" data-pub-mode="direct" id="pub-tab-direct">Direct Upload</button>
       </div>
 
-      <section id="pub-panel-oidc" class="workbench-step glass-inner">
+      <section id="pub-panel-github" class="workbench-step glass-inner">
+        <div class="step-head"><span class="step-num mono">GH</span><h3>Add from GitHub</h3></div>
+        <p class="muted" style="margin:0">Connect your GitHub repository to list your package on Loom. We'll link directly to your GitHub release.</p>
+        <div class="auth-form-grid">
+          <label class="auth-field">
+            <span class="auth-label">GitHub Repository</span>
+            <input type="text" id="gh-pub-repo" class="search-input mono" placeholder="github.com/owner/my-package">
+          </label>
+          <label class="auth-field">
+            <span class="auth-label">Release Tag</span>
+            <input type="text" id="gh-pub-tag" class="search-input mono" placeholder="v1.0.0">
+          </label>
+        </div>
+        <div class="drawer-actions">
+          <button type="button" class="btn-ghost" id="gh-pub-preview-btn">Preview Package</button>
+          <button type="button" class="btn-mint" id="gh-pub-submit-btn">Submit to Loom</button>
+        </div>
+        <div id="gh-pub-preview-box" class="receipt-box hidden"></div>
+        <div id="gh-pub-receipt" class="receipt-box hidden"></div>
+      </section>
+
+      <section id="pub-panel-oidc" class="workbench-step glass-inner hidden">
         <div class="step-head"><span class="step-num mono">GH</span><h3>GitHub Actions Keyless OIDC</h3></div>
         <p class="muted">Generate <code>.github/workflows/loom-publish.yml</code> via <code>loom publish --init-workflow</code>:</p>
         <pre class="doc-source mono" id="pub-oidc-yaml"></pre>

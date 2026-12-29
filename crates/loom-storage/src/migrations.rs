@@ -539,6 +539,59 @@ CREATE TABLE IF NOT EXISTS audit_events (
 CREATE INDEX IF NOT EXISTS idx_audit_events_user ON audit_events(user_handle, id DESC);
 "#,
     },
+    MigrationDef {
+        version: 8,
+        name: "github_package_listings",
+        sqlite_up: r#"
+CREATE TABLE IF NOT EXISTS github_package_listings (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_handle TEXT NOT NULL,
+    package_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    class TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    license TEXT,
+    repo_url TEXT NOT NULL,
+    release_tag TEXT NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    download_url TEXT NOT NULL,
+    blake3_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'listed',
+    pr_url TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(package_name, version)
+);
+CREATE INDEX IF NOT EXISTS idx_gh_listings_user ON github_package_listings(user_handle);
+CREATE INDEX IF NOT EXISTS idx_gh_listings_pkg ON github_package_listings(package_name);
+"#,
+        sqlite_down: r#"
+DROP INDEX IF EXISTS idx_gh_listings_pkg;
+DROP INDEX IF EXISTS idx_gh_listings_user;
+DROP TABLE IF EXISTS github_package_listings;
+"#,
+        postgres_up: r#"
+CREATE TABLE IF NOT EXISTS github_package_listings (
+    id TEXT PRIMARY KEY,
+    user_handle TEXT NOT NULL,
+    package_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    class TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    license TEXT,
+    repo_url TEXT NOT NULL,
+    release_tag TEXT NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    download_url TEXT NOT NULL,
+    blake3_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'listed',
+    pr_url TEXT,
+    created_at TIMESTAMPTZ NOT NULL,
+    UNIQUE(package_name, version)
+);
+CREATE INDEX IF NOT EXISTS idx_gh_listings_user ON github_package_listings(user_handle);
+CREATE INDEX IF NOT EXISTS idx_gh_listings_pkg ON github_package_listings(package_name);
+"#,
+    },
 ];
 
 pub fn latest_migration_version() -> i64 {

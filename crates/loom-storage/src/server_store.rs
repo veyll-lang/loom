@@ -4,9 +4,10 @@ use crate::auth::{
     build_totp_uri, constant_time_eq, decrypt_secret, encrypt_secret, format_totp_manual_key,
     generate_random_token, generate_salted_recovery_codes, generate_totp_secret, glob_match,
     hash_password, render_totp_qr_svg, scope_allows, verify_eddsa_jwt, verify_password,
-    verify_salted_recovery_code, verify_totp_code, AuditLogEntry, CreatedToken, OAuthIdentity,
-    OAuthStateRecord, OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo,
-    UserAccount, UserAuditEvent, UserSessionInfo, UserSigningKey,
+    verify_salted_recovery_code, verify_totp_code, AuditLogEntry, CreatedToken,
+    GitHubPackageListing, OAuthIdentity, OAuthStateRecord, OidcExchangeResponse, OidcJwk,
+    OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount, UserAuditEvent, UserSessionInfo,
+    UserSigningKey,
 };
 use crate::blob_store::{BlobStore, BlobStoreConfig};
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
@@ -2048,7 +2049,8 @@ impl ServerStorage {
         ttl_secs: u64,
         user_agent: &str,
     ) -> Result<(String, UserAccount), StorageError> {
-        let (tok, acct, _) = self.create_user_session_full(handle, ttl_secs, user_agent, "", false)?;
+        let (tok, acct, _) =
+            self.create_user_session_full(handle, ttl_secs, user_agent, "", false)?;
         Ok((tok, acct))
     }
 
@@ -2287,9 +2289,9 @@ impl ServerStorage {
         bio: &str,
         website: &str,
     ) -> Result<UserAccount, StorageError> {
-        let current = self
-            .get_user_by_handle(current_handle)?
-            .ok_or_else(|| StorageError::NotFound(format!("user '{}' not found", current_handle)))?;
+        let current = self.get_user_by_handle(current_handle)?.ok_or_else(|| {
+            StorageError::NotFound(format!("user '{}' not found", current_handle))
+        })?;
         self.update_user_profile_full(
             current_handle,
             new_handle,
@@ -3003,7 +3005,10 @@ impl ServerStorage {
         }
         let raw_bytes = parse_ed25519_public_key_bytes(public_key)?;
         let pub_hex = hex::encode(raw_bytes);
-        let fingerprint = format!("blake3:{}", hex::encode(blake3::hash(&raw_bytes).as_bytes()));
+        let fingerprint = format!(
+            "blake3:{}",
+            hex::encode(blake3::hash(&raw_bytes).as_bytes())
+        );
         let id = generate_random_token("key_", 8);
         let created_at = utc_now_rfc3339();
         let conn = self.conn.lock().unwrap();
@@ -3028,7 +3033,10 @@ impl ServerStorage {
         })
     }
 
-    pub fn list_user_signing_keys(&self, handle: &str) -> Result<Vec<UserSigningKey>, StorageError> {
+    pub fn list_user_signing_keys(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<UserSigningKey>, StorageError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, user_handle, label, public_key, fingerprint, created_at, revoked_at
@@ -3131,13 +3139,241 @@ impl ServerStorage {
             params![&now, handle],
         )?;
         tx.execute("DELETE FROM owners WHERE owner = ?1", params![handle])?;
-        tx.execute("DELETE FROM audit_events WHERE user_handle = ?1", params![handle])?;
+        tx.execute(
+            "DELETE FROM audit_events WHERE user_handle = ?1",
+            params![handle],
+        )?;
         let deleted = tx.execute("DELETE FROM users WHERE handle = ?1", params![handle])?;
         if deleted == 0 {
             return Err(StorageError::NotFound(format!("user '{}'", handle)));
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn check_github_package_available(
+        &self,
+        user_handle: &str,
+        package_name: &str,
+        version: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let ver_exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM versions WHERE package_name = ?1 AND version = ?2",
+                params![package_name, version],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if ver_exists.is_some() {
+            return Err(StorageError::AlreadyPublished {
+                name: package_name.to_string(),
+                version: version.to_string(),
+            });
+        }
+        let mut stmt = conn.prepare("SELECT owner FROM owners WHERE target = ?1")?;
+        let owners: Vec<String> = stmt
+            .query_map(params![package_name], |r| r.get(0))?
+            .filter_map(Result::ok)
+            .collect();
+        if !owners.is_empty() && !owners.iter().any(|o| o == user_handle) {
+            return Err(StorageError::Forbidden(format!(
+                "Package name '{}' is already maintained by another developer.",
+                package_name
+            )));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_github_package_listing(
+        &self,
+        user_handle: &str,
+        package_name: &str,
+        version: &str,
+        pkg_class: PackageClass,
+        description: &str,
+        license: Option<&str>,
+        repo_url: &str,
+        release_tag: &str,
+        commit_sha: &str,
+        download_url: &str,
+        blake3_hash: &str,
+        status: &str,
+        pr_url: Option<&str>,
+        exported_constraints: Vec<String>,
+        constraint_defs: BTreeMap<String, String>,
+    ) -> Result<GitHubPackageListing, StorageError> {
+        self.check_github_package_available(user_handle, package_name, version)?;
+
+        let id = generate_random_token("ghp_", 8);
+        let now = utc_now_rfc3339();
+        let class_str = pkg_class.to_string();
+
+        let mut entry = IndexEntry {
+            name: package_name.to_string(),
+            vers: version.to_string(),
+            class: pkg_class,
+            deps: Vec::new(),
+            cksum: blake3_hash.to_string(),
+            exported_constraints,
+            constraint_defs,
+            contract_hashes: BTreeMap::new(),
+            proof_receipt_hash: None,
+            yanked: false,
+            yanked_reason: None,
+            published_at: now.clone(),
+            attestation: None,
+            tlog_index: None,
+            multisig: None,
+        };
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let tlog_entry = append_tlog_unlocked(
+            &tx,
+            TlogEventKind::Publish,
+            &format!("{}@{}", package_name, version),
+            blake3_hash,
+            None,
+        )?;
+        entry.tlog_index = Some(tlog_entry.index);
+        let entry_json = serde_json::to_string(&entry)?;
+
+        let next_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM versions WHERE package_name = ?1",
+            params![package_name],
+            |r| r.get(0),
+        )?;
+
+        tx.execute(
+            "INSERT INTO packages (name, description, license, repository, keywords_json, downloads, updated_at)
+             VALUES (?1, ?2, ?3, ?4, '[]', 0, ?5)
+             ON CONFLICT(name) DO UPDATE SET
+                 description = excluded.description,
+                 license = excluded.license,
+                 repository = excluded.repository,
+                 updated_at = excluded.updated_at",
+            params![package_name, description, license, repo_url, &now],
+        )?;
+        tx.execute(
+            "INSERT INTO versions (package_name, version, seq, index_json, cksum, yanked, published_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![package_name, version, next_seq, entry_json, blake3_hash, &now],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO owners (target, owner, role) VALUES (?1, ?2, 'maintainer')",
+            params![package_name, user_handle],
+        )?;
+        tx.execute(
+            "INSERT INTO github_package_listings (id, user_handle, package_name, version, class, description, license, repo_url, release_tag, commit_sha, download_url, blake3_hash, status, pr_url, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                &id,
+                user_handle,
+                package_name,
+                version,
+                &class_str,
+                description,
+                license,
+                repo_url,
+                release_tag,
+                commit_sha,
+                download_url,
+                blake3_hash,
+                status,
+                pr_url,
+                &now
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(GitHubPackageListing {
+            id,
+            user_handle: user_handle.to_string(),
+            package_name: package_name.to_string(),
+            version: version.to_string(),
+            class: class_str,
+            description: description.to_string(),
+            license: license.map(str::to_string),
+            repo_url: repo_url.to_string(),
+            release_tag: release_tag.to_string(),
+            commit_sha: commit_sha.to_string(),
+            download_url: download_url.to_string(),
+            blake3_hash: blake3_hash.to_string(),
+            status: status.to_string(),
+            pr_url: pr_url.map(str::to_string),
+            created_at: now,
+        })
+    }
+
+    pub fn list_github_package_listings_for_user(
+        &self,
+        user_handle: &str,
+    ) -> Result<Vec<GitHubPackageListing>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_handle, package_name, version, class, description, license, repo_url, release_tag, commit_sha, download_url, blake3_hash, status, pr_url, created_at
+             FROM github_package_listings WHERE user_handle = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![user_handle], |r| {
+            Ok(GitHubPackageListing {
+                id: r.get(0)?,
+                user_handle: r.get(1)?,
+                package_name: r.get(2)?,
+                version: r.get(3)?,
+                class: r.get(4)?,
+                description: r.get(5)?,
+                license: r.get(6)?,
+                repo_url: r.get(7)?,
+                release_tag: r.get(8)?,
+                commit_sha: r.get(9)?,
+                download_url: r.get(10)?,
+                blake3_hash: r.get(11)?,
+                status: r.get(12)?,
+                pr_url: r.get(13)?,
+                created_at: r.get(14)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_latest_github_listing_for_package(
+        &self,
+        package_name: &str,
+    ) -> Result<Option<GitHubPackageListing>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, user_handle, package_name, version, class, description, license, repo_url, release_tag, commit_sha, download_url, blake3_hash, status, pr_url, created_at
+             FROM github_package_listings WHERE package_name = ?1 ORDER BY created_at DESC LIMIT 1",
+            params![package_name],
+            |r| {
+                Ok(GitHubPackageListing {
+                    id: r.get(0)?,
+                    user_handle: r.get(1)?,
+                    package_name: r.get(2)?,
+                    version: r.get(3)?,
+                    class: r.get(4)?,
+                    description: r.get(5)?,
+                    license: r.get(6)?,
+                    repo_url: r.get(7)?,
+                    release_tag: r.get(8)?,
+                    commit_sha: r.get(9)?,
+                    download_url: r.get(10)?,
+                    blake3_hash: r.get(11)?,
+                    status: r.get(12)?,
+                    pr_url: r.get(13)?,
+                    created_at: r.get(14)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
     }
 }
 
@@ -3196,8 +3432,11 @@ fn parse_ed25519_public_key_bytes(raw: &str) -> Result<[u8; 32], StorageError> {
             return Ok(arr);
         }
     }
-    let bytes = hex::decode(trimmed)
-        .map_err(|_| StorageError::InvalidInput("Public key must be 64 hex characters or an ssh-ed25519 key.".to_string()))?;
+    let bytes = hex::decode(trimmed).map_err(|_| {
+        StorageError::InvalidInput(
+            "Public key must be 64 hex characters or an ssh-ed25519 key.".to_string(),
+        )
+    })?;
     let arr: [u8; 32] = bytes.try_into().map_err(|_| {
         StorageError::InvalidInput("Ed25519 public key must be 32 bytes.".to_string())
     })?;

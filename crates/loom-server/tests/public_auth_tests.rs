@@ -15,10 +15,16 @@ fn test_aead_qr_pkce_and_oauth_linking_guards() {
     let dec = decrypt_secret(&master, &enc).unwrap();
     assert_eq!(dec, "JBSWY3DPEHPK3PXP");
 
-    let qr = render_totp_qr_svg("otpauth://totp/Veyll%20Loom:alice?secret=JBSWY3DPEHPK3PXP&issuer=Veyll%20Loom").unwrap();
+    let qr = render_totp_qr_svg(
+        "otpauth://totp/Veyll%20Loom:alice?secret=JBSWY3DPEHPK3PXP&issuer=Veyll%20Loom",
+    )
+    .unwrap();
     assert!(qr.contains("<svg"));
     assert!(qr.contains("<path"));
-    assert_eq!(format_totp_manual_key("JBSWY3DPEHPK3PXP"), "JBSW Y3DP EHPK 3PXP");
+    assert_eq!(
+        format_totp_manual_key("JBSWY3DPEHPK3PXP"),
+        "JBSW Y3DP EHPK 3PXP"
+    );
 
     let (verifier, challenge) = generate_pkce_verifier_and_challenge();
     assert!(!verifier.is_empty());
@@ -77,9 +83,17 @@ fn test_aead_qr_pkce_and_oauth_linking_guards() {
             Some(&acct.handle),
         )
         .unwrap();
-    assert_eq!(storage.list_oauth_identities(&acct.handle).unwrap().len(), 2);
-    storage.unlink_oauth_identity(&acct.handle, "google").unwrap();
-    assert_eq!(storage.list_oauth_identities(&acct.handle).unwrap().len(), 1);
+    assert_eq!(
+        storage.list_oauth_identities(&acct.handle).unwrap().len(),
+        2
+    );
+    storage
+        .unlink_oauth_identity(&acct.handle, "google")
+        .unwrap();
+    assert_eq!(
+        storage.list_oauth_identities(&acct.handle).unwrap().len(),
+        1
+    );
 }
 
 #[test]
@@ -269,4 +283,174 @@ fn test_public_auth_2fa_sudo_csrf_tokens_keys_and_profile_e2e() {
     assert_eq!(del_tok.status(), 200);
 
     handle.shutdown();
+}
+
+#[test]
+fn test_github_backed_publishing_preview_submit_and_no_direct_uploads() {
+    // Local mock GitHub API & Raw server
+    let mock_gh = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mock_addr = match mock_gh.server_addr() {
+        tiny_http::ListenAddr::IP(sa) => sa,
+        #[allow(unreachable_patterns)]
+        _ => unreachable!(),
+    };
+    let mock_base = format!("http://{}", mock_addr);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = std::sync::Arc::clone(&stop);
+
+    let gh_thread = std::thread::spawn(move || {
+        while !stop_clone.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Ok(Some(req)) = mock_gh.recv_timeout(std::time::Duration::from_millis(50)) {
+                let url = req.url().to_string();
+                let resp = if url == "/repos/gh_alice/pure-knot" {
+                    tiny_http::Response::from_string(
+                        r#"{"name":"pure-knot","private":false,"owner":{"login":"gh_alice"}}"#,
+                    )
+                    .with_header(
+                        tiny_http::Header::from_bytes(
+                            &b"Content-Type"[..],
+                            &b"application/json"[..],
+                        )
+                        .unwrap(),
+                    )
+                } else if url == "/repos/gh_alice/pure-knot/commits/v1.0.0" {
+                    tiny_http::Response::from_string(r#"{"sha":"deadbeef1234567890abcdef"}"#)
+                        .with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Type"[..],
+                                &b"application/json"[..],
+                            )
+                            .unwrap(),
+                        )
+                } else if url == "/repos/gh_alice/pure-knot/releases/tags/v1.0.0" {
+                    tiny_http::Response::from_string(r#"{"tag_name":"v1.0.0","assets":[]}"#)
+                        .with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Type"[..],
+                                &b"application/json"[..],
+                            )
+                            .unwrap(),
+                        )
+                } else if url == "/gh_alice/pure-knot/v1.0.0/veyl.toml" {
+                    tiny_http::Response::from_string(
+                        r#"[package]
+name = "pure-knot"
+version = "1.0.0"
+class = "knot"
+description = "Pure constraint knot from GitHub"
+license = "MIT"
+"#,
+                    )
+                } else {
+                    tiny_http::Response::from_string("not found")
+                        .with_status_code(tiny_http::StatusCode(404))
+                };
+                let _ = req.respond(resp);
+            }
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let handle = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir: tmp.path().to_path_buf(),
+        auth_mode: AuthMode::Public,
+        auth_rate_limit_per_min: 0,
+        github_api_base: Some(mock_base.clone()),
+        github_raw_base: Some(mock_base),
+        ..Default::default()
+    })
+    .unwrap();
+    let base = handle.base_url();
+
+    // Register user matching repo owner `gh_alice`
+    let reg_res: serde_json::Value = ureq::post(&format!("{}/api/v1/auth/register", base))
+        .send_json(serde_json::json!({
+            "handle": "gh_alice",
+            "email": "gh_alice@veyll.org",
+            "name": "GH Alice",
+            "password": "password1234"
+        }))
+        .unwrap()
+        .into_body()
+        .read_json()
+        .unwrap();
+    let tok = reg_res["token"].as_str().unwrap();
+
+    // Direct tarball upload is rejected in AuthMode::Public
+    let direct_res = ureq::put(&format!("{}/api/v1/packages/publish", base))
+        .header("Authorization", &format!("Bearer {}", tok))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send(b"fake-tarball")
+        .unwrap();
+    assert_eq!(direct_res.status(), 403);
+
+    // Preview GitHub package
+    let prev: serde_json::Value = ureq::post(&format!("{}/api/v1/packages/github/preview", base))
+        .header("Authorization", &format!("Bearer {}", tok))
+        .send_json(serde_json::json!({
+            "repo_url": "github.com/gh_alice/pure-knot",
+            "release_tag": "v1.0.0"
+        }))
+        .unwrap()
+        .into_body()
+        .read_json()
+        .unwrap();
+    assert_eq!(prev["package_name"], "pure-knot");
+    assert_eq!(prev["version"], "1.0.0");
+    assert_eq!(prev["class"], "knot");
+    assert_eq!(prev["ownership_verified"], true);
+    assert_eq!(prev["available"], true);
+    assert!(prev["blake3_hash"].as_str().unwrap().starts_with("blake3:"));
+
+    // Submit GitHub package
+    let sub: serde_json::Value = ureq::post(&format!("{}/api/v1/packages/github/submit", base))
+        .header("Authorization", &format!("Bearer {}", tok))
+        .send_json(serde_json::json!({
+            "repo_url": "https://github.com/gh_alice/pure-knot",
+            "release_tag": "v1.0.0"
+        }))
+        .unwrap()
+        .into_body()
+        .read_json()
+        .unwrap();
+    assert_eq!(sub["package_name"], "pure-knot");
+    assert_eq!(sub["status"], "listed");
+    assert_eq!(sub["commit_sha"], "deadbeef1234567890abcdef");
+
+    // Verify zero tarball blobs were stored on disk
+    let blobs_count = std::fs::read_dir(tmp.path().join("blobs"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(blobs_count, 0);
+
+    // Duplicate submission is rejected
+    let dup = ureq::post(&format!("{}/api/v1/packages/github/submit", base))
+        .header("Authorization", &format!("Bearer {}", tok))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send_json(serde_json::json!({
+            "repo_url": "gh_alice/pure-knot",
+            "release_tag": "v1.0.0"
+        }))
+        .unwrap();
+    assert_eq!(dup.status(), 409);
+
+    // GET /api/v1/me/packages returns listing
+    let mine: Vec<serde_json::Value> = ureq::get(&format!("{}/api/v1/me/packages", base))
+        .header("Authorization", &format!("Bearer {}", tok))
+        .call()
+        .unwrap()
+        .into_body()
+        .read_json()
+        .unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0]["package_name"], "pure-knot");
+
+    handle.shutdown();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = gh_thread.join();
 }

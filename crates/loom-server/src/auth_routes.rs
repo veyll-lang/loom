@@ -67,7 +67,7 @@ pub fn extract_header(req: &Request, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn extract_session_or_bearer(req: &Request) -> Option<(String, bool)> {
+pub(crate) fn extract_session_or_bearer(req: &Request) -> Option<(String, bool)> {
     if let Some(tok) = extract_bearer(req) {
         if !tok.is_empty() {
             return Some((tok.to_string(), false));
@@ -158,7 +158,11 @@ pub fn clear_session_cookies(
 ) -> Response<Cursor<Vec<u8>>> {
     let sec = if is_https { "; Secure" } else { "" };
     for name in ["loom_session", "loom_csrf", "loom_2fa_pending"] {
-        let http_only = if name == "loom_csrf" { "" } else { "; HttpOnly" };
+        let http_only = if name == "loom_csrf" {
+            ""
+        } else {
+            "; HttpOnly"
+        };
         let c = format!(
             "{}=;{} SameSite=Lax; Path=/; Max-Age=0{}",
             name, http_only, sec
@@ -177,7 +181,7 @@ pub fn redirect_response(location: &str) -> Response<Cursor<Vec<u8>>> {
         .with_header(hdr)
 }
 
-fn read_body_string(req: &mut Request) -> Result<String, Response<Cursor<Vec<u8>>>> {
+pub(crate) fn read_body_string(req: &mut Request) -> Result<String, Response<Cursor<Vec<u8>>>> {
     let mut body = String::new();
     req.as_reader()
         .read_to_string(&mut body)
@@ -185,11 +189,14 @@ fn read_body_string(req: &mut Request) -> Result<String, Response<Cursor<Vec<u8>
     Ok(body)
 }
 
-fn authenticate_cookie_or_bearer(
+type AuthSessionResult =
+    Result<(String, UserAccount, SessionMeta, bool), Response<Cursor<Vec<u8>>>>;
+
+pub(crate) fn authenticate_cookie_or_bearer(
     req: &Request,
     storage: &ServerStorage,
     check_csrf_on_mutation: bool,
-) -> Result<(String, UserAccount, SessionMeta, bool), Response<Cursor<Vec<u8>>>> {
+) -> AuthSessionResult {
     let Some((tok, is_cookie)) = extract_session_or_bearer(req) else {
         return Err(json_error(401, "Please sign in to continue."));
     };
@@ -231,20 +238,6 @@ pub fn require_sudo(
         return Err(Response::from_string(body)
             .with_status_code(StatusCode(403))
             .with_header(hdr));
-    }
-    Ok(())
-}
-
-pub fn check_publish_session_sudo(
-    req: &Request,
-    storage: &ServerStorage,
-) -> Result<(), Response<Cursor<Vec<u8>>>> {
-    if let Some((tok, is_cookie)) = extract_session_or_bearer(req) {
-        if is_cookie || tok.starts_with("loom_sess_") {
-            if let Ok((acct, meta)) = storage.authenticate_user_session_detail(&tok) {
-                require_sudo(&acct, &meta)?;
-            }
-        }
     }
     Ok(())
 }
@@ -336,6 +329,10 @@ pub fn handle_public_route(
     }
     let storage = ctx.storage;
     let is_https = is_https_request(req, ctx.public_url);
+
+    if let Some(resp) = crate::github_publish::handle_github_publish_route(req, ctx, method, path) {
+        return Some(resp);
+    }
 
     // GET /auth/google/start
     if *method == Method::Get && path == "/auth/google/start" {
@@ -515,7 +512,12 @@ pub fn handle_public_route(
                     "Signed in with Google",
                 );
                 let resp = redirect_response(&st.return_to);
-                return Some(set_session_cookies(resp, &raw_tok, &meta.csrf_token, is_https));
+                return Some(set_session_cookies(
+                    resp,
+                    &raw_tok,
+                    &meta.csrf_token,
+                    is_https,
+                ));
             }
             Err(_) => return Some(redirect_response("/login?error=session_create")),
         }
@@ -638,8 +640,15 @@ pub fn handle_public_route(
             if let Ok(emails) = emails_r.into_body().read_json::<Vec<serde_json::Value>>() {
                 if let Some(best) = emails
                     .iter()
-                    .find(|e| e["primary"].as_bool() == Some(true) && e["verified"].as_bool() == Some(true))
-                    .or_else(|| emails.iter().find(|e| e["verified"].as_bool() == Some(true)))
+                    .find(|e| {
+                        e["primary"].as_bool() == Some(true)
+                            && e["verified"].as_bool() == Some(true)
+                    })
+                    .or_else(|| {
+                        emails
+                            .iter()
+                            .find(|e| e["verified"].as_bool() == Some(true))
+                    })
                 {
                     if let Some(em) = best["email"].as_str() {
                         primary_email = em.to_string();
@@ -697,7 +706,12 @@ pub fn handle_public_route(
                     "Signed in with GitHub",
                 );
                 let resp = redirect_response(&st.return_to);
-                return Some(set_session_cookies(resp, &raw_tok, &meta.csrf_token, is_https));
+                return Some(set_session_cookies(
+                    resp,
+                    &raw_tok,
+                    &meta.csrf_token,
+                    is_https,
+                ));
             }
             Err(_) => return Some(redirect_response("/login?error=session_create")),
         }
@@ -716,7 +730,8 @@ pub fn handle_public_route(
     }
 
     // POST /auth/2fa/verify or /api/v1/auth/2fa/verify
-    if *method == Method::Post && (path == "/auth/2fa/verify" || path == "/api/v1/auth/2fa/verify") {
+    if *method == Method::Post && (path == "/auth/2fa/verify" || path == "/api/v1/auth/2fa/verify")
+    {
         let body = match read_body_string(req) {
             Ok(b) => b,
             Err(r) => return Some(r),
@@ -778,10 +793,13 @@ pub fn handle_public_route(
             Ok(v) => v,
             Err(r) => return Some(r),
         };
-        let identities = storage.list_oauth_identities(&acct.handle).unwrap_or_default();
+        let identities = storage
+            .list_oauth_identities(&acct.handle)
+            .unwrap_or_default();
         let scopes = storage.scopes_owned_by(&acct.handle).unwrap_or_default();
         let packages = storage.packages_owned_by(&acct.handle).unwrap_or_default();
-        let sudo_active = !acct.totp_enabled || is_sudo_fresh(meta.sudo_verified_at.as_deref(), 600);
+        let sudo_active =
+            !acct.totp_enabled || is_sudo_fresh(meta.sudo_verified_at.as_deref(), 600);
         return Some(json_ok(&serde_json::json!({
             "user": acct,
             "profile": account_to_profile(&acct),
@@ -875,7 +893,10 @@ pub fn handle_public_route(
                 Err(e) => return Some(storage_err_response(e)),
             }
         } else if let Some(pw) = parsed.password.as_deref() {
-            if storage.authenticate_user_password(&acct.handle, pw).is_err() {
+            if storage
+                .authenticate_user_password(&acct.handle, pw)
+                .is_err()
+            {
                 return Some(json_error(401, "Incorrect password."));
             }
         }
@@ -901,7 +922,9 @@ pub fn handle_public_route(
             Ok(v) => v,
             Err(r) => return Some(r),
         };
-        let identities = storage.list_oauth_identities(&acct.handle).unwrap_or_default();
+        let identities = storage
+            .list_oauth_identities(&acct.handle)
+            .unwrap_or_default();
         if !identities.iter().any(|i| i.provider == "google") {
             return Some(json_error(
                 400,
@@ -932,13 +955,14 @@ pub fn handle_public_route(
                 m = meta,
                 p = payload
             );
-            let res = ureq::post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart")
-                .header("Authorization", &format!("Bearer {}", access_token))
-                .header(
-                    "Content-Type",
-                    &format!("multipart/related; boundary={}", boundary),
-                )
-                .send(multipart.as_bytes());
+            let res =
+                ureq::post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart")
+                    .header("Authorization", &format!("Bearer {}", access_token))
+                    .header(
+                        "Content-Type",
+                        &format!("multipart/related; boundary={}", boundary),
+                    )
+                    .send(multipart.as_bytes());
             drive_synced = res.is_ok();
         }
         match storage.mark_google_synced(&acct.handle) {
@@ -964,9 +988,15 @@ pub fn handle_public_route(
             Ok(v) => v,
             Err(r) => return Some(r),
         };
-        let identities = storage.list_oauth_identities(&acct.handle).unwrap_or_default();
-        let keys = storage.list_user_signing_keys(&acct.handle).unwrap_or_default();
-        let audit = storage.list_user_audit_events(&acct.handle, 200).unwrap_or_default();
+        let identities = storage
+            .list_oauth_identities(&acct.handle)
+            .unwrap_or_default();
+        let keys = storage
+            .list_user_signing_keys(&acct.handle)
+            .unwrap_or_default();
+        let audit = storage
+            .list_user_audit_events(&acct.handle, 200)
+            .unwrap_or_default();
         let packages = storage.packages_owned_by(&acct.handle).unwrap_or_default();
         return Some(json_ok(&serde_json::json!({
             "account": acct,
@@ -1153,17 +1183,19 @@ pub fn handle_public_route(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            return Some(match storage.revoke_other_user_sessions(&acct.handle, &tok) {
-                Ok(n) => {
-                    let _ = storage.append_user_audit_event(
-                        &acct.handle,
-                        "sessions.revoked_others",
-                        &format!("Signed out {} other device(s)", n),
-                    );
-                    json_ok(&serde_json::json!({ "revoked": n }))
-                }
-                Err(e) => storage_err_response(e),
-            });
+            return Some(
+                match storage.revoke_other_user_sessions(&acct.handle, &tok) {
+                    Ok(n) => {
+                        let _ = storage.append_user_audit_event(
+                            &acct.handle,
+                            "sessions.revoked_others",
+                            &format!("Signed out {} other device(s)", n),
+                        );
+                        json_ok(&serde_json::json!({ "revoked": n }))
+                    }
+                    Err(e) => storage_err_response(e),
+                },
+            );
         }
     }
     if *method == Method::Delete {
@@ -1271,7 +1303,10 @@ pub fn handle_public_route(
                     })
                     .unwrap_or(false);
                 if !owns {
-                    return Some(json_error(403, "You can only remove your own access tokens."));
+                    return Some(json_error(
+                        403,
+                        "You can only remove your own access tokens.",
+                    ));
                 }
                 return Some(match storage.revoke_token(tid) {
                     Ok(info) => {
@@ -1401,6 +1436,36 @@ pub fn handle_public_route(
                 } else {
                     ((proven as f64 / packages.len() as f64) * 1000.0).round() / 10.0
                 };
+                let enriched_packages: Vec<serde_json::Value> = packages
+                    .iter()
+                    .map(|p| {
+                        let mut v = serde_json::to_value(p).unwrap_or(serde_json::Value::Null);
+                        if let Ok(Some(gh)) = storage.get_latest_github_listing_for_package(&p.name)
+                        {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.insert("repo_url".to_string(), serde_json::json!(gh.repo_url));
+                                obj.insert(
+                                    "release_tag".to_string(),
+                                    serde_json::json!(gh.release_tag),
+                                );
+                                obj.insert(
+                                    "commit_sha".to_string(),
+                                    serde_json::json!(gh.commit_sha),
+                                );
+                                obj.insert(
+                                    "download_url".to_string(),
+                                    serde_json::json!(gh.download_url),
+                                );
+                                obj.insert(
+                                    "listing_status".to_string(),
+                                    serde_json::json!(gh.status),
+                                );
+                                obj.insert("pr_url".to_string(), serde_json::json!(gh.pr_url));
+                            }
+                        }
+                        v
+                    })
+                    .collect();
                 return Some(json_ok(&serde_json::json!({
                     "handle": account.handle,
                     "name": account.name,
@@ -1417,7 +1482,7 @@ pub fn handle_public_route(
                     "total_downloads": total_downloads,
                     "verified_proof_rate": verified_proof_rate,
                     "package_count": packages.len(),
-                    "packages": packages,
+                    "packages": enriched_packages,
                     "created_at": account.created_at,
                 })));
             }
