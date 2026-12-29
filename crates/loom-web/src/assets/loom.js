@@ -195,6 +195,9 @@
       if (el.classList.contains("open")) close(); else open();
     });
 
+    menu.addEventListener("click", function (e) { e.stopPropagation(); });
+    menu.addEventListener("mousedown", function (e) { e.stopPropagation(); });
+
     items.forEach(function (item) {
       item.addEventListener("click", function (e) {
         e.stopPropagation();
