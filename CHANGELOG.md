@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-29
+
+### Fixed
+- **Windows `loom self-update` Binary Replacement (`scripts/loomup.ps1`):** Staged running `loom.exe` and `loom-server.exe` to `.old` before copying updated binaries so `loom self-update` no longer fails with `Access is denied` / `being used by another process`.
+- **Default Registry & Portal URLs (`loom-core`, `loom-resolver`, `loom`):** Replaced all remaining `https://loom.veyll.org` defaults with `https://loom-ahzk.onrender.com` (registry/API/OIDC) and `https://veyll-lang.github.io/loom` (SBOM/SARIF URIs).
+
 ## [1.0.3] - 2026-12-29
 
 ### Fixed
