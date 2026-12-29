@@ -70,7 +70,10 @@ impl Default for ServerConfig {
         let auth_mode = env_or_dotenv("LOOM_AUTH_MODE")
             .map(|s| AuthMode::parse(&s))
             .unwrap_or_else(|| {
-                if std::env::var("RENDER").is_ok() {
+                if std::env::var("RENDER").is_ok()
+                    || std::env::var("RENDER_EXTERNAL_URL").is_ok()
+                    || std::env::var("PORT").is_ok()
+                {
                     AuthMode::Public
                 } else {
                     AuthMode::Disabled

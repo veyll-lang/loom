@@ -302,8 +302,11 @@ fn url_encode(s: &str) -> String {
 }
 
 fn base_origin_for_request(req: &Request, ctx: &RequestContext<'_>) -> String {
-    if let Some(pu) = ctx.public_url.map(str::trim).filter(|s| !s.is_empty()) {
-        return pu.trim_end_matches('/').to_string();
+    if let Ok(ext) = std::env::var("RENDER_EXTERNAL_URL") {
+        let trimmed = ext.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
     }
     let host = extract_header(req, "Host").unwrap_or_else(|| "127.0.0.1:7420".to_string());
     let scheme = if is_https_request(req, ctx.public_url) {
@@ -312,6 +315,43 @@ fn base_origin_for_request(req: &Request, ctx: &RequestContext<'_>) -> String {
         "http"
     };
     format!("{}://{}", scheme, host)
+}
+
+fn frontend_redirect_url(ctx: &RequestContext<'_>, path: &str) -> String {
+    match ctx.public_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pu) => {
+            let base = pu.trim_end_matches('/');
+            let p = path.trim_start_matches('/');
+            if p.is_empty() {
+                format!("{}/", base)
+            } else {
+                format!("{}/#/{}", base, p)
+            }
+        }
+        None => path.to_string(),
+    }
+}
+
+fn oauth_success_redirect(ctx: &RequestContext<'_>, return_to: &str, raw_tok: &str) -> String {
+    match ctx.public_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pu) => format!(
+            "{}/#loom_token={}",
+            pu.trim_end_matches('/'),
+            url_encode(raw_tok)
+        ),
+        None => return_to.to_string(),
+    }
+}
+
+fn oauth_2fa_redirect(ctx: &RequestContext<'_>, challenge: &str) -> String {
+    match ctx.public_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pu) => format!(
+            "{}/#loom_2fa={}",
+            pu.trim_end_matches('/'),
+            url_encode(challenge)
+        ),
+        None => "/login/2fa".to_string(),
+    }
 }
 
 /// Handle public-registry auth, OAuth, 2FA, settings, and developer profile routes.
@@ -492,12 +532,15 @@ pub fn handle_public_route(
                 "account.linked",
                 "Connected Google account",
             );
-            return Some(redirect_response("/settings/account?connected=google"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/settings/account?connected=google",
+            )));
         }
 
         if account.totp_enabled {
             if let Ok(chal) = storage.create_2fa_challenge(&account.handle) {
-                let resp = redirect_response("/login/2fa");
+                let resp = redirect_response(&oauth_2fa_redirect(ctx, &chal));
                 return Some(set_pending_2fa_cookie(resp, &chal, is_https));
             }
         }
@@ -511,7 +554,7 @@ pub fn handle_public_route(
                     "auth.signin",
                     "Signed in with Google",
                 );
-                let resp = redirect_response(&st.return_to);
+                let resp = redirect_response(&oauth_success_redirect(ctx, &st.return_to, &raw_tok));
                 return Some(set_session_cookies(
                     resp,
                     &raw_tok,
@@ -519,7 +562,12 @@ pub fn handle_public_route(
                     is_https,
                 ));
             }
-            Err(_) => return Some(redirect_response("/login?error=session_create")),
+            Err(_) => {
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    "/login?error=session_create",
+                )))
+            }
         }
     }
 
@@ -686,12 +734,15 @@ pub fn handle_public_route(
                 "account.linked",
                 "Connected GitHub account",
             );
-            return Some(redirect_response("/settings/account?connected=github"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/settings/account?connected=github",
+            )));
         }
 
         if account.totp_enabled {
             if let Ok(chal) = storage.create_2fa_challenge(&account.handle) {
-                let resp = redirect_response("/login/2fa");
+                let resp = redirect_response(&oauth_2fa_redirect(ctx, &chal));
                 return Some(set_pending_2fa_cookie(resp, &chal, is_https));
             }
         }
@@ -705,7 +756,7 @@ pub fn handle_public_route(
                     "auth.signin",
                     "Signed in with GitHub",
                 );
-                let resp = redirect_response(&st.return_to);
+                let resp = redirect_response(&oauth_success_redirect(ctx, &st.return_to, &raw_tok));
                 return Some(set_session_cookies(
                     resp,
                     &raw_tok,
@@ -713,7 +764,12 @@ pub fn handle_public_route(
                     is_https,
                 ));
             }
-            Err(_) => return Some(redirect_response("/login?error=session_create")),
+            Err(_) => {
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    "/login?error=session_create",
+                )))
+            }
         }
     }
 

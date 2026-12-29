@@ -18,6 +18,7 @@ COPY --from=builder /app/target/release/loom-server /usr/local/bin/loom-server
 
 RUN mkdir -p /data
 ENV LOOM_DATA_DIR=/data
+ENV LOOM_AUTH_MODE=public
 EXPOSE 10000
 
 ENTRYPOINT ["loom-server"]

@@ -515,6 +515,20 @@
   };
 
   async function loadAuthConfigAndCallback() {
+    const h = window.location.hash || "";
+    if (h.indexOf("#loom_token=") === 0) {
+      const tok = decodeURIComponent(h.slice("#loom_token=".length));
+      if (tok) {
+        authToken = tok;
+        localStorage.setItem("loom_auth_token", tok);
+      }
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
+    } else if (h.indexOf("#loom_2fa=") === 0) {
+      pending2faChallenge = decodeURIComponent(h.slice("#loom_2fa=".length));
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
+      openAuthModal("2fa");
+    }
+
     try {
       const r = await apiFetch("/api/v1/auth/config");
       if (r.ok && (r.headers.get("content-type") || "").includes("application/json")) {
