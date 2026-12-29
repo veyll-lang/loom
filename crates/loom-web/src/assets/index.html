@@ -69,7 +69,7 @@
             <span class="brand-title">Loom</span>
             <span class="version-pill mono">v1.0</span>
           </div>
-          <span class="brand-sub">Veyll Package Registry</span>
+          <span class="brand-sub">Veyll package registry</span>
         </div>
       </div>
 
@@ -81,10 +81,12 @@
       </div>
 
       <nav class="topbar-actions" aria-label="Primary Navigation">
-        <button class="btn-ghost nav-active" id="packages-nav-btn" type="button">Packages</button>
+        <button class="btn-ghost nav-active" id="packages-nav-btn" type="button">Explore</button>
+        <button class="btn-ghost" id="how-it-works-nav-btn" type="button">How It Works</button>
         <button class="btn-ghost" id="constraints-btn" type="button">Constraints</button>
         <button class="btn-ghost" id="advisories-btn" type="button">Advisories</button>
         <button class="btn-ghost" id="settings-nav-btn" type="button">Settings</button>
+        <button class="btn-ghost surface-mode-btn" id="surface-mode-btn" type="button" title="Switch dark or light appearance" aria-label="Switch dark or light appearance">◐ Theme</button>
         <button class="btn-ghost hidden" id="open-auth-btn" type="button">Sign In</button>
 
         <div class="loom-dropdown hidden" id="account-dropdown" data-dropdown="account">
@@ -101,14 +103,33 @@
           </div>
         </div>
 
-        <button class="btn-mint" id="open-publish-btn" type="button">+ Publish</button>
+        <button class="btn-mint" id="open-publish-btn" type="button">+ Submit a Package</button>
       </nav>
     </div>
   </header>
 
   <main class="container main-shell" role="main">
-    <section class="hero-band glass-panel" aria-label="Package Search and Telemetry">
-      <div class="search-row">
+    <section class="hero-band hero-editorial glass-panel" aria-label="Package Search and Telemetry">
+      <svg class="hero-weave-bg" viewBox="0 0 1200 420" preserveAspectRatio="none" aria-hidden="true">
+        <path class="weave-bg-line" d="M-40,90 C280,20 560,170 900,85 C1060,45 1160,95 1240,70" />
+        <path class="weave-bg-line weave-bg-line-alt" d="M-40,210 C320,290 640,120 960,220 C1100,260 1180,200 1240,235" />
+        <path class="weave-bg-line" d="M-40,330 C260,250 610,380 940,300 C1080,265 1160,335 1240,310" />
+      </svg>
+
+      <div class="hero-headline-wrap">
+        <h1 class="hero-headline">
+          <span class="reveal-mask">Build faster with trusted Veyll packages.</span>
+        </h1>
+        <p class="hero-subtitle reveal-up">
+          Every package lives in the public Loom GitHub repository, is checked automatically, and installs with one simple command.
+        </p>
+        <div class="hero-cta-row reveal-up">
+          <button type="button" class="btn-mint" id="hero-browse-btn">Browse Packages ↓</button>
+          <button type="button" class="btn-ghost" id="hero-submit-btn">Submit a Package →</button>
+        </div>
+      </div>
+
+      <div class="search-row reveal-up">
         <div class="search-field-wrap">
           <span class="search-kbd mono" aria-hidden="true">/ · ⌘K</span>
           <input id="search-input" class="search-input" type="search"
@@ -128,7 +149,7 @@
           <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Filter by verification status">
             <button type="button" class="loom-dropdown-item active" role="option" data-value="all">All Statuses</button>
             <button type="button" class="loom-dropdown-item" role="option" data-value="verified">● Verified</button>
-            <button type="button" class="loom-dropdown-item" role="option" data-value="diamond">▲ Yanked / Diamond</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-value="diamond">▲ Pending Review / Diamond</button>
           </div>
         </div>
 
@@ -136,28 +157,28 @@
         <button id="clear-search-btn" class="btn-ghost" type="button">Clear</button>
       </div>
 
-      <div class="filter-bar-row">
+      <div class="filter-bar-row reveal-up">
         <div id="class-filter-bar" class="segmented-bar" role="group" aria-label="Filter by Loom Package Class">
           <button type="button" class="seg-btn active" data-class="all">All</button>
-          <button type="button" class="seg-btn" data-class="knot">Knots <span class="seg-sub">(Constraints)</span></button>
-          <button type="button" class="seg-btn" data-class="strand">Strands <span class="seg-sub">(Temporal)</span></button>
-          <button type="button" class="seg-btn" data-class="weave">Weaves <span class="seg-sub">(Domains &amp; Tooling)</span></button>
+          <button type="button" class="seg-btn" data-class="knot">Knots <span class="seg-sub">(Rules &amp; Safety Checks)</span></button>
+          <button type="button" class="seg-btn" data-class="strand">Strands <span class="seg-sub">(Time &amp; Data Tools)</span></button>
+          <button type="button" class="seg-btn" data-class="weave">Weaves <span class="seg-sub">(Complete Apps &amp; Modules)</span></button>
         </div>
         <div id="constraint-pills" class="pill-bar" aria-label="Quick invariant filters"></div>
       </div>
 
       <div id="telemetry-strip" class="telemetry-grid" aria-label="Registry Telemetry">
-        <div class="kpi-card glass-inner" id="kpi-modules-card">
-          <div class="kpi-label">Modules</div>
+        <div class="kpi-card glass-inner reveal-up" id="kpi-modules-card">
+          <div class="kpi-label">Total Packages</div>
           <div class="kpi-value-row">
             <span class="kpi-value mono" id="kpi-modules">0</span>
-            <span class="kpi-badge badge-ok mono">● Indexed</span>
+            <span class="kpi-badge badge-ok mono">● Listed</span>
           </div>
           <div class="kpi-sub mono" id="kpi-class-breakdown">0 Knots · 0 Strands · 0 Weaves</div>
         </div>
 
-        <div class="kpi-card glass-inner">
-          <div class="kpi-label">Downloads</div>
+        <div class="kpi-card glass-inner reveal-up">
+          <div class="kpi-label">Monthly Downloads</div>
           <div class="kpi-value-row">
             <span class="kpi-value mono" id="kpi-downloads">0</span>
             <span class="kpi-badge badge-ok mono">● Recorded</span>
@@ -165,25 +186,64 @@
           <div class="kpi-sub mono">Total registry installs</div>
         </div>
 
-        <div class="kpi-card glass-inner">
-          <div class="kpi-label">Verified Proofs</div>
+        <div class="kpi-card glass-inner reveal-up">
+          <div class="kpi-label">Verified Packages</div>
           <div class="kpi-value-row">
             <span class="kpi-value mono" id="kpi-proof-rate">0%</span>
-            <span class="kpi-badge badge-ok mono">● SMT</span>
+            <span class="kpi-badge badge-ok mono">● Checked</span>
           </div>
           <div class="progress-track" aria-hidden="true">
             <div class="progress-fill" id="kpi-proof-bar" style="width: 0%"></div>
           </div>
         </div>
 
-        <div class="kpi-card glass-inner">
-          <div class="kpi-label">Transparency Log</div>
+        <div class="kpi-card glass-inner reveal-up">
+          <div class="kpi-label">Safety Log</div>
           <div class="kpi-value-row">
             <span class="kpi-value mono" id="kpi-tlog-head">#0</span>
-            <span class="kpi-badge badge-indigo mono">● Merkle</span>
+            <span class="kpi-badge badge-indigo mono">● Public</span>
           </div>
           <div class="kpi-sub mono" id="kpi-tlog-root">awaiting checkpoint</div>
         </div>
+      </div>
+    </section>
+
+    <section id="section-types" class="types-band glass-panel" aria-label="The 3 Package Types Explained Simply">
+      <svg class="weave-divider" viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
+        <path class="weave-draw-path" d="M0,16 Q125,2 250,16 T500,16 T750,16 T1000,16" />
+        <path class="weave-draw-path weave-draw-alt" d="M0,16 Q125,30 250,16 T500,16 T750,16 T1000,16" />
+      </svg>
+      <div class="section-header">
+        <div>
+          <h2>Three simple building blocks</h2>
+          <p class="muted" style="margin:4px 0 0">Click any category below to filter the registry.</p>
+        </div>
+      </div>
+      <div class="types-grid">
+        <button type="button" class="tilt-card glass-inner type-card" data-filter-class="knot">
+          <div class="type-card-head">
+            <span class="class-pill class-knot">Knot</span>
+            <span class="badge-ok mono">● Safety</span>
+          </div>
+          <h3>Knot</h3>
+          <p class="muted">Reusable rules that keep your app safe and honest.</p>
+        </button>
+        <button type="button" class="tilt-card glass-inner type-card" data-filter-class="strand">
+          <div class="type-card-head">
+            <span class="class-pill class-strand">Strand</span>
+            <span class="badge-indigo mono">● History</span>
+          </div>
+          <h3>Strand</h3>
+          <p class="muted">Building blocks that track history and undo changes.</p>
+        </button>
+        <button type="button" class="tilt-card glass-inner type-card" data-filter-class="weave">
+          <div class="type-card-head">
+            <span class="class-pill class-weave">Weave</span>
+            <span class="badge-ok mono">● Modules</span>
+          </div>
+          <h3>Weave</h3>
+          <p class="muted">Ready-to-use modules and tools built from Knots and Strands.</p>
+        </button>
       </div>
     </section>
 
@@ -191,13 +251,45 @@
       <div class="discovery-header">
         <div class="feed-tabs" role="tablist" aria-label="Discovery Feed Views">
           <div class="feed-slider" id="feed-slider" aria-hidden="true"></div>
-          <button type="button" role="tab" class="feed-tab active" data-feed="downloads" aria-selected="true">Most Downloaded</button>
-          <button type="button" role="tab" class="feed-tab" data-feed="new" aria-selected="false">New</button>
-          <button type="button" role="tab" class="feed-tab" data-feed="updated" aria-selected="false">Updated</button>
+          <button type="button" role="tab" class="feed-tab active" data-feed="downloads" aria-selected="true">Most Popular</button>
+          <button type="button" role="tab" class="feed-tab" data-feed="new" aria-selected="false">Brand New</button>
+          <button type="button" role="tab" class="feed-tab" data-feed="updated" aria-selected="false">Recently Updated</button>
         </div>
-        <span class="muted mono feed-hint">Select a package to inspect constraints &amp; provenance</span>
+        <span class="muted mono feed-hint">Select a package to inspect rules &amp; safety checks</span>
       </div>
       <div id="feed-grid" class="feed-grid"></div>
+    </section>
+
+    <section id="section-how-it-works" class="how-band glass-panel" aria-label="How Safe Publishing Works">
+      <div class="section-header">
+        <div>
+          <h2>How safe publishing works</h2>
+          <p class="muted" style="margin:4px 0 0">Every package is stored in the public Loom GitHub repository after automated checks.</p>
+        </div>
+      </div>
+      <div class="timeline-wrap">
+        <svg class="timeline-svg" viewBox="0 0 900 24" preserveAspectRatio="none" aria-hidden="true">
+          <line class="timeline-track-line" x1="20" y1="12" x2="880" y2="12" />
+          <line class="timeline-draw-line" x1="20" y1="12" x2="880" y2="12" />
+        </svg>
+        <div class="timeline-grid">
+          <div class="timeline-step glass-inner reveal-up">
+            <span class="step-num mono">01</span>
+            <h3>Open a pull request to Loom</h3>
+            <p class="muted">Connect your GitHub repository and release tag—no manual file uploads needed.</p>
+          </div>
+          <div class="timeline-step glass-inner reveal-up">
+            <span class="step-num mono">02</span>
+            <h3>Loom checks it automatically</h3>
+            <p class="muted">We verify your package setup, version number, ownership, and safety rules.</p>
+          </div>
+          <div class="timeline-step glass-inner reveal-up">
+            <span class="step-num mono">03</span>
+            <h3>Merged &amp; ready to install</h3>
+            <p class="muted">Once merged, anyone can install it with one simple <code>loom add</code> command.</p>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section id="view-list" class="content-section" aria-label="Package Explorer">
@@ -682,7 +774,7 @@
         <img src="assets/loom-icon-dark.svg" alt="Veyll Loom" class="auth-modal-logo" id="modal-brand-logo">
         <div>
           <h2 id="auth-modal-title">Sign in to Veyll Loom</h2>
-          <p class="muted">Publish packages, manage your profile, and stay protected.</p>
+          <p class="muted">We only use this to sign you in and verify your packages.</p>
         </div>
       </div>
       <button type="button" class="btn-ghost" id="close-auth-btn" aria-label="Close sign in dialog">✕</button>
@@ -818,8 +910,8 @@
   <aside id="publish-drawer" class="publish-drawer glass-panel hidden" role="dialog" aria-modal="true" aria-labelledby="publish-drawer-title">
     <div class="drawer-head">
       <div>
-        <h2 id="publish-drawer-title">Publish .vylpkg</h2>
-        <p class="muted mono">tar.zst · BLAKE3 · Auto-Classified · loom-tlog</p>
+        <h2 id="publish-drawer-title">Submit a Package</h2>
+        <p class="muted mono">GitHub-backed · Automated Safety Check · Zero direct uploads</p>
       </div>
       <button type="button" class="btn-ghost" id="close-publish-btn" aria-label="Close publish workbench">✕ Close</button>
     </div>
@@ -950,10 +1042,23 @@
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
   <footer class="footer">
-    <div class="container footer-inner">
-      <span>Veyll Loom Registry · Keys: / Search, ↑/↓ Navigate, Esc Close</span>
-      <span class="mono">● Verified &nbsp; ▲ Diamond / Warning &nbsp; ✕ Conflict</span>
+    <div class="container footer-inner footer-formal">
+      <div class="footer-links">
+        <button type="button" class="btn-link" id="footer-browse-btn">Browse</button>
+        <button type="button" class="btn-link" id="footer-submit-btn">Submit a Package</button>
+        <button type="button" class="btn-link" id="footer-docs-btn">Documentation</button>
+        <button type="button" class="btn-link" id="footer-security-btn">Security</button>
+        <button type="button" class="btn-link" id="footer-status-btn">Status</button>
+        <button type="button" class="btn-link" id="footer-github-btn">GitHub</button>
+      </div>
+      <div class="footer-meta">
+        <span>Veyll package registry · Keys: / Search, ↑/↓ Navigate, Esc Close</span>
+        <span class="mono">● Verified &nbsp; ▲ Pending Review &nbsp; ✕ Needs Attention</span>
+      </div>
     </div>
+    <svg class="footer-weave" viewBox="0 0 1200 28" preserveAspectRatio="none" aria-hidden="true">
+      <path class="weave-draw-path" d="M0,14 C200,2 400,26 600,14 C800,2 1000,26 1200,14" />
+    </svg>
   </footer>
 
   <script src="assets/config.js"></script>

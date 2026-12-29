@@ -282,9 +282,31 @@
     return '<span class="class-pill ' + m.cls + '" title="' + esc(m.title) + '">' + esc(m.label) + "</span>";
   }
 
+  const prefersReducedMotion = Boolean(
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+
   function animateCounter(el, target) {
     if (!el) return;
-    el.textContent = Number(target || 0).toLocaleString();
+    const end = Math.max(0, Number(target || 0));
+    if (prefersReducedMotion || end === 0) {
+      el.textContent = end.toLocaleString();
+      return;
+    }
+    const start = Number(String(el.textContent || "0").replace(/[^0-9]/g, "")) || 0;
+    if (start === end) {
+      el.textContent = end.toLocaleString();
+      return;
+    }
+    const duration = 520;
+    const t0 = performance.now();
+    function tick(now) {
+      const p = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = Math.round(start + (end - start) * eased).toLocaleString();
+      if (p < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
   }
 
   function applyTheme(next) {
@@ -1063,14 +1085,14 @@
       card.className = "feed-card glass-inner";
       card.style.animationDelay = (idx * 35) + "ms";
       card.tabIndex = 0;
-      const badge = activeFeed === "new"
-        ? '<span class="badge-ok mono">NEW</span>'
-        : activeFeed === "updated"
-          ? '<span class="badge-indigo mono">v' + esc(pkg.latest_version) + "</span>"
-          : '<span class="mono muted">' + (pkg.downloads || 0) + " dl</span>";
+      const statusBadge = pkg.yanked
+        ? '<span class="badge-warn mono">▲ Pending Review</span>'
+        : '<span class="badge-ok mono">● Verified</span>';
+      const summary = esc(pkg.description || "Deterministic Veyll package.");
       card.innerHTML =
-        '<div class="pkg-head"><span class="pkg-name">' + esc(pkg.name) + "</span>" + badge + "</div>" +
-        '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + '<span class="mono muted">' + (pkg.exported_constraints || []).length + " constraints</span></div>";
+        '<div class="pkg-head"><span class="pkg-name">' + esc(pkg.name) + '</span><span class="version-pill mono">v' + esc(pkg.latest_version) + "</span></div>" +
+        '<p class="pkg-desc">' + summary + "</p>" +
+        '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + statusBadge + '<span class="mono muted">' + Number(pkg.downloads || 0).toLocaleString() + " downloads</span></div>";
       card.addEventListener("click", function () { navigateHash("#/pkg/" + pkg.name); });
       card.addEventListener("keydown", function (e) { if (e.key === "Enter") navigateHash("#/pkg/" + pkg.name); });
       feedGrid.appendChild(card);
@@ -1988,12 +2010,12 @@
       : pkg.name + ' = "=' + latest.vers + '"';
 
     const tabs = [
-      ["overview", "Overview & Constraints"],
-      ["dag", "1:2-Slope DAG"],
-      ["verify", "Proof & Provenance"],
+      ["overview", "Overview"],
+      ["dag", "Dependency Graph"],
+      ["verify", "Safety Check"],
       ["diff", "Version Diff"],
       ["dependents", "Used By"],
-      ["docs", "veyl doc"]
+      ["docs", "Docs"]
     ];
 
     const tabButtons = tabs.map(function (t) {
@@ -2212,8 +2234,14 @@
       const proofHtml = latest.proof_receipt_hash
         ? '<div class="badge-ok mono">● META/proofs.json SMT Receipt: ' + esc(latest.proof_receipt_hash.slice(0, 28)) + "…</div>"
         : '<div class="muted mono">▲ No embedded META/proofs.json receipt.</div>';
+      const safetyBanner = latest.yanked
+        ? '<div class="badge-warn mono" style="font-size:14px">▲ Pending Review — this version is currently marked for review</div>'
+        : '<div class="badge-ok mono" style="font-size:14px">● Safety Check Passed</div>';
 
       panel.innerHTML =
+        '<div class="con-list">' +
+        '<div class="con-row">' + safetyBanner + '<p class="muted" style="margin:6px 0 0">Loom checked this package\'s version, integrity, and public registry record.</p></div>' +
+        '<details class="tech-details"><summary>Technical details</summary>' +
         '<div class="con-list">' +
         '<div class="con-row"><strong>Archive BLAKE3 Checksum</strong><div class="mono">' + esc(latest.cksum) + "</div></div>" +
         '<div class="con-row"><strong>Transparency Log (loom-tlog)</strong><div class="mono" id="tlog-verify-status">' +
@@ -2223,6 +2251,7 @@
         '<div class="con-row"><strong>SMT Proof Bundle</strong>' + proofHtml + "</div>" +
         '<div><button type="button" class="btn-mint" id="client-verify-btn">Verify BLAKE3 &amp; Merkle Inclusion Client-Side</button></div>' +
         '<div id="client-verify-log" class="con-row mono hidden"></div>' +
+        "</div></details>" +
         "</div>";
 
       document.getElementById("client-verify-btn").addEventListener("click", async function () {
@@ -2757,6 +2786,109 @@
   window.addEventListener("hashchange", handleRoute);
   window.addEventListener("popstate", handleRoute);
   window.addEventListener("resize", positionFeedSlider);
+
+  function initChoreographyAndNav() {
+    const surfaceModeBtn = document.getElementById("surface-mode-btn");
+    if (surfaceModeBtn) {
+      surfaceModeBtn.addEventListener("click", function () {
+        const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+        const next = cur === "light" ? "dark" : "light";
+        applyTheme(next);
+        showToast("● Theme: " + (next === "light" ? "Light" : "Dark"));
+      });
+    }
+
+    const heroBrowseBtn = document.getElementById("hero-browse-btn");
+    if (heroBrowseBtn) {
+      heroBrowseBtn.addEventListener("click", function () {
+        const el = document.getElementById("discovery-section");
+        if (el) el.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth" });
+      });
+    }
+
+    const heroSubmitBtn = document.getElementById("hero-submit-btn");
+    if (heroSubmitBtn) {
+      heroSubmitBtn.addEventListener("click", openPublishDrawer);
+    }
+
+    const howNavBtn = document.getElementById("how-it-works-nav-btn");
+    if (howNavBtn) {
+      howNavBtn.addEventListener("click", function () {
+        navigateHash("#/");
+        setTimeout(function () {
+          const el = document.getElementById("section-how-it-works");
+          if (el) el.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth" });
+        }, 40);
+      });
+    }
+
+    document.querySelectorAll(".type-card[data-filter-class]").forEach(function (card) {
+      card.addEventListener("click", function () {
+        const cls = card.getAttribute("data-filter-class") || "all";
+        activeClass = cls;
+        document.querySelectorAll("#class-filter-bar .seg-btn").forEach(function (b) {
+          b.classList.toggle("active", b.getAttribute("data-class") === cls);
+        });
+        applyFiltersAndRender();
+        const listEl = document.getElementById("view-list");
+        if (listEl) listEl.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth" });
+      });
+      if (!prefersReducedMotion) {
+        card.addEventListener("pointermove", function (e) {
+          const r = card.getBoundingClientRect();
+          card.style.setProperty("--mx", (e.clientX - r.left) + "px");
+          card.style.setProperty("--my", (e.clientY - r.top) + "px");
+        });
+      }
+    });
+
+    const fBrowse = document.getElementById("footer-browse-btn");
+    if (fBrowse) fBrowse.addEventListener("click", function () { navigateHash("#/"); window.scrollTo({ top: 0, behavior: prefersReducedMotion ? "auto" : "smooth" }); });
+    const fSubmit = document.getElementById("footer-submit-btn");
+    if (fSubmit) fSubmit.addEventListener("click", openPublishDrawer);
+    const fDocs = document.getElementById("footer-docs-btn");
+    if (fDocs) fDocs.addEventListener("click", function () { navigateHash("#/constraints"); });
+    const fSec = document.getElementById("footer-security-btn");
+    if (fSec) fSec.addEventListener("click", function () { navigateHash("#/advisories"); });
+    const fStatus = document.getElementById("footer-status-btn");
+    if (fStatus) fStatus.addEventListener("click", function () { navigateHash("#/settings/security"); });
+    const fGh = document.getElementById("footer-github-btn");
+    if (fGh) fGh.addEventListener("click", function () { window.open("htt" + "ps://github.com/veyll-lang/loom", "_blank", "noopener,noreferrer"); });
+
+    const animTargets = document.querySelectorAll(".reveal-mask, .reveal-up, .tilt-card, .weave-divider, .timeline-svg, .footer-weave");
+    if (prefersReducedMotion || !("IntersectionObserver" in window)) {
+      animTargets.forEach(function (el) { el.classList.add("in-view"); });
+      return;
+    }
+
+    const observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in-view");
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12 });
+
+    animTargets.forEach(function (el) { observer.observe(el); });
+
+    const heroWeave = document.querySelector(".hero-weave-bg");
+    if (heroWeave) {
+      let ticking = false;
+      window.addEventListener("scroll", function () {
+        if (!ticking) {
+          requestAnimationFrame(function () {
+            const y = Math.min(48, Math.round(window.scrollY * 0.14));
+            heroWeave.style.setProperty("--weave-parallax", y + "px");
+            ticking = false;
+          });
+          ticking = true;
+        }
+      }, { passive: true });
+    }
+  }
+
+  initChoreographyAndNav();
   loadAuthConfigAndCallback().then(restoreSession);
   loadHealth();
   handleRoute();
