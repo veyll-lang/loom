@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $Repo = "veyll-lang/loom"
 $Prefix = if ($env:LOOM_PREFIX) { $env:LOOM_PREFIX } else { Join-Path $HOME ".loom" }
@@ -49,8 +49,29 @@ try {
   Expand-Archive -Path $ArchivePath -DestinationPath $Tmp -Force
   New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
   $Extracted = Join-Path $Tmp "loom-$Tag-$Target"
-  Copy-Item (Join-Path $Extracted "loom.exe") (Join-Path $BinDir "loom.exe") -Force
-  Copy-Item (Join-Path $Extracted "loom-server.exe") (Join-Path $BinDir "loom-server.exe") -Force
+
+  function Install-BinarySafe([string]$Source, [string]$Dest) {
+    $old = "$Dest.old"
+    if (Test-Path $old) {
+      Remove-Item -Force -ErrorAction SilentlyContinue $old
+      if (Test-Path $old) {
+        $old = "$Dest.old." + [guid]::NewGuid().ToString("N").Substring(0, 8)
+      }
+    }
+    if (Test-Path $Dest) {
+      Move-Item -Path $Dest -Destination $old -Force
+    }
+    Copy-Item $Source $Dest -Force
+    if (Test-Path $old) {
+      Remove-Item -Force -ErrorAction SilentlyContinue $old
+      if (Test-Path $old) {
+        Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/C", "ping -n 3 127.0.0.1 >nul & del /f /q `"$old`"" | Out-Null
+      }
+    }
+  }
+
+  Install-BinarySafe (Join-Path $Extracted "loom.exe") (Join-Path $BinDir "loom.exe")
+  Install-BinarySafe (Join-Path $Extracted "loom-server.exe") (Join-Path $BinDir "loom-server.exe")
 
   $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
   if ($userPath -notlike "*$BinDir*") {
