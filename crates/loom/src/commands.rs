@@ -1730,8 +1730,24 @@ fn cmd_login(reg_url: &str, home: &LoomHome, args: LoginArgs) -> anyhow::Result<
     Ok(())
 }
 
+const PUBLIC_PORTAL_URL: &str = "https://veyll-lang.github.io/loom";
+
+fn browser_token_portal_url(reg_url: &str) -> String {
+    let trimmed = reg_url.trim().trim_end_matches('/');
+    if trimmed == loom_core::DEFAULT_REGISTRY_URL
+        || trimmed == "https://loom-ahzk.onrender.com"
+        || trimmed == PUBLIC_PORTAL_URL
+    {
+        format!("{}/#/settings/tokens/new", PUBLIC_PORTAL_URL)
+    } else if trimmed.contains("github.io") {
+        format!("{}/#/settings/tokens/new", trimmed)
+    } else {
+        format!("{}/settings/tokens/new", trimmed)
+    }
+}
+
 fn prompt_browser_token_login(reg_url: &str) -> anyhow::Result<String> {
-    let token_url = format!("{}/settings/tokens/new", reg_url.trim_end_matches('/'));
+    let token_url = browser_token_portal_url(reg_url);
     println!("● Opening {} in your browser...", token_url);
     let _ = open_browser(&token_url);
     println!("  Sign in, create a new access token, and paste it below:");
@@ -2164,4 +2180,29 @@ fn open_browser(url: &str) -> std::io::Result<()> {
         std::process::Command::new("xdg-open").arg(url).spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_token_portal_url;
+
+    #[test]
+    fn test_browser_token_portal_url_resolves_public_and_local() {
+        assert_eq!(
+            browser_token_portal_url("https://loom.veyll.org"),
+            "https://veyll-lang.github.io/loom/#/settings/tokens/new"
+        );
+        assert_eq!(
+            browser_token_portal_url("https://veyll-lang.github.io/loom/"),
+            "https://veyll-lang.github.io/loom/#/settings/tokens/new"
+        );
+        assert_eq!(
+            browser_token_portal_url("https://loom-ahzk.onrender.com"),
+            "https://veyll-lang.github.io/loom/#/settings/tokens/new"
+        );
+        assert_eq!(
+            browser_token_portal_url("http://127.0.0.1:7420"),
+            "http://127.0.0.1:7420/settings/tokens/new"
+        );
+    }
 }
