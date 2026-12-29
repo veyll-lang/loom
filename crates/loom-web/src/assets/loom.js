@@ -505,7 +505,7 @@
   function updateAuthUi() {
     const directTab = document.getElementById("pub-tab-direct");
     if (openPublishBtn) {
-      openPublishBtn.textContent = isPublicRegistryMode ? "+ Add from GitHub" : "+ Publish";
+      openPublishBtn.textContent = isPublicRegistryMode ? "+ Submit" : "+ Publish";
     }
     if (directTab) {
       directTab.classList.toggle("hidden", isPublicRegistryMode);
@@ -522,6 +522,7 @@
       accountDropdown.classList.remove("hidden");
       accountAvatar.textContent = currentUser.avatar_initials || "VL";
       accountHandle.textContent = currentUser.handle;
+      accountHandle.setAttribute("title", "@" + currentUser.handle);
       const twofaStatus = document.getElementById("account-2fa-status");
       if (twofaStatus) {
         twofaStatus.textContent = currentUser.totp_enabled ? "● 2FA Enabled" : "▲ 2FA Recommended";

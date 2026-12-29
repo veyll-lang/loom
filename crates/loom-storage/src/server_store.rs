@@ -2,12 +2,12 @@
 
 use crate::auth::{
     build_totp_uri, constant_time_eq, decrypt_secret, encrypt_secret, format_totp_manual_key,
-    generate_random_token, generate_salted_recovery_codes, generate_totp_secret, glob_match,
-    hash_password, render_totp_qr_svg, scope_allows, verify_eddsa_jwt, verify_password,
-    verify_salted_recovery_code, verify_totp_code, AuditLogEntry, CreatedToken,
-    GitHubPackageListing, OAuthIdentity, OAuthStateRecord, OidcExchangeResponse, OidcJwk,
-    OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount, UserAuditEvent, UserSessionInfo,
-    UserSigningKey,
+    generate_procedural_handle, generate_random_token, generate_salted_recovery_codes,
+    generate_totp_secret, glob_match, hash_password, render_totp_qr_svg, scope_allows,
+    verify_eddsa_jwt, verify_password, verify_salted_recovery_code, verify_totp_code,
+    AuditLogEntry, CreatedToken, GitHubPackageListing, OAuthIdentity, OAuthStateRecord,
+    OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount,
+    UserAuditEvent, UserSessionInfo, UserSigningKey,
 };
 use crate::blob_store::{BlobStore, BlobStoreConfig};
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
@@ -3472,31 +3472,16 @@ fn create_oauth_user_unlocked(
     locale: &str,
     now: &str,
 ) -> Result<String, StorageError> {
-    let seed = if !provider_username.trim().is_empty() {
-        provider_username.trim()
-    } else if !email.is_empty() {
-        email.split('@').next().unwrap_or("user")
-    } else {
-        "developer"
-    };
-    let base_handle: String = seed
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let base_handle = base_handle.trim_matches('-');
-    let base_handle = if base_handle.len() < 3 {
-        format!("user-{}", base_handle)
-    } else {
-        base_handle.chars().take(28).collect()
-    };
-    let mut handle = base_handle.clone();
-    let mut suffix = 1u32;
+    let seed = format!(
+        "{}:{}:{}:{}:{}",
+        generate_random_token("", 16),
+        provider,
+        provider_username,
+        email,
+        now
+    );
+    let mut attempt = 0u32;
+    let mut handle = generate_procedural_handle(seed.as_bytes(), attempt);
     while conn
         .query_row(
             "SELECT 1 FROM users WHERE handle = ?1",
@@ -3506,8 +3491,8 @@ fn create_oauth_user_unlocked(
         .optional()?
         .is_some()
     {
-        suffix += 1;
-        handle = format!("{}-{}", base_handle, suffix);
+        attempt += 1;
+        handle = generate_procedural_handle(seed.as_bytes(), attempt);
     }
     let clean_name = if display_name.trim().is_empty() {
         handle.clone()

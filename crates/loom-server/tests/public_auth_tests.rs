@@ -579,3 +579,40 @@ fn test_remote_state_sync_survives_ephemeral_restart() {
     stop.store(true, Ordering::SeqCst);
     let _ = gh_thread.join();
 }
+
+#[test]
+fn test_procedural_handles_are_short_and_unique() {
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = ServerStorage::open_with_config(ServerStorageConfig {
+        data_dir: tmp.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let mut seen = std::collections::BTreeSet::new();
+    for i in 0..10 {
+        let acct = storage
+            .upsert_oauth_user_and_identity(
+                "google",
+                &format!("sub-proc-{}", i),
+                "very-long-provider-username-that-would-wrap-topbar",
+                &format!("user{}@example.com", i),
+                true,
+                "A Very Long Display Name",
+                "",
+                "",
+                "en",
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(acct.handle.contains('-'));
+        assert!(acct.handle.len() <= 18);
+        assert!(acct
+            .handle
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        assert!(seen.insert(acct.handle.clone()));
+    }
+    assert_eq!(seen.len(), 10);
+}

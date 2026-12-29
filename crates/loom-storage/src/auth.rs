@@ -467,6 +467,44 @@ pub fn generate_recovery_codes(count: usize) -> (Vec<String>, Vec<String>) {
     (plain, hashed)
 }
 
+const HANDLE_ADJECTIVES: [&str; 64] = [
+    "amber", "brisk", "calm", "clean", "clear", "clever", "cozy", "crisp", "deft", "eager",
+    "early", "easy", "fair", "fast", "fine", "firm", "fond", "fresh", "glad", "good", "grand",
+    "green", "hale", "happy", "hardy", "honest", "jolly", "keen", "kind", "light", "lively",
+    "lucid", "lucky", "merry", "mild", "mint", "neat", "noble", "plucky", "polite", "proud",
+    "pure", "quick", "quiet", "ready", "rich", "rosy", "safe", "sharp", "sleek", "smart", "snug",
+    "solid", "sound", "spry", "steady", "stout", "sunny", "sure", "sweet", "swift", "tidy", "true",
+    "warm",
+];
+
+const HANDLE_NOUNS: [&str; 64] = [
+    "acorn", "badger", "bear", "beaver", "birch", "bobcat", "brook", "cedar", "cloud", "crane",
+    "creek", "crow", "deer", "dove", "duck", "eagle", "elf", "elk", "elm", "falcon", "fern",
+    "finch", "fox", "frog", "gecko", "grove", "gull", "hare", "hawk", "heron", "ibis", "jay",
+    "kite", "koala", "lark", "leaf", "lemur", "loom", "lynx", "maple", "martin", "mink", "mole",
+    "moose", "moth", "newt", "oak", "osprey", "otter", "owl", "panda", "peach", "pine", "plover",
+    "puffin", "quail", "rabbit", "raven", "robin", "seal", "sparrow", "swan", "tiger", "wren",
+];
+
+/// Generate a short, friendly procedural handle like `tidy-elf`.
+pub fn generate_procedural_handle(seed: &[u8], attempt: u32) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(seed);
+    hasher.update(&attempt.to_le_bytes());
+    let digest = hasher.finalize();
+    let b = digest.as_bytes();
+    let adj_idx = u16::from_le_bytes([b[0], b[1]]) as usize % HANDLE_ADJECTIVES.len();
+    let noun_idx = u16::from_le_bytes([b[2], b[3]]) as usize % HANDLE_NOUNS.len();
+    let adj = HANDLE_ADJECTIVES[adj_idx];
+    let noun = HANDLE_NOUNS[noun_idx];
+    if attempt < 32 {
+        format!("{}-{}", adj, noun)
+    } else {
+        let num = u16::from_le_bytes([b[4], b[5]]) % 900 + 100;
+        format!("{}-{}-{}", adj, noun, num)
+    }
+}
+
 /// Build an `otpauth://` URI for authenticator apps.
 pub fn build_totp_uri(handle: &str, secret_b32: &str) -> String {
     format!(
