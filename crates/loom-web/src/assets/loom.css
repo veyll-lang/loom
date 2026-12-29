@@ -2223,6 +2223,34 @@ html, body {
   opacity: 0.65;
 }
 
+/* Radial Theme Transition */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+.theme-ripple {
+  position: fixed;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 9999;
+  transform: scale(0);
+  opacity: 0.92;
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 480ms ease;
+}
+
 /* Light Mode Parity Tweaks */
 [data-theme="light"] .tilt-card::before {
   background: radial-gradient(

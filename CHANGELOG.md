@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-29
+
+### Added
+- **Public Registry UI & GPU Scroll Choreography (`loom-web`):** Awwwards-caliber frosted-glass obsidian/alabaster interface with masked headline reveals, reversible scroll choreography, radial theme transition, cursor-reactive package class cards, plain-language `Safety Check` details, and clean sub-view isolation.
+- **Public Auth, 2FA, Settings, Profiles & GitHub-Backed Publishing (`loom-server`, `loom-storage`, `loom-web`):** Full Google & GitHub OAuth 2.0 + PKCE, RFC 6238 TOTP 2FA with local SVG QR codes and 10 single-use backup codes, 10-minute sudo mode, Active Devices, Scoped API Tokens, Ed25519 Signing Keys, Activity Log, 2-column Developer Settings, Public `/@handle` Profiles, and GitHub-backed package listings (`/api/v1/packages/github/preview|submit`).
+- **Encrypted Remote SQLite State Sync (`loom-server`, `render.yaml`):** Automatic encrypted + zstd-compressed SQLite snapshot backup/restore to a private GitHub repository (`LOOM_STATE_GITHUB_REPO`, `LOOM_STATE_GITHUB_TOKEN`) so user accounts, sessions, tokens, and listings survive ephemeral Render Free-tier redeploys.
+
+### Security
+- **Resolved RustSec Advisories & Offline Web Invariant:** Upgraded `tiny_http` to `0.12.2` (fixing `RUSTSEC-2026-0729` and `RUSTSEC-2026-0730`) and removed literal external URL strings from `loom-web` offline assets.
+
 ## [1.0.1] - 2026-12-28
 
 ### Added

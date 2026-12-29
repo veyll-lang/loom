@@ -24,4 +24,9 @@ services:
         sync: false
       - key: LOOM_ENCRYPTION_KEY
         sync: false
+      # Optional: private GitHub repo + PAT to persist encrypted SQLite user data across Free-tier redeploys
+      - key: LOOM_STATE_GITHUB_REPO
+        sync: false
+      - key: LOOM_STATE_GITHUB_TOKEN
+        sync: false
     

@@ -454,3 +454,128 @@ license = "MIT"
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = gh_thread.join();
 }
+
+#[test]
+fn test_remote_state_sync_survives_ephemeral_restart() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let gh_server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let gh_base = format!("http://{}", gh_server.server_addr());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let remote_file: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
+    let remote_file_c = Arc::clone(&remote_file);
+
+    let gh_thread = std::thread::spawn(move || {
+        while !stop_c.load(Ordering::SeqCst) {
+            if let Ok(Some(mut req)) = gh_server.recv_timeout(std::time::Duration::from_millis(50))
+            {
+                let path = req.url().split('?').next().unwrap_or("");
+                if path == "/repos/owner/loom-state/contents/state/loom-db.enc" {
+                    if *req.method() == tiny_http::Method::Get {
+                        let guard = remote_file_c.lock().unwrap();
+                        if let Some((sha, content)) = guard.as_ref() {
+                            let resp = serde_json::json!({
+                                "sha": sha,
+                                "content": content,
+                            })
+                            .to_string();
+                            let _ = req.respond(
+                                tiny_http::Response::from_string(resp).with_status_code(200),
+                            );
+                        } else {
+                            let _ = req.respond(
+                                tiny_http::Response::from_string("{\"message\":\"Not Found\"}")
+                                    .with_status_code(404),
+                            );
+                        }
+                        continue;
+                    }
+                    if *req.method() == tiny_http::Method::Put {
+                        let mut buf = String::new();
+                        let _ = req.as_reader().read_to_string(&mut buf);
+                        let body: serde_json::Value = serde_json::from_str(&buf).unwrap();
+                        let content = body["content"].as_str().unwrap_or("").to_string();
+                        let sha = format!(
+                            "sha-{}",
+                            &blake3::hash(content.as_bytes()).to_hex().as_str()[..12]
+                        );
+                        *remote_file_c.lock().unwrap() = Some((sha.clone(), content));
+                        let resp = serde_json::json!({
+                            "content": { "sha": sha }
+                        })
+                        .to_string();
+                        let _ = req
+                            .respond(tiny_http::Response::from_string(resp).with_status_code(200));
+                        continue;
+                    }
+                }
+                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
+            }
+        }
+    });
+
+    let master = derive_aead_key("render-persist-key");
+    let sync_cfg = loom_server::StateSyncConfig {
+        github_repo: "owner/loom-state".to_string(),
+        github_token: "ghp_test_token".to_string(),
+        github_path: "state/loom-db.enc".to_string(),
+        github_branch: "main".to_string(),
+        api_base: gh_base,
+        encryption_key: master,
+    };
+
+    // Instance 1: create user account, then shut down (flushes encrypted snapshot)
+    let tmp1 = tempfile::tempdir().unwrap();
+    let handle1 = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir: tmp1.path().to_path_buf(),
+        auth_mode: AuthMode::Public,
+        encryption_key: Some(master),
+        state_sync: Some(sync_cfg.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let reg = ureq::post(&format!("{}/api/v1/auth/register", handle1.base_url()))
+        .send_json(serde_json::json!({
+            "handle": "persist_dev",
+            "email": "persist@veyll.org",
+            "password": "correcthorsebatterystaple",
+            "display_name": "Persistent Dev"
+        }))
+        .unwrap();
+    assert_eq!(reg.status(), 200);
+    handle1.shutdown();
+
+    // Verify encrypted snapshot was pushed to remote
+    assert!(remote_file.lock().unwrap().is_some());
+
+    // Instance 2: brand new empty directory (simulates Render ephemeral disk wipe)
+    let tmp2 = tempfile::tempdir().unwrap();
+    assert!(!tmp2.path().join("loom.db").exists());
+    let handle2 = start_server(ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        data_dir: tmp2.path().to_path_buf(),
+        auth_mode: AuthMode::Public,
+        encryption_key: Some(master),
+        state_sync: Some(sync_cfg),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let profile: serde_json::Value =
+        ureq::get(&format!("{}/api/v1/users/persist_dev", handle2.base_url()))
+            .call()
+            .unwrap()
+            .into_body()
+            .read_json()
+            .unwrap();
+    assert_eq!(profile["handle"], "persist_dev");
+    assert_eq!(profile["display_name"], "persist_dev");
+
+    handle2.shutdown();
+    stop.store(true, Ordering::SeqCst);
+    let _ = gh_thread.join();
+}

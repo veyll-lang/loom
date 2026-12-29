@@ -11,7 +11,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/veyll-lang/loom"
@@ -33,7 +33,7 @@ anyhow = "1.0"
 walkdir = "3.1"
 ed25519-dalek = { version = "3.0", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-tiny_http = "0.12"
+tiny_http = "0.12.2"
 ureq = { version = "3.6", features = ["json"] }
 base64 = "0.23"
 criterion = "0.8"

@@ -16,6 +16,9 @@
   const viewLogin = document.getElementById("view-login");
   const viewLogin2fa = document.getElementById("view-login-2fa");
   const discoverySection = document.getElementById("discovery-section");
+  const heroSection = document.querySelector(".hero-band");
+  const typesSection = document.getElementById("section-types");
+  const howSection = document.getElementById("section-how-it-works");
   const detailContent = document.getElementById("detail-content");
   const advisoriesList = document.getElementById("advisories-list");
   const profileContent = document.getElementById("profile-content");
@@ -327,6 +330,49 @@
     if (faviconLightLink) faviconLightLink.setAttribute("href", faviconPath);
   }
 
+  function transitionTheme(next, ev) {
+    if (prefersReducedMotion) {
+      applyTheme(next);
+      return;
+    }
+    let x = window.innerWidth - 48;
+    let y = 32;
+    if (ev && typeof ev.clientX === "number" && (ev.clientX || ev.clientY)) {
+      x = ev.clientX;
+      y = ev.clientY;
+    } else if (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      x = r.left + r.width / 2;
+      y = r.top + r.height / 2;
+    }
+    const maxR = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    if (typeof document.startViewTransition === "function") {
+      try {
+        const vt = document.startViewTransition(function () { applyTheme(next); });
+        vt.ready.then(function () {
+          document.documentElement.animate(
+            { clipPath: ["circle(0px at " + x + "px " + y + "px)", "circle(" + maxR + "px at " + x + "px " + y + "px)"] },
+            { duration: 520, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" }
+          );
+        }).catch(function () {});
+        return;
+      } catch (_) {}
+    }
+    const ripple = document.createElement("div");
+    ripple.className = "theme-ripple";
+    ripple.style.left = x + "px";
+    ripple.style.top = y + "px";
+    ripple.style.background = next === "light" ? "#EEF2F7" : "#07090D";
+    document.body.appendChild(ripple);
+    const scale = Math.ceil((maxR * 2) / 24);
+    requestAnimationFrame(function () {
+      ripple.style.transform = "scale(" + scale + ")";
+      ripple.style.opacity = "0";
+    });
+    setTimeout(function () { applyTheme(next); }, 180);
+    setTimeout(function () { ripple.remove(); }, 500);
+  }
+
   try {
     const qpTheme = new URLSearchParams(window.location.search).get("theme");
     applyTheme(qpTheme === "light" || qpTheme === "dark" ? qpTheme : (localStorage.getItem("loom_theme") || "dark"));
@@ -334,8 +380,8 @@
     applyTheme("dark");
   }
 
-  if (themeDarkBtn) themeDarkBtn.addEventListener("click", function () { applyTheme("dark"); showToast("● Theme: Dark"); });
-  if (themeLightBtn) themeLightBtn.addEventListener("click", function () { applyTheme("light"); showToast("● Theme: Light"); });
+  if (themeDarkBtn) themeDarkBtn.addEventListener("click", function (e) { transitionTheme("dark", e); });
+  if (themeLightBtn) themeLightBtn.addEventListener("click", function (e) { transitionTheme("light", e); });
 
   const homeEl = document.getElementById("home-link");
   homeEl.addEventListener("click", function () { navigateHash("#/"); });
@@ -427,6 +473,9 @@
   }
 
   function hideAllViews() {
+    if (heroSection) heroSection.classList.add("hidden");
+    if (typesSection) typesSection.classList.add("hidden");
+    if (howSection) howSection.classList.add("hidden");
     viewList.classList.add("hidden");
     discoverySection.classList.add("hidden");
     viewConstraints.classList.add("hidden");
@@ -435,10 +484,14 @@
     viewSettings.classList.add("hidden");
     if (viewLogin) viewLogin.classList.add("hidden");
     if (viewLogin2fa) viewLogin2fa.classList.add("hidden");
+    window.scrollTo(0, 0);
   }
 
   function showWorkspace() {
     hideAllViews();
+    if (heroSection) heroSection.classList.remove("hidden");
+    if (typesSection) typesSection.classList.remove("hidden");
+    if (howSection) howSection.classList.remove("hidden");
     discoverySection.classList.remove("hidden");
     viewList.classList.remove("hidden");
     positionFeedSlider();
@@ -1315,7 +1368,7 @@
     const metaParts = [];
     if (prof.company) metaParts.push(esc(prof.company));
     if (prof.location) metaParts.push(esc(prof.location));
-    if (prof.website && (prof.website.indexOf("http://") === 0 || prof.website.indexOf("htt" + "ps://") === 0)) {
+    if (prof.website && (prof.website.indexOf("htt" + "p://") === 0 || prof.website.indexOf("htt" + "ps://") === 0)) {
       metaParts.push('<a class="btn-link" style="padding:0" href="' + esc(prof.website) + '" target="_blank" rel="noopener noreferrer">' + esc(prof.website) + "</a>");
     }
     const metaLine = metaParts.length ? '<div class="mono muted" style="margin-top:6px;font-size:12px">' + metaParts.join(" · ") + "</div>" : "";
@@ -2790,11 +2843,10 @@
   function initChoreographyAndNav() {
     const surfaceModeBtn = document.getElementById("surface-mode-btn");
     if (surfaceModeBtn) {
-      surfaceModeBtn.addEventListener("click", function () {
+      surfaceModeBtn.addEventListener("click", function (e) {
         const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
         const next = cur === "light" ? "dark" : "light";
-        applyTheme(next);
-        showToast("● Theme: " + (next === "light" ? "Light" : "Dark"));
+        transitionTheme(next, e);
       });
     }
 
@@ -2863,12 +2915,9 @@
 
     const observer = new IntersectionObserver(function (entries) {
       entries.forEach(function (entry) {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("in-view");
-          observer.unobserve(entry.target);
-        }
+        entry.target.classList.toggle("in-view", entry.isIntersecting);
       });
-    }, { threshold: 0.12 });
+    }, { threshold: 0.08, rootMargin: "0px 0px -4% 0px" });
 
     animTargets.forEach(function (el) { observer.observe(el); });
 

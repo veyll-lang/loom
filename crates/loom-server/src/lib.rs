@@ -4,6 +4,7 @@ pub mod auth_routes;
 pub mod github_publish;
 pub use auth_routes::AuthMode;
 
+pub mod state_sync;
 use loom_core::{
     check_knot_purity, extract_archive_text_files, inspect_archive_with_limit, Advisory,
     PackageAttestation, PackageClass,
@@ -12,6 +13,7 @@ use loom_storage::{
     derive_aead_key, BlobStoreConfig, ServerStorage, ServerStorageConfig, StorageError, UserAccount,
 };
 use serde::{Deserialize, Serialize};
+pub use state_sync::StateSyncConfig;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::SocketAddr;
@@ -51,6 +53,7 @@ pub struct ServerConfig {
     pub github_raw_base: Option<String>,
     pub public_url: Option<String>,
     pub cors_origin: Option<String>,
+    pub state_sync: Option<StateSyncConfig>,
 }
 
 impl Default for ServerConfig {
@@ -80,6 +83,23 @@ impl Default for ServerConfig {
                 }
             });
         let encryption_key = env_or_dotenv("LOOM_ENCRYPTION_KEY").map(|s| derive_aead_key(&s));
+        let state_sync = match (
+            env_or_dotenv("LOOM_STATE_GITHUB_REPO"),
+            env_or_dotenv("LOOM_STATE_GITHUB_TOKEN"),
+        ) {
+            (Some(repo), Some(token)) => Some(StateSyncConfig {
+                github_repo: repo,
+                github_token: token.clone(),
+                github_path: env_or_dotenv("LOOM_STATE_GITHUB_PATH")
+                    .unwrap_or_else(|| "state/loom-db.enc".to_string()),
+                github_branch: env_or_dotenv("LOOM_STATE_GITHUB_BRANCH")
+                    .unwrap_or_else(|| "main".to_string()),
+                api_base: env_or_dotenv("LOOM_STATE_API_BASE")
+                    .unwrap_or_else(|| "https://api.github.com".to_string()),
+                encryption_key: encryption_key.unwrap_or_else(|| derive_aead_key(&token)),
+            }),
+            _ => None,
+        };
         Self {
             bind: "127.0.0.1:7420".to_string(),
             data_dir: PathBuf::from("./loom-data"),
@@ -107,6 +127,7 @@ impl Default for ServerConfig {
             github_raw_base: env_or_dotenv("LOOM_GITHUB_RAW_BASE"),
             public_url,
             cors_origin,
+            state_sync,
         }
     }
 }
@@ -169,6 +190,7 @@ pub struct ServerHandle {
     addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    state_sync: Option<Arc<state_sync::StateSyncHandle>>,
 }
 
 impl ServerHandle {
@@ -185,6 +207,9 @@ impl ServerHandle {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        if let Some(sync) = self.state_sync.take() {
+            sync.flush_and_stop();
+        }
     }
 }
 
@@ -193,6 +218,9 @@ impl Drop for ServerHandle {
         self.shutdown.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        if let Some(sync) = self.state_sync.take() {
+            sync.flush_and_stop();
         }
     }
 }
@@ -515,6 +543,13 @@ fn classify_tier(method: &Method, path: &str) -> RateTier {
 
 /// Start `loom-server` on a background thread and return a `ServerHandle`.
 pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
+    if let Some(sync_cfg) = &config.state_sync {
+        match state_sync::restore_if_missing(sync_cfg, &config.data_dir) {
+            Ok(true) => eprintln!("● Restored persistent state from {}", sync_cfg.github_repo),
+            Ok(false) => {}
+            Err(e) => eprintln!("▲ Remote state restore skipped: {}", e),
+        }
+    }
     let storage = Arc::new(ServerStorage::open_with_config(ServerStorageConfig {
         data_dir: config.data_dir.clone(),
         blob_store: config.blob_store.clone(),
@@ -562,6 +597,13 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     let github_raw_base = config.github_raw_base.clone();
     let public_url = config.public_url.clone();
     let cors_origin = config.cors_origin.clone();
+    let state_sync_handle = config.state_sync.clone().map(|cfg| {
+        Arc::new(state_sync::StateSyncHandle::start(
+            cfg,
+            config.data_dir.clone(),
+        ))
+    });
+    let sync_thread_handle = state_sync_handle.clone();
 
     let thread = std::thread::spawn(move || {
         while !shutdown_clone.load(Ordering::SeqCst) {
@@ -616,7 +658,17 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
                         public_url: public_url.as_deref(),
                         cors_origin: cors_origin.as_deref(),
                     };
+                    let should_mark_dirty = matches!(
+                        req.method(),
+                        Method::Post | Method::Put | Method::Patch | Method::Delete
+                    ) || path_only == "/auth/google/callback"
+                        || path_only == "/auth/github/callback";
                     handle_request(req, &ctx, limit, remaining);
+                    if should_mark_dirty {
+                        if let Some(h) = &sync_thread_handle {
+                            h.mark_dirty();
+                        }
+                    }
                     inflight.fetch_sub(1, Ordering::SeqCst);
                 }
                 Ok(None) => {}
@@ -635,6 +687,7 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
         addr,
         shutdown,
         thread: Some(thread),
+        state_sync: state_sync_handle,
     })
 }
 
