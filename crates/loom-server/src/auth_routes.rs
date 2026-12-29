@@ -552,9 +552,9 @@ pub fn handle_public_route(
         ) {
             Ok(a) => a,
             Err(e) => {
-                return Some(redirect_response(&format!(
-                    "/login?error={}",
-                    url_encode(&e.to_string())
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    &format!("/login?error={}", url_encode(&e.to_string())),
                 )));
             }
         };
@@ -754,9 +754,9 @@ pub fn handle_public_route(
         ) {
             Ok(a) => a,
             Err(e) => {
-                return Some(redirect_response(&format!(
-                    "/login?error={}",
-                    url_encode(&e.to_string())
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    &format!("/login?error={}", url_encode(&e.to_string())),
                 )));
             }
         };

@@ -538,23 +538,43 @@
 
   function consumeOAuthHash() {
     const h = window.location.hash || "";
+    const qs = new URLSearchParams(window.location.search || "");
+    let consumedToken = false;
+    let tok = "";
     if (h.indexOf("#loom_token=") === 0) {
-      const tok = decodeURIComponent(h.slice("#loom_token=".length));
-      if (tok) {
-        authToken = tok;
-        try { localStorage.setItem("loom_auth_token", tok); } catch (_) {}
-        justSignedInViaOAuth = true;
-      }
-      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
-    } else if (h.indexOf("#loom_2fa=") === 0) {
-      pending2faChallenge = decodeURIComponent(h.slice("#loom_2fa=".length));
-      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
+      tok = decodeURIComponent(h.slice("#loom_token=".length));
+    } else if (h.indexOf("#/loom_token=") === 0) {
+      tok = decodeURIComponent(h.slice("#/loom_token=".length));
+    } else if (qs.get("loom_token")) {
+      tok = qs.get("loom_token") || "";
+    }
+    if (tok) {
+      authToken = tok;
+      try { localStorage.setItem("loom_auth_token", tok); } catch (_) {}
+      justSignedInViaOAuth = true;
+      consumedToken = true;
+      window.history.replaceState({}, document.title, window.location.pathname + "#/");
+      return consumedToken;
+    }
+    let chal = "";
+    if (h.indexOf("#loom_2fa=") === 0) {
+      chal = decodeURIComponent(h.slice("#loom_2fa=".length));
+    } else if (h.indexOf("#/loom_2fa=") === 0) {
+      chal = decodeURIComponent(h.slice("#/loom_2fa=".length));
+    } else if (qs.get("loom_2fa")) {
+      chal = qs.get("loom_2fa") || "";
+    }
+    if (chal) {
+      pending2faChallenge = chal;
+      window.history.replaceState({}, document.title, window.location.pathname + "#/");
       openAuthModal("2fa");
     }
+    return consumedToken;
   }
   consumeOAuthHash();
 
-  async function restoreSession() {
+  async function restoreSession(retryCount) {
+    const attempts = Number(retryCount || 0);
     consumeOAuthHash();
     const hasSessionHint = Boolean(authToken || getCookie("loom_csrf"));
     if (!hasSessionHint) {
@@ -570,6 +590,9 @@
         if (data.csrf_token) csrfTokenCache = data.csrf_token;
         isPublicRegistryMode = true;
         updateAuthUi();
+        if (authModal && !authModal.classList.contains("hidden")) {
+          closeAuthModal();
+        }
         if (justSignedInViaOAuth && currentUser) {
           justSignedInViaOAuth = false;
           showToast("● Signed in as @" + currentUser.handle);
@@ -583,8 +606,20 @@
         authToken = "";
         try { localStorage.removeItem("loom_auth_token"); } catch (_) {}
         currentUser = null;
+        if (justSignedInViaOAuth) {
+          justSignedInViaOAuth = false;
+          showToast("✕ Sign-in session expired or could not be verified. Please try signing in again.");
+        }
+      } else if (r.status >= 500 && attempts < 1) {
+        setTimeout(function () { restoreSession(attempts + 1); }, 1500);
+        return;
       }
-    } catch (_) {}
+    } catch (_) {
+      if (attempts < 1) {
+        setTimeout(function () { restoreSession(attempts + 1); }, 1500);
+        return;
+      }
+    }
     updateAuthUi();
   }
 
@@ -2751,12 +2786,38 @@
     }
   });
 
+  function formatOAuthError(code) {
+    const map = {
+      invalid_state: "Sign-in timed out or the server restarted. Please try again.",
+      missing_code: "Google sign-in was cancelled or incomplete. Please try again.",
+      google_exchange_failed: "Google sign-in could not be completed. Please try again.",
+      google_verify_failed: "Could not verify your Google sign-in. Please try again.",
+      audience_mismatch: "Google sign-in configuration mismatch. Please contact the administrator.",
+      nonce_mismatch: "Sign-in security check failed. Please try again.",
+      session_create: "Could not start your session. Please try again."
+    };
+    return map[code] || code || "Sign-in could not be completed. Please try again.";
+  }
+
   function handleRoute() {
-    consumeOAuthHash();
+    if (consumeOAuthHash()) {
+      restoreSession(0);
+    }
     const p = window.location.pathname || "/";
     const h = window.location.hash || "";
-    if (p === "/login" || h === "#/login") {
+    if (p === "/login" || h === "#/login" || h.startsWith("#/login?")) {
       showLoginPage();
+      const qStr = h.includes("?") ? h.slice(h.indexOf("?") + 1) : (window.location.search || "").replace(/^\?/, "");
+      const errCode = new URLSearchParams(qStr).get("error");
+      if (errCode) {
+        const msg = formatOAuthError(errCode);
+        const errEl = document.getElementById("login-page-error");
+        if (errEl) {
+          errEl.textContent = "✕ " + msg;
+          errEl.classList.remove("hidden");
+        }
+        showToast("✕ " + msg);
+      }
       return;
     }
     if (p === "/login/2fa" || h === "#/login/2fa") {
@@ -2942,7 +3003,8 @@
   }
 
   initChoreographyAndNav();
-  loadAuthConfigAndCallback().then(restoreSession);
+  loadAuthConfigAndCallback();
+  restoreSession(0);
   loadHealth();
   handleRoute();
 })();
