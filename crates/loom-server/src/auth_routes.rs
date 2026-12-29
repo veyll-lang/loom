@@ -391,9 +391,14 @@ pub fn handle_public_route(
             .filter(|s| s.starts_with('/'))
             .cloned()
             .unwrap_or_else(|| "/".to_string());
-        let link_handle = extract_session_or_bearer(req)
-            .and_then(|(t, _)| storage.authenticate_user_session(&t).ok())
-            .map(|u| u.handle);
+        let is_link = params.get("link").is_some_and(|v| v == "1" || v == "true");
+        let link_handle = if is_link {
+            extract_session_or_bearer(req)
+                .and_then(|(t, _)| storage.authenticate_user_session(&t).ok())
+                .map(|u| u.handle)
+        } else {
+            None
+        };
 
         let (verifier, challenge) = generate_pkce_verifier_and_challenge();
         let nonce = generate_random_token("n_", 16);
@@ -618,9 +623,14 @@ pub fn handle_public_route(
             .filter(|s| s.starts_with('/'))
             .cloned()
             .unwrap_or_else(|| "/".to_string());
-        let link_handle = extract_session_or_bearer(req)
-            .and_then(|(t, _)| storage.authenticate_user_session(&t).ok())
-            .map(|u| u.handle);
+        let is_link = params.get("link").is_some_and(|v| v == "1" || v == "true");
+        let link_handle = if is_link {
+            extract_session_or_bearer(req)
+                .and_then(|(t, _)| storage.authenticate_user_session(&t).ok())
+                .map(|u| u.handle)
+        } else {
+            None
+        };
 
         let (verifier, challenge) = generate_pkce_verifier_and_challenge();
         let Ok(state) = storage.create_oauth_state(

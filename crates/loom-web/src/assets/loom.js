@@ -737,16 +737,17 @@
       showToast("✕ Google Sign-In is not configured on this server.");
       return;
     }
-    const url = apiUrl("/auth/google/start" + (driveSync ? "?drive_sync=1&return_to=/settings/account" : "?return_to=/"));
+    const url = apiUrl("/auth/google/start" + (driveSync ? "?drive_sync=1&link=1&return_to=/settings/account" : "?return_to=/"));
     window.location.assign(url);
   }
 
-  function startGithubOAuth() {
+  function startGithubOAuth(isLink) {
     if (!authConfig.github_enabled) {
       showToast("✕ GitHub Sign-In is not configured on this server.");
       return;
     }
-    window.location.assign(apiUrl("/auth/github/start?return_to=/"));
+    const qs = isLink === true ? "?link=1&return_to=/settings/account" : "?return_to=/";
+    window.location.assign(apiUrl("/auth/github/start" + qs));
   }
 
   const pageGithubBtn = document.getElementById("page-github-signin-btn");
