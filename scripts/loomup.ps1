@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 
 $Repo = "veyll-lang/loom"
 $Prefix = if ($env:LOOM_PREFIX) { $env:LOOM_PREFIX } else { Join-Path $HOME ".loom" }
