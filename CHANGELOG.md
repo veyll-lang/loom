@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-29
+
+### Fixed
+- **Public Registry `loom login` URL (`loom` CLI):** `loom login` now opens `https://veyll-lang.github.io/loom/#/settings/tokens/new` when logging into the public registry instead of the unreachable `https://loom.veyll.org/settings/tokens/new` or a non-hash GitHub Pages path.
+
 ## [1.0.2] - 2026-12-29
 
 ### Added
