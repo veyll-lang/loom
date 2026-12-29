@@ -177,7 +177,7 @@ root_checksum = "0x1234"
 [packages.ledger-core]
 name = "ledger-core"
 version = "1.1.0"
-source = "registry+https://loom.veyll.org"
+source = "registry+https://loom-ahzk.onrender.com"
 checksum = "blake3:abcd"
 
 <<<<<<< HEAD
@@ -558,7 +558,7 @@ fn test_multisig_key_revocation_signed_advisory_and_sboms() {
         LockedPackage {
             name: "ledger-core".to_string(),
             version: "1.0.0".to_string(),
-            source: "registry+https://loom.veyll.org".to_string(),
+            source: "registry+https://loom-ahzk.onrender.com".to_string(),
             checksum: cksum,
             class: Default::default(),
             exported_constraints: vec!["NonNeg".to_string()],
@@ -683,7 +683,7 @@ root_checksum = "blake3:0000"
 [packages.dep]
 name = "dep"
 version = "0.1.0"
-source = "registry+https://loom.veyll.org"
+source = "registry+https://loom-ahzk.onrender.com"
 checksum = "blake3:1111"
 "#;
     let lock: VeylLockfile = toml::from_str(legacy_lock).unwrap();

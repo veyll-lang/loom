@@ -206,7 +206,7 @@ pub fn format_audit(report: &AuditReport, format: AuditFormat) -> anyhow::Result
                     "tool": {
                         "driver": {
                             "name": "loom-audit",
-                            "informationUri": "https://loom.veyll.org"
+                            "informationUri": "https://veyll-lang.github.io/loom"
                         }
                     },
                     "results": results

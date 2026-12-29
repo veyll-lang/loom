@@ -115,7 +115,7 @@ pub fn collect_active_patches(
             || tk == "registry"
             || tk == "crates-io"
             || tk == norm_reg
-            || tk == "https://loom.veyll.org"
+            || tk == "https://loom-ahzk.onrender.com"
         {
             for (pkg, spec) in entries {
                 out.insert(pkg.clone(), spec.clone());

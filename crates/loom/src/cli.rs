@@ -690,7 +690,7 @@ pub enum OidcTrustCmd {
         issuer: String,
         #[arg(long = "subject")]
         subject_pattern: String,
-        #[arg(long, default_value = "https://loom.veyll.org")]
+        #[arg(long, default_value = "https://loom-ahzk.onrender.com")]
         audience: String,
         #[arg(long = "scope")]
         scopes: Vec<String>,

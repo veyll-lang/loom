@@ -10,7 +10,7 @@ This guide covers upgrading existing `0.x` projects and `loom-server` deployment
    - `veyl.toml` and `veyl.lock` (`version = 1`) are unchanged in v1.0.0 and remain bit-for-bit compatible with `veyll` v1.0.0 (`veyl lock --check`).
    - Run `loom lock --check` followed by `loom verify --strict` to confirm existing lockfiles and cached `.vylpkg` archives pass v1.0.0 integrity checks.
 2. **Scoped Packages & Patch Overrides:**
-   - Replace any ad-hoc path overrides used for internal mirrors with `[patch."https://loom.veyll.org"]` or registry source-replacement rules in `~/.loom/config.toml`.
+   - Replace any ad-hoc path overrides used for internal mirrors with `[patch."https://loom-ahzk.onrender.com"]` or registry source-replacement rules in `~/.loom/config.toml`.
 3. **CI / Shell Integration:**
    - Use `loom audit --format sarif` for GitHub Code Scanning integration or `--format junit` for test-runner dashboards.
    - Generate shell completions via `loom completions <bash|zsh|fish|powershell>`.

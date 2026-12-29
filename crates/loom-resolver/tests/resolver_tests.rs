@@ -450,7 +450,7 @@ fn test_cross_registry_diamond_isolation() {
         }
     }
 
-    let mut primary = InMemoryIndex::new("https://loom.veyll.org");
+    let mut primary = InMemoryIndex::new("https://loom-ahzk.onrender.com");
     primary.add_entry(entry(
         "pkg-a",
         "1.0.0",

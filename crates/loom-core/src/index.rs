@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_REGISTRY_URL: &str = "https://loom.veyll.org";
+pub const DEFAULT_REGISTRY_URL: &str = "https://loom-ahzk.onrender.com";
 
 /// Dependency entry stored inside the sparse registry index.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

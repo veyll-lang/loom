@@ -256,7 +256,7 @@ pub fn generate_spdx_2_3_with_timestamp(
         "dataLicense": "CC0-1.0",
         "SPDXID": "SPDXRef-DOCUMENT",
         "name": format!("{}@{}", root_name, root_version),
-        "documentNamespace": format!("https://loom.veyll.org/spdx/{}-{}", sanitize_id(&root_name), root_version),
+        "documentNamespace": format!("https://veyll-lang.github.io/loom/spdx/{}-{}", sanitize_id(&root_name), root_version),
         "creationInfo": {
             "created": timestamp,
             "creators": [format!("Tool: loom-{}", env!("CARGO_PKG_VERSION"))],

@@ -996,7 +996,7 @@ fn test_v04_federation_scopes_owners_mirror_and_bundle() {
     .status
     .success());
 
-    // 3. Source replacement in `loom.toml` redirects https://loom.veyll.org -> local server
+    // 3. Source replacement in `loom.toml` redirects https://loom-ahzk.onrender.com -> local server
     let app_dir = tmp.path().join("fed-app");
     std::fs::create_dir_all(app_dir.join("src")).unwrap();
     std::fs::write(
@@ -1008,7 +1008,7 @@ fn test_v04_federation_scopes_owners_mirror_and_bundle() {
     std::fs::write(
         app_dir.join("loom.toml"),
         format!(
-            "[source_replace]\n\"https://loom.veyll.org\" = \"{}\"\n",
+            "[source_replace]\n\"https://loom-ahzk.onrender.com\" = \"{}\"\n",
             reg_url
         ),
     )
@@ -1396,7 +1396,7 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
             "--subject",
             "repo:veyll-lang/*:ref:refs/heads/main",
             "--audience",
-            "https://loom.veyll.org",
+            "https://loom-ahzk.onrender.com",
             "--scope",
             "publish:oidc-pkg",
         ])
@@ -1412,7 +1412,7 @@ fn test_v05_production_server_rbac_oidc_metrics_and_quotas() {
         &serde_json::json!({
             "iss": "https://token.actions.githubusercontent.com",
             "sub": "repo:veyll-lang/oidc-pkg:ref:refs/heads/main",
-            "aud": "https://loom.veyll.org",
+            "aud": "https://loom-ahzk.onrender.com",
             "exp": utc_now_unix_secs() + 300,
         }),
     );

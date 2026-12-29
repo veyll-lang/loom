@@ -219,7 +219,7 @@ fn test_rbac_scopes_expiry_revocation_and_oidc_jwt_exchange() {
         .add_oidc_policy(
             "https://token.actions.githubusercontent.com",
             "repo:acme/*:ref:refs/heads/main",
-            "https://loom.veyll.org",
+            "https://loom-ahzk.onrender.com",
             vec!["publish:@acme/*".to_string()],
         )
         .unwrap();
@@ -227,7 +227,7 @@ fn test_rbac_scopes_expiry_revocation_and_oidc_jwt_exchange() {
     let claims = serde_json::json!({
         "iss": "https://token.actions.githubusercontent.com",
         "sub": "repo:acme/vault:ref:refs/heads/main",
-        "aud": "https://loom.veyll.org",
+        "aud": "https://loom-ahzk.onrender.com",
         "exp": utc_now_unix_secs() + 300,
     });
     let jwt = sign_eddsa_jwt(&signing_key, "gh-2026", &claims);
@@ -245,7 +245,7 @@ fn test_rbac_scopes_expiry_revocation_and_oidc_jwt_exchange() {
     assert_eq!(parsed.sub, "repo:acme/vault:ref:refs/heads/main");
 
     let exch = storage
-        .exchange_oidc_jwt(&jwt, Some("https://loom.veyll.org"), Some(300))
+        .exchange_oidc_jwt(&jwt, Some("https://loom-ahzk.onrender.com"), Some(300))
         .unwrap();
     assert!(storage
         .authorize_token(&exch.token, "publish", Some("@acme/vault-core"))

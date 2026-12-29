@@ -2189,10 +2189,6 @@ mod tests {
     #[test]
     fn test_browser_token_portal_url_resolves_public_and_local() {
         assert_eq!(
-            browser_token_portal_url("https://loom.veyll.org"),
-            "https://veyll-lang.github.io/loom/#/settings/tokens/new"
-        );
-        assert_eq!(
             browser_token_portal_url("https://veyll-lang.github.io/loom/"),
             "https://veyll-lang.github.io/loom/#/settings/tokens/new"
         );
