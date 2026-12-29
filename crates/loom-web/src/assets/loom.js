@@ -455,9 +455,30 @@
     }
   }
 
+  let justSignedInViaOAuth = false;
+
+  function consumeOAuthHash() {
+    const h = window.location.hash || "";
+    if (h.indexOf("#loom_token=") === 0) {
+      const tok = decodeURIComponent(h.slice("#loom_token=".length));
+      if (tok) {
+        authToken = tok;
+        try { localStorage.setItem("loom_auth_token", tok); } catch (_) {}
+        justSignedInViaOAuth = true;
+      }
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
+    } else if (h.indexOf("#loom_2fa=") === 0) {
+      pending2faChallenge = decodeURIComponent(h.slice("#loom_2fa=".length));
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
+      openAuthModal("2fa");
+    }
+  }
+  consumeOAuthHash();
+
   async function restoreSession() {
+    consumeOAuthHash();
     const hasSessionHint = Boolean(authToken || getCookie("loom_csrf"));
-    if (!authConfig.public_auth_enabled || !hasSessionHint) {
+    if (!hasSessionHint) {
       currentUser = null;
       updateAuthUi();
       return;
@@ -468,28 +489,23 @@
         const data = await r.json();
         currentUser = data.profile || data.user;
         if (data.csrf_token) csrfTokenCache = data.csrf_token;
+        isPublicRegistryMode = true;
         updateAuthUi();
+        if (justSignedInViaOAuth && currentUser) {
+          justSignedInViaOAuth = false;
+          showToast("● Signed in as @" + currentUser.handle);
+        }
+        if (viewSettings && !viewSettings.classList.contains("hidden")) {
+          loadSettingsPage(activeSettingsTab);
+        }
         return;
       }
-    } catch (_) {}
-    if (!authToken) {
-      currentUser = null;
-      updateAuthUi();
-      return;
-    }
-    try {
-      const r = await apiFetch("/api/v1/auth/me");
-      if (r.ok) {
-        const data = await r.json();
-        currentUser = data.user;
-      } else {
+      if (r.status === 401) {
         authToken = "";
-        localStorage.removeItem("loom_auth_token");
+        try { localStorage.removeItem("loom_auth_token"); } catch (_) {}
         currentUser = null;
       }
-    } catch (_) {
-      currentUser = null;
-    }
+    } catch (_) {}
     updateAuthUi();
   }
 
@@ -515,22 +531,9 @@
   };
 
   async function loadAuthConfigAndCallback() {
-    const h = window.location.hash || "";
-    if (h.indexOf("#loom_token=") === 0) {
-      const tok = decodeURIComponent(h.slice("#loom_token=".length));
-      if (tok) {
-        authToken = tok;
-        localStorage.setItem("loom_auth_token", tok);
-      }
-      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
-    } else if (h.indexOf("#loom_2fa=") === 0) {
-      pending2faChallenge = decodeURIComponent(h.slice("#loom_2fa=".length));
-      window.history.replaceState({}, document.title, window.location.pathname + window.location.search + "#/");
-      openAuthModal("2fa");
-    }
-
+    consumeOAuthHash();
     try {
-      const r = await apiFetch("/api/v1/auth/config");
+      const r = await fetch(apiUrl("/api/v1/auth/config"));
       if (r.ok && (r.headers.get("content-type") || "").includes("application/json")) {
         authConfig = await r.json();
         isPublicRegistryMode = Boolean(authConfig.public_auth_enabled) || isHostedPublic;
@@ -1424,7 +1427,7 @@
     viewSettings.classList.remove("hidden");
     selectSettingsTab(tab || activeSettingsTab);
 
-    const hasAuth = Boolean(authConfig.public_auth_enabled && (authToken || getCookie("loom_csrf")));
+    const hasAuth = Boolean(authToken || getCookie("loom_csrf"));
     const [meRes, tokRes, sessRes, keysRes, auditRes, setRes] = await Promise.all([
       hasAuth ? apiFetch("/api/v1/me").catch(function () { return null; }) : Promise.resolve(null),
       hasAuth ? apiFetch("/api/v1/me/tokens").catch(function () { return null; }) : Promise.resolve(null),
@@ -2663,6 +2666,7 @@
   });
 
   function handleRoute() {
+    consumeOAuthHash();
     const p = window.location.pathname || "/";
     const h = window.location.hash || "";
     if (p === "/login" || h === "#/login") {

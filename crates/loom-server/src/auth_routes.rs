@@ -439,17 +439,25 @@ pub fn handle_public_route(
         };
         let params = parse_query(query);
         if let Some(err) = params.get("error") {
-            return Some(redirect_response(&format!(
-                "/login?error={}",
-                url_encode(err)
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                &format!("/login?error={}", url_encode(err)),
             )));
         }
         let (Some(code), Some(state)) = (params.get("code"), params.get("state")) else {
-            return Some(redirect_response("/login?error=missing_code"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/login?error=missing_code",
+            )));
         };
         let st = match storage.consume_oauth_state(state, "google") {
             Ok(s) => s,
-            Err(_) => return Some(redirect_response("/login?error=invalid_state")),
+            Err(_) => {
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    "/login?error=invalid_state",
+                )))
+            }
         };
         let redirect_uri = format!("{}/auth/google/callback", base_origin_for_request(req, ctx));
         let token_resp = ureq::post("https://oauth2.googleapis.com/token").send_form([
@@ -463,12 +471,25 @@ pub fn handle_public_route(
         let token_json: serde_json::Value = match token_resp {
             Ok(r) => match r.into_body().read_json() {
                 Ok(v) => v,
-                Err(_) => return Some(redirect_response("/login?error=token_parse")),
+                Err(_) => {
+                    return Some(redirect_response(&frontend_redirect_url(
+                        ctx,
+                        "/login?error=token_parse",
+                    )))
+                }
             },
-            Err(_) => return Some(redirect_response("/login?error=google_exchange_failed")),
+            Err(_) => {
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    "/login?error=google_exchange_failed",
+                )))
+            }
         };
         let Some(id_token) = token_json["id_token"].as_str() else {
-            return Some(redirect_response("/login?error=missing_id_token"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/login?error=missing_id_token",
+            )));
         };
         let access_token = token_json["access_token"].as_str();
 
@@ -478,17 +499,29 @@ pub fn handle_public_route(
             url_encode(id_token.trim())
         );
         let Ok(info_resp) = ureq::get(&info_url).call() else {
-            return Some(redirect_response("/login?error=google_verify_failed"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/login?error=google_verify_failed",
+            )));
         };
         let Ok(info) = info_resp.into_body().read_json::<serde_json::Value>() else {
-            return Some(redirect_response("/login?error=google_verify_parse"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/login?error=google_verify_parse",
+            )));
         };
         if info["aud"].as_str().unwrap_or("") != client_id {
-            return Some(redirect_response("/login?error=audience_mismatch"));
+            return Some(redirect_response(&frontend_redirect_url(
+                ctx,
+                "/login?error=audience_mismatch",
+            )));
         }
         if let Some(tok_nonce) = info["nonce"].as_str() {
             if !st.nonce.is_empty() && tok_nonce != st.nonce {
-                return Some(redirect_response("/login?error=nonce_mismatch"));
+                return Some(redirect_response(&frontend_redirect_url(
+                    ctx,
+                    "/login?error=nonce_mismatch",
+                )));
             }
         }
         let email_verified = info["email_verified"].as_str().unwrap_or("") == "true"
