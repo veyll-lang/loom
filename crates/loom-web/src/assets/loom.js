@@ -516,7 +516,7 @@
       if (settingsNavBtn) settingsNavBtn.classList.add("hidden");
       return;
     }
-    if (settingsNavBtn) settingsNavBtn.classList.remove("hidden");
+    if (settingsNavBtn) settingsNavBtn.classList.toggle("hidden", !currentUser);
     if (currentUser) {
       openAuthBtn.classList.add("hidden");
       accountDropdown.classList.remove("hidden");
@@ -537,17 +537,10 @@
   let justSignedInViaOAuth = false;
 
   function consumeOAuthHash() {
-    const h = window.location.hash || "";
-    const qs = new URLSearchParams(window.location.search || "");
+    const raw = (window.location.hash || "") + "&" + (window.location.search || "");
     let consumedToken = false;
-    let tok = "";
-    if (h.indexOf("#loom_token=") === 0) {
-      tok = decodeURIComponent(h.slice("#loom_token=".length));
-    } else if (h.indexOf("#/loom_token=") === 0) {
-      tok = decodeURIComponent(h.slice("#/loom_token=".length));
-    } else if (qs.get("loom_token")) {
-      tok = qs.get("loom_token") || "";
-    }
+    const tokMatch = raw.match(/(?:^|[?&#/])loom_token=([^&#]+)/);
+    const tok = tokMatch ? decodeURIComponent(tokMatch[1]) : "";
     if (tok) {
       authToken = tok;
       try { localStorage.setItem("loom_auth_token", tok); } catch (_) {}
@@ -556,14 +549,8 @@
       window.history.replaceState({}, document.title, window.location.pathname + "#/");
       return consumedToken;
     }
-    let chal = "";
-    if (h.indexOf("#loom_2fa=") === 0) {
-      chal = decodeURIComponent(h.slice("#loom_2fa=".length));
-    } else if (h.indexOf("#/loom_2fa=") === 0) {
-      chal = decodeURIComponent(h.slice("#/loom_2fa=".length));
-    } else if (qs.get("loom_2fa")) {
-      chal = qs.get("loom_2fa") || "";
-    }
+    const chalMatch = raw.match(/(?:^|[?&#/])loom_2fa=([^&#]+)/);
+    const chal = chalMatch ? decodeURIComponent(chalMatch[1]) : "";
     if (chal) {
       pending2faChallenge = chal;
       window.history.replaceState({}, document.title, window.location.pathname + "#/");
@@ -602,6 +589,7 @@
         }
         return;
       }
+      console.warn("[loom-auth] /api/v1/me failed with status:", r.status);
       if (r.status === 401) {
         authToken = "";
         try { localStorage.removeItem("loom_auth_token"); } catch (_) {}
@@ -610,14 +598,25 @@
           justSignedInViaOAuth = false;
           showToast("✕ Sign-in session expired or could not be verified. Please try signing in again.");
         }
-      } else if (r.status >= 500 && attempts < 1) {
-        setTimeout(function () { restoreSession(attempts + 1); }, 1500);
-        return;
+      } else if (r.status >= 500) {
+        if (attempts < 1) {
+          setTimeout(function () { restoreSession(attempts + 1); }, 1500);
+          return;
+        }
+        if (justSignedInViaOAuth) {
+          justSignedInViaOAuth = false;
+          showToast("✕ Could not reach Loom server to complete sign-in (HTTP " + r.status + "). Please try again.");
+        }
       }
-    } catch (_) {
+    } catch (err) {
+      console.warn("[loom-auth] /api/v1/me network error:", err);
       if (attempts < 1) {
         setTimeout(function () { restoreSession(attempts + 1); }, 1500);
         return;
+      }
+      if (justSignedInViaOAuth) {
+        justSignedInViaOAuth = false;
+        showToast("✕ Could not reach Loom server to complete sign-in. Please try again.");
       }
     }
     updateAuthUi();
@@ -1536,20 +1535,32 @@
   });
 
   async function loadSettingsPage(tab) {
+    const hasAuth = Boolean(authToken || getCookie("loom_csrf") || currentUser);
+    if (!hasAuth) {
+      showLoginPage();
+      showToast("Please sign in to access Settings.");
+      return;
+    }
+
     setActiveNav("settings-nav-btn");
     hideAllViews();
     viewSettings.classList.remove("hidden");
     selectSettingsTab(tab || activeSettingsTab);
 
-    const hasAuth = Boolean(authToken || getCookie("loom_csrf"));
     const [meRes, tokRes, sessRes, keysRes, auditRes, setRes] = await Promise.all([
-      hasAuth ? apiFetch("/api/v1/me").catch(function () { return null; }) : Promise.resolve(null),
-      hasAuth ? apiFetch("/api/v1/me/tokens").catch(function () { return null; }) : Promise.resolve(null),
-      hasAuth ? apiFetch("/api/v1/me/sessions").catch(function () { return null; }) : Promise.resolve(null),
-      hasAuth ? apiFetch("/api/v1/me/keys").catch(function () { return null; }) : Promise.resolve(null),
-      hasAuth ? apiFetch("/api/v1/me/audit").catch(function () { return null; }) : Promise.resolve(null),
-      hasAuth ? apiFetch("/api/v1/users/me/settings").catch(function () { return null; }) : Promise.resolve(null)
+      apiFetch("/api/v1/me").catch(function () { return null; }),
+      apiFetch("/api/v1/me/tokens").catch(function () { return null; }),
+      apiFetch("/api/v1/me/sessions").catch(function () { return null; }),
+      apiFetch("/api/v1/me/keys").catch(function () { return null; }),
+      apiFetch("/api/v1/me/audit").catch(function () { return null; }),
+      apiFetch("/api/v1/users/me/settings").catch(function () { return null; })
     ]);
+
+    if ((!meRes || !meRes.ok) && !currentUser) {
+      showLoginPage();
+      showToast("Please sign in to access Settings.");
+      return;
+    }
 
     if (meRes && meRes.ok) {
       const meData = await meRes.json();
