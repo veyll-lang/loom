@@ -341,6 +341,18 @@ pub struct PublishArgs {
     /// Optional 32-byte Ed25519 hex secret key for provenance attestation
     #[arg(long, env = "LOOM_SIGN_KEY")]
     pub sign_key: Option<String>,
+    /// Submit via the public registry's GitHub importer (`/api/v1/packages/github/submit`)
+    #[arg(long)]
+    pub github: bool,
+    /// GitHub repository (`owner/repo` or URL) for GitHub-backed publishing
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// Git release tag/ref to publish from (defaults to exact git tag or `v<version>`)
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// Monorepo subdirectory path relative to repo root (auto-detected via git)
+    #[arg(long)]
+    pub subdir: Option<String>,
     #[arg(long)]
     pub json: bool,
 }

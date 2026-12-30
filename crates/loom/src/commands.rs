@@ -26,10 +26,10 @@ use loom_server::{start_server, ServerConfig};
 use loom_storage::{
     create_airgap_bundle, import_airgap_bundle, load_config, remove_token, resolve_token,
     save_token, sync_mirror, vendor_packages, FederatedClient, LocalCache, LoomConfig, LoomHome,
-    MirrorOptions, RegistryClient,
+    MirrorOptions, RegistryClient, StorageError,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
     let dir = &cli.manifest_dir;
@@ -1337,26 +1337,66 @@ fn cmd_publish(
             continue;
         }
 
-        let entry = client.publish_archive(&packed.bytes, att_json.as_deref())?;
-        let tlog_verified = if let Some(idx) = entry.tlog_index {
-            client.tlog_inclusion_proof(idx).is_ok()
+        let publish_res = if args.github {
+            Err(StorageError::Unauthorized(
+                "Direct package uploads are disabled".to_string(),
+            ))
         } else {
-            false
+            client.publish_archive(&packed.bytes, att_json.as_deref())
         };
-        if args.json {
-            let mut v = serde_json::to_value(&entry)?;
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert(
-                    "tlog_verified".to_string(),
-                    serde_json::json!(tlog_verified),
-                );
+
+        match publish_res {
+            Ok(entry) => {
+                let tlog_verified = if let Some(idx) = entry.tlog_index {
+                    client.tlog_inclusion_proof(idx).is_ok()
+                } else {
+                    false
+                };
+                if args.json {
+                    let mut v = serde_json::to_value(&entry)?;
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert(
+                            "tlog_verified".to_string(),
+                            serde_json::json!(tlog_verified),
+                        );
+                    }
+                    results.push(v);
+                } else {
+                    println!(
+                        "● Published {}@{} to {} ({})",
+                        entry.name, entry.vers, reg_url, entry.cksum
+                    );
+                }
             }
-            results.push(v);
-        } else {
-            println!(
-                "● Published {}@{} to {} ({})",
-                entry.name, entry.vers, reg_url, entry.cksum
-            );
+            Err(StorageError::Unauthorized(msg))
+                if args.github
+                    || msg.contains("Direct package uploads are disabled")
+                    || msg.contains("Add from GitHub") =>
+            {
+                let (repo_url, release_tag, subdir) =
+                    resolve_github_publish_target(mdir, &manifest, &args)?;
+                let sub = client.submit_github_package(
+                    &repo_url,
+                    &release_tag,
+                    subdir.as_deref(),
+                )?;
+                if args.json {
+                    results.push(sub);
+                } else {
+                    let loc = match subdir.as_deref() {
+                        Some(s) => format!("{}@{}/{}", repo_url, release_tag, s),
+                        None => format!("{}@{}", repo_url, release_tag),
+                    };
+                    println!(
+                        "● Published {}@{} from GitHub ({}) to {}",
+                        packed.manifest.package.name,
+                        packed.manifest.package.version,
+                        loc,
+                        reg_url
+                    );
+                }
+            }
+            Err(e) => return Err(e.into()),
         }
     }
 
@@ -1368,6 +1408,91 @@ fn cmd_publish(
         }
     }
     Ok(())
+}
+
+fn normalize_git_remote_to_github_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(".git");
+    if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        return format!("https://github.com/{}", rest.trim_start_matches('/'));
+    }
+    if let Some(rest) = trimmed.strip_prefix("ssh://git@github.com/") {
+        return format!("https://github.com/{}", rest.trim_start_matches('/'));
+    }
+    trimmed.to_string()
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn resolve_github_publish_target(
+    mdir: &Path,
+    manifest: &VeylManifest,
+    args: &PublishArgs,
+) -> anyhow::Result<(String, String, Option<String>)> {
+    let repo_url = if let Some(r) = &args.repo {
+        normalize_git_remote_to_github_url(r)
+    } else if let Some(origin) = git_stdout(mdir, &["remote", "get-url", "origin"]) {
+        normalize_git_remote_to_github_url(&origin)
+    } else if let Some(repo) = &manifest.package.repository {
+        normalize_git_remote_to_github_url(repo)
+    } else {
+        anyhow::bail!(
+            "Could not determine GitHub repository URL; pass `--repo <owner/repo>` or set `package.repository` in veyl.toml"
+        );
+    };
+
+    let release_tag = if let Some(t) = &args.tag {
+        t.trim().to_string()
+    } else if let Some(exact) = git_stdout(mdir, &["describe", "--tags", "--exact-match", "HEAD"]) {
+        exact
+    } else {
+        format!("v{}", manifest.package.version)
+    };
+
+    let subdir = if let Some(s) = &args.subdir {
+        let clean = s.trim().replace('\\', "/").trim_matches('/').to_string();
+        if clean.is_empty() {
+            None
+        } else {
+            Some(clean)
+        }
+    } else if let Some(top) = git_stdout(mdir, &["rev-parse", "--show-toplevel"]) {
+        let top_canon = std::fs::canonicalize(&top).unwrap_or_else(|_| PathBuf::from(&top));
+        let mdir_canon = std::fs::canonicalize(mdir).unwrap_or_else(|_| mdir.to_path_buf());
+        match mdir_canon.strip_prefix(&top_canon) {
+            Ok(rel) => {
+                let s = rel
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_matches('/')
+                    .to_string();
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s)
+                }
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    Ok((repo_url, release_tag, subdir))
 }
 
 fn cmd_yank(

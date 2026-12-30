@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-30
+
+### Added
+- **Monorepo & Subdirectory Support (`loom-server`, `loom-web`):** Added `subdir` / `path` resolution, `/tree/<ref>/<subdir>` URL parsing, and root `[workspace]` discovery + topological (`knot -> strand -> weave`) batch import in **Add from GitHub**.
+- **GitHub-Backed `loom publish` (`loom`, `loom-storage`):** Added `--github`, `--repo`, `--tag`, and `--subdir` flags and automatic fallback to `POST /api/v1/packages/github/submit` when the public registry rejects direct binary uploads (`403`), auto-detecting the repository URL, exact git tag (or `v<version>`), and monorepo subdirectory from git.
+
 ## [1.0.4] - 2026-12-29
 
 ### Fixed

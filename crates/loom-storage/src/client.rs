@@ -270,6 +270,30 @@ impl RegistryClient {
         Ok(serde_json::from_str(&text)?)
     }
 
+    pub fn submit_github_package(
+        &self,
+        repo_url: &str,
+        release_tag: &str,
+        subdir: Option<&str>,
+    ) -> Result<serde_json::Value, StorageError> {
+        let url = format!("{}/api/v1/packages/github/submit", self.registry_url);
+        let mut req = http_agent().post(&url);
+        if let Some(tok) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {}", tok));
+        }
+        let mut body = serde_json::json!({
+            "repo_url": repo_url,
+            "release_tag": release_tag,
+        });
+        if let Some(sub) = subdir {
+            body["subdir"] = serde_json::Value::String(sub.to_string());
+        }
+        let resp = req.send_json(&body).map_err(|e| map_ureq_err(&url, e))?;
+        let resp = check_status(&url, resp)?;
+        let text = read_resp_string(&url, resp)?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
     pub fn fetch_github_oidc_jwt(
         req_url: &str,
         req_tok: &str,
