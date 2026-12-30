@@ -82,7 +82,7 @@ impl Default for ServerConfig {
                     AuthMode::Disabled
                 }
             });
-        let encryption_key = env_or_dotenv("LOOM_ENCRYPTION_KEY").map(|s| derive_aead_key(&s));
+        let explicit_enc_key = env_or_dotenv("LOOM_ENCRYPTION_KEY").map(|s| derive_aead_key(&s));
         let state_sync = match (
             env_or_dotenv("LOOM_STATE_GITHUB_REPO"),
             env_or_dotenv("LOOM_STATE_GITHUB_TOKEN"),
@@ -96,10 +96,12 @@ impl Default for ServerConfig {
                     .unwrap_or_else(|| "main".to_string()),
                 api_base: env_or_dotenv("LOOM_STATE_API_BASE")
                     .unwrap_or_else(|| "https://api.github.com".to_string()),
-                encryption_key: encryption_key.unwrap_or_else(|| derive_aead_key(&token)),
+                encryption_key: explicit_enc_key.unwrap_or_else(|| derive_aead_key(&token)),
             }),
             _ => None,
         };
+        let encryption_key =
+            explicit_enc_key.or_else(|| state_sync.as_ref().map(|s| s.encryption_key));
         Self {
             bind: "127.0.0.1:7420".to_string(),
             data_dir: PathBuf::from("./loom-data"),

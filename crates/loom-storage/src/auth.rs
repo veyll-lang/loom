@@ -529,13 +529,13 @@ pub fn totp_code_at(secret_b32: &str, unix_secs: u64) -> Option<String> {
     Some(format!("{:06}", bin % 1_000_000))
 }
 
-/// Verify a 6-digit TOTP code with +/- 1 step (30s) clock-skew tolerance.
+/// Verify a 6-digit TOTP code with +/- 2 step (60s) clock-skew tolerance.
 pub fn verify_totp_code(secret_b32: &str, code: &str, unix_secs: u64) -> bool {
     let clean: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
     if clean.len() != 6 {
         return false;
     }
-    for delta in [-30i64, 0, 30] {
+    for delta in [-60i64, -30, 0, 30, 60] {
         let ts = if delta < 0 {
             unix_secs.saturating_sub(delta.unsigned_abs())
         } else {

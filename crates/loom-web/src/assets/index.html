@@ -392,7 +392,7 @@
           <div id="page-2fa-otp-wrap" class="auth-form-grid">
             <label class="auth-field">
               <span class="auth-label">6-Digit Code</span>
-              <input type="text" id="page-2fa-otp" class="search-input otp-input mono" placeholder="000000" maxlength="6" inputmode="numeric" autocomplete="one-time-code">
+              <input type="text" id="page-2fa-otp" class="search-input otp-input mono" placeholder="000000" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code">
             </label>
           </div>
           <div id="page-2fa-backup-wrap" class="auth-form-grid hidden">
@@ -570,7 +570,7 @@
                       <button type="button" class="btn-ghost" id="copy-2fa-key-btn">Copy</button>
                     </div>
                     <div class="search-row" style="margin-top:8px">
-                      <input type="text" id="twofa-enable-code" class="search-input mono" placeholder="Enter 6-digit code" maxlength="6" inputmode="numeric" autocomplete="one-time-code">
+                      <input type="text" id="twofa-enable-code" class="search-input mono" placeholder="Enter 6-digit code" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code">
                       <button type="button" class="btn-mint" id="confirm-enable-2fa-btn">Turn On</button>
                     </div>
                   </div>
@@ -744,7 +744,10 @@
     </div>
     <div class="auth-body">
       <div id="sudo-error" class="badge-err mono hidden"></div>
-      <input type="text" id="sudo-code-input" class="search-input otp-input mono" placeholder="123456 or XXXX-XXXX" autocomplete="one-time-code">
+      <input type="text" id="sudo-code-input" class="search-input otp-input mono" placeholder="000000" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code">
+      <div class="auth-footer-row" style="justify-content:flex-start">
+        <button type="button" class="btn-link" id="sudo-toggle-backup">Use a backup code instead</button>
+      </div>
       <button type="button" class="btn-mint auth-full" id="confirm-sudo-btn">Confirm</button>
     </div>
   </div>
@@ -892,7 +895,7 @@
         <div class="auth-form-grid">
           <label class="auth-field">
             <span class="auth-label" id="modal-2fa-label">6-Digit Code</span>
-            <input type="text" id="signin-2fa-code" class="search-input otp-input mono" placeholder="000000" maxlength="12" inputmode="numeric" autocomplete="one-time-code">
+            <input type="text" id="signin-2fa-code" class="search-input otp-input mono" placeholder="000000" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code">
           </label>
         </div>
         <button type="button" class="btn-mint auth-full" id="verify-2fa-btn">Verify &amp; Continue</button>

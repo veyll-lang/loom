@@ -96,27 +96,97 @@ fn verify_github_release(
 
     // 1. Check repository is public & accessible
     let repo_api = format!("{}/repos/{}/{}", api_base, owner, repo);
-    let repo_resp = ureq::get(&repo_api)
+    let mut repo_req = ureq::get(&repo_api)
         .header("User-Agent", "veyl-loom-registry")
         .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| {
-            (
+        .config()
+        .http_status_as_error(false)
+        .build();
+    if let Some(tok) = ctx.registry_github_token {
+        repo_req = ureq::get(&repo_api)
+            .header("User-Agent", "veyl-loom-registry")
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", &format!("Bearer {}", tok))
+            .config()
+            .http_status_as_error(false)
+            .build();
+    }
+    let repo_resp = repo_req.call().map_err(|e| {
+        (
+            400,
+            format!(
+                "Could not reach GitHub repository '{}/{}' ({}). Make sure it is public.",
+                owner, repo, e
+            ),
+        )
+    })?;
+    let repo_status = repo_resp.status().as_u16();
+    if repo_status == 404 {
+        return Err((
+            400,
+            format!(
+                "Could not find GitHub repository '{}/{}'. Make sure it exists and is public.",
+                owner, repo
+            ),
+        ));
+    }
+    if (200..300).contains(&repo_status) {
+        let repo_json: serde_json::Value = repo_resp
+            .into_body()
+            .read_json()
+            .map_err(|e| (502, format!("Invalid GitHub repository response: {}", e)))?;
+        if repo_json["private"].as_bool() == Some(true) {
+            return Err((
+                403,
+                "Only public GitHub repositories can be listed on the public registry.".to_string(),
+            ));
+        }
+    } else if repo_status == 403 && api_base == "https://api.github.com" {
+        // Unauthenticated api.github.com requests from shared cloud IPs can hit the 60 req/hr limit;
+        // verify public accessibility directly via github.com.
+        let web_url = format!("https://github.com/{}/{}", owner, repo);
+        let web_resp = ureq::get(&web_url)
+            .header("User-Agent", "veyl-loom-registry")
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(|e| {
+                (
+                    400,
+                    format!(
+                        "Could not reach GitHub repository '{}/{}' ({}). Make sure it is public.",
+                        owner, repo, e
+                    ),
+                )
+            })?;
+        if web_resp.status().as_u16() == 404 {
+            return Err((
                 400,
                 format!(
-                    "Could not reach GitHub repository '{}/{}' ({}). Make sure it is public.",
-                    owner, repo, e
+                    "Could not find GitHub repository '{}/{}'. Make sure it exists and is public.",
+                    owner, repo
                 ),
-            )
-        })?;
-    let repo_json: serde_json::Value = repo_resp
-        .into_body()
-        .read_json()
-        .map_err(|e| (502, format!("Invalid GitHub repository response: {}", e)))?;
-    if repo_json["private"].as_bool() == Some(true) {
+            ));
+        }
+        if !(200..400).contains(&web_resp.status().as_u16()) {
+            return Err((
+                400,
+                format!(
+                    "Could not reach GitHub repository '{}/{}' (HTTP {}). Make sure it is public.",
+                    owner,
+                    repo,
+                    web_resp.status().as_u16()
+                ),
+            ));
+        }
+    } else {
         return Err((
-            403,
-            "Only public GitHub repositories can be listed on the public registry.".to_string(),
+            400,
+            format!(
+                "Could not reach GitHub repository '{}/{}' (HTTP {}). Make sure it is public.",
+                owner, repo, repo_status
+            ),
         ));
     }
     let repo_url = format!("https://github.com/{}/{}", owner, repo);

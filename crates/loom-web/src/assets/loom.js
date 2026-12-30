@@ -684,11 +684,13 @@
     setAuthMode(mode || "signin");
     authBackdrop.classList.remove("hidden");
     authModal.classList.remove("hidden");
+    syncModalLock();
   }
 
   function closeAuthModal() {
     authBackdrop.classList.add("hidden");
     authModal.classList.add("hidden");
+    syncModalLock();
   }
 
   openAuthBtn.addEventListener("click", function () { openAuthModal("signin"); });
@@ -880,12 +882,14 @@
           : "Open Google Authenticator on your phone and enter the 6-digit login code.";
       }
       modal2faInput.placeholder = modalUsingBackup ? "XXXX-XXXX" : "000000";
+      modal2faInput.maxLength = modalUsingBackup ? 12 : 6;
+      modal2faInput.inputMode = modalUsingBackup ? "text" : "numeric";
       modal2faInput.value = "";
       modal2faInput.focus();
     });
     modal2faInput.addEventListener("input", function () {
       if (!modalUsingBackup) {
-        const digits = modal2faInput.value.replace(/\D/g, "");
+        const digits = modal2faInput.value.replace(/\D/g, "").slice(0, 6);
         if (digits !== modal2faInput.value) modal2faInput.value = digits;
         if (digits.length === 6) {
           const btn = document.getElementById("verify-2fa-btn");
@@ -1281,12 +1285,40 @@
   const sudoErr = document.getElementById("sudo-error");
   const sudoInput = document.getElementById("sudo-code-input");
 
+  let sudoUsingBackup = false;
+  const sudoToggleBackup = document.getElementById("sudo-toggle-backup");
+  if (sudoToggleBackup && sudoInput) {
+    sudoToggleBackup.addEventListener("click", function () {
+      sudoUsingBackup = !sudoUsingBackup;
+      sudoToggleBackup.textContent = sudoUsingBackup ? "Use a 6-digit app code instead" : "Use a backup code instead";
+      sudoInput.placeholder = sudoUsingBackup ? "XXXX-XXXX" : "000000";
+      sudoInput.maxLength = sudoUsingBackup ? 12 : 6;
+      sudoInput.inputMode = sudoUsingBackup ? "text" : "numeric";
+      sudoInput.value = "";
+      sudoInput.focus();
+    });
+    sudoInput.addEventListener("input", function () {
+      if (!sudoUsingBackup) {
+        const digits = sudoInput.value.replace(/\D/g, "").slice(0, 6);
+        if (digits !== sudoInput.value) sudoInput.value = digits;
+      }
+    });
+  }
+
   function openSudoModal(onVerified) {
     pendingSudoRetry = onVerified;
+    sudoUsingBackup = false;
+    if (sudoToggleBackup) sudoToggleBackup.textContent = "Use a backup code instead";
     if (sudoErr) sudoErr.classList.add("hidden");
-    if (sudoInput) sudoInput.value = "";
+    if (sudoInput) {
+      sudoInput.placeholder = "000000";
+      sudoInput.maxLength = 6;
+      sudoInput.inputMode = "numeric";
+      sudoInput.value = "";
+    }
     if (sudoBackdrop) sudoBackdrop.classList.remove("hidden");
     if (sudoModal) sudoModal.classList.remove("hidden");
+    syncModalLock();
     if (sudoInput) sudoInput.focus();
   }
 
@@ -1294,6 +1326,7 @@
     pendingSudoRetry = null;
     if (sudoBackdrop) sudoBackdrop.classList.add("hidden");
     if (sudoModal) sudoModal.classList.add("hidden");
+    syncModalLock();
   }
 
   if (document.getElementById("close-sudo-btn")) {
@@ -1339,6 +1372,16 @@
   let pendingConfirmAction = null;
   const confirmModal = document.getElementById("confirm-modal");
   const confirmBackdrop = document.getElementById("confirm-backdrop");
+  function syncModalLock() {
+    const anyOpen = Boolean(
+      (authModal && !authModal.classList.contains("hidden")) ||
+      (publishDrawer && !publishDrawer.classList.contains("hidden")) ||
+      (sudoModal && !sudoModal.classList.contains("hidden")) ||
+      (confirmModal && !confirmModal.classList.contains("hidden"))
+    );
+    document.documentElement.classList.toggle("modal-open", anyOpen);
+    document.body.classList.toggle("modal-open", anyOpen);
+  }
   function openConfirmDialog(title, message, okLabel, onConfirm) {
     pendingConfirmAction = onConfirm;
     const tEl = document.getElementById("confirm-modal-title");
@@ -1349,11 +1392,13 @@
     if (bEl) bEl.textContent = okLabel || "Continue";
     if (confirmBackdrop) confirmBackdrop.classList.remove("hidden");
     if (confirmModal) confirmModal.classList.remove("hidden");
+    syncModalLock();
   }
   function closeConfirmDialog() {
     pendingConfirmAction = null;
     if (confirmBackdrop) confirmBackdrop.classList.add("hidden");
     if (confirmModal) confirmModal.classList.add("hidden");
+    syncModalLock();
   }
   if (document.getElementById("close-confirm-btn")) document.getElementById("close-confirm-btn").addEventListener("click", closeConfirmDialog);
   if (document.getElementById("confirm-cancel-btn")) document.getElementById("confirm-cancel-btn").addEventListener("click", closeConfirmDialog);
@@ -1964,6 +2009,14 @@
     document.getElementById("copy-2fa-key-btn").addEventListener("click", function () {
       const keyEl = document.getElementById("twofa-manual-key");
       if (keyEl) copyText(keyEl.textContent, this);
+    });
+  }
+
+  const twofaEnableInput = document.getElementById("twofa-enable-code");
+  if (twofaEnableInput) {
+    twofaEnableInput.addEventListener("input", function () {
+      const digits = twofaEnableInput.value.replace(/\D/g, "").slice(0, 6);
+      if (digits !== twofaEnableInput.value) twofaEnableInput.value = digits;
     });
   }
 
@@ -2697,11 +2750,13 @@
   function openPublishDrawer() {
     publishBackdrop.classList.remove("hidden");
     publishDrawer.classList.remove("hidden");
+    syncModalLock();
   }
 
   function closePublishDrawer() {
     publishBackdrop.classList.add("hidden");
     publishDrawer.classList.add("hidden");
+    syncModalLock();
   }
 
   openPublishBtn.addEventListener("click", openPublishDrawer);
