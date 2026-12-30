@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-30
+
+### Fixed
+- **`loom add` Scoped Package Parsing & Missing Manifest Error (`loom` CLI):** Fixed `@scope/pkg` parsing in `loom add` and surfaced a clear message when `veyl.toml` is missing in the current directory.
+- **Monorepo & Workspace Support (`loom-server`, `loom-web`):** Added flexible GitHub URL parsing (`/tree/<tag>/<subdir>`), optional `subdir`, and root `[workspace]` discovery + batch import (`knot -> strand -> weave`) for Add from GitHub.
+
 ## [1.0.5] - 2026-12-30
 
 ### Added
