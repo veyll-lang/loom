@@ -80,6 +80,36 @@ impl RegistryClient {
         &self.registry_url
     }
 
+    pub fn has_token(&self) -> bool {
+        self.token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+    }
+
+    pub fn verify_authenticated_session(&self) -> Result<Option<String>, StorageError> {
+        let url = format!("{}/api/v1/me", self.registry_url);
+        let mut req = http_agent().get(&url);
+        if let Some(tok) = self.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            req = req.header("Authorization", &format!("Bearer {}", tok));
+        }
+        let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;
+        let status = resp.status().as_u16();
+        if matches!(status, 401 | 403) {
+            let msg = resp.into_body().read_to_string().unwrap_or_default();
+            return Err(StorageError::Unauthorized(msg));
+        }
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        if status >= 400 {
+            let message = resp.into_body().read_to_string().unwrap_or_default();
+            return Err(StorageError::Registry { status, message });
+        }
+        let text = read_resp_string(&url, resp)?;
+        let val: serde_json::Value = serde_json::from_str(&text)?;
+        Ok(val["user"]["handle"].as_str().map(str::to_string))
+    }
+
     pub fn cache(&self) -> &LocalCache {
         &self.cache
     }
@@ -800,6 +830,10 @@ fn check_status(
     resp: ureq::http::Response<ureq::Body>,
 ) -> Result<ureq::http::Response<ureq::Body>, StorageError> {
     let status = resp.status().as_u16();
+    if matches!(status, 401 | 403) {
+        let message = resp.into_body().read_to_string().unwrap_or_default();
+        return Err(StorageError::Unauthorized(message));
+    }
     if status >= 400 {
         let message = resp.into_body().read_to_string().unwrap_or_default();
         return Err(StorageError::Registry { status, message });

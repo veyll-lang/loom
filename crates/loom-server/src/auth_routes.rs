@@ -200,9 +200,19 @@ pub(crate) fn authenticate_cookie_or_bearer(
     let Some((tok, is_cookie)) = extract_session_or_bearer(req) else {
         return Err(json_error(401, "Please sign in to continue."));
     };
-    let (acct, meta) = storage
-        .authenticate_user_session_detail(&tok)
-        .map_err(storage_err_response)?;
+    let (acct, meta) = match storage.authenticate_user_session_detail(&tok) {
+        Ok(pair) => pair,
+        Err(session_err) => {
+            if !is_cookie {
+                match storage.authenticate_api_token_user(&tok) {
+                    Ok((acct, meta, _info)) => (acct, meta),
+                    Err(tok_err) => return Err(storage_err_response(tok_err)),
+                }
+            } else {
+                return Err(storage_err_response(session_err));
+            }
+        }
+    };
 
     if check_csrf_on_mutation
         && is_cookie

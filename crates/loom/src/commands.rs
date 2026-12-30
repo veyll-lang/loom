@@ -1260,6 +1260,25 @@ fn cmd_publish(
             anyhow::bail!("--oidc requires GitHub Actions OIDC environment (ACTIONS_ID_TOKEN_REQUEST_URL / TOKEN)");
         }
     }
+    if !args.dry_run && !args.oidc {
+        if let Err(err) = client.verify_authenticated_session() {
+            match err {
+                StorageError::Unauthorized(_) => {
+                    if !client.has_token() {
+                        anyhow::bail!(
+                            "Not logged in to {}. Run `loom login` (or set `LOOM_TOKEN`) before publishing.",
+                            reg_url
+                        );
+                    }
+                    anyhow::bail!(
+                        "Authentication required or session expired for {}. Run `loom login` before publishing.",
+                        reg_url
+                    );
+                }
+                other => return Err(other.into()),
+            }
+        }
+    }
     let mut results = Vec::new();
 
     for mdir in &member_dirs {

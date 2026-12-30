@@ -2186,6 +2186,55 @@ impl ServerStorage {
         Ok((account, meta))
     }
 
+    pub fn authenticate_api_token_user(
+        &self,
+        raw_token: &str,
+    ) -> Result<(UserAccount, SessionMeta, TokenInfo), StorageError> {
+        let info = self.authenticate_token(raw_token)?;
+        let conn = self.conn.lock().unwrap();
+        let account: Option<UserAccount> = conn
+            .query_row(
+                "SELECT handle, email, name, password_hash, provider, verified, bio, website, company, location, avatar_url, locale, totp_enabled, google_sync_enabled, google_last_synced_at, created_at, updated_at
+                 FROM users
+                 WHERE handle = ?1",
+                params![&info.subject],
+                |r| {
+                    let pw: Option<String> = r.get(3)?;
+                    Ok(UserAccount {
+                        handle: r.get(0)?,
+                        email: r.get(1)?,
+                        name: r.get(2)?,
+                        provider: r.get(4)?,
+                        verified: r.get::<_, i64>(5)? != 0,
+                        bio: r.get(6)?,
+                        website: r.get(7)?,
+                        company: r.get(8)?,
+                        location: r.get(9)?,
+                        avatar_url: r.get(10)?,
+                        locale: r.get(11)?,
+                        totp_enabled: r.get::<_, i64>(12)? != 0,
+                        has_password: pw.is_some(),
+                        google_sync_enabled: r.get::<_, i64>(13)? != 0,
+                        google_last_synced_at: r.get(14)?,
+                        created_at: r.get(15)?,
+                        updated_at: r.get(16)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(acct) = account else {
+            return Err(StorageError::Unauthorized(
+                "token owner account not found".to_string(),
+            ));
+        };
+        let meta = SessionMeta {
+            session_id: format!("token:{}", info.id),
+            csrf_token: String::new(),
+            sudo_verified_at: Some(utc_now_rfc3339()),
+        };
+        Ok((acct, meta, info))
+    }
+
     pub fn mark_session_sudo_verified(&self, raw_token: &str) -> Result<String, StorageError> {
         let token_hash = blake3::hash(raw_token.trim().as_bytes())
             .to_hex()
