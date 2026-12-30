@@ -853,12 +853,73 @@ html, body {
 .badge-err { color: var(--crimson); }
 .badge-indigo { color: var(--indigo); }
 
-/* D. Master-Detail Workspace */
+/* D. Package Explorer & Dedicated Package Page */
 .master-detail-grid {
   display: grid;
-  grid-template-columns: minmax(320px, 0.95fr) minmax(420px, 1.45fr);
+  grid-template-columns: 1fr;
   gap: 16px;
   align-items: start;
+}
+
+.pkg-page-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 18px;
+  align-items: start;
+}
+
+.pkg-page-main {
+  padding: 20px;
+  min-width: 0;
+}
+
+.pkg-page-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: sticky;
+  top: 84px;
+}
+
+.pkg-sidebar-card {
+  padding: 16px;
+}
+
+.pkg-sidebar-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.pkg-sidebar-row:last-child {
+  border-bottom: none;
+}
+
+.doc-toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.license-box {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.55;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.veyl-doc-frame {
+  width: 100%;
+  min-height: 760px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0a0c10;
 }
 
 .master-col, .detail-col {
@@ -1692,10 +1753,12 @@ body.modal-open footer.footer {
   .telemetry-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .master-detail-grid {
+  .master-detail-grid,
+  .pkg-page-layout {
     grid-template-columns: 1fr;
   }
-  .detail-col {
+  .detail-col,
+  .pkg-page-sidebar {
     position: static;
     max-height: none;
   }

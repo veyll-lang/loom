@@ -916,6 +916,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
             || path == "/publish"
             || path == "/settings"
             || path.starts_with("/settings/")
+            || path.starts_with("/pkg/")
             || path.starts_with("/@"))
     {
         respond(req, html_response(loom_web::INDEX_HTML));
@@ -1523,6 +1524,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 return;
             }
         };
+        maybe_sync_github_oidc_jwks(&storage, &parsed.jwt);
         match storage.exchange_oidc_jwt(&parsed.jwt, parsed.audience.as_deref(), parsed.ttl_secs) {
             Ok(res) => {
                 ctx.metrics
@@ -1873,7 +1875,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     email: if info.subject.contains('@') {
                         info.subject.clone()
                     } else {
-                        format!("{}@loom.veyll.org", handle)
+                        format!("{}@users.noreply.veyll.dev", handle)
                     },
                     provider: "api-token".to_string(),
                     verified: true,
@@ -1938,7 +1940,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                     UserProfile {
                         handle: h.clone(),
                         name: info.name,
-                        email: format!("{}@loom.veyll.org", h),
+                        email: format!("{}@users.noreply.veyll.dev", h),
                         provider: "api-token".to_string(),
                         verified: true,
                         bio: String::new(),
@@ -2907,8 +2909,20 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 }
             }
             [version, "docs"] if method == Method::Get => {
-                match storage.package_docs(name, version) {
+                match build_package_docs_with_veyl_doc(ctx, storage, name, version) {
                     Ok(docs) => respond(req, json_ok(&docs)),
+                    Err(e) => respond(req, storage_err_response(e)),
+                }
+            }
+            [version, "docs", "html"] if method == Method::Get => {
+                match build_package_docs_with_veyl_doc(ctx, storage, name, version) {
+                    Ok(docs) => {
+                        if let Some(html) = docs.html {
+                            respond(req, html_response(&html));
+                        } else {
+                            respond(req, json_error(404, "offline HTML docs not available for this version"));
+                        }
+                    }
                     Err(e) => respond(req, storage_err_response(e)),
                 }
             }
@@ -2939,6 +2953,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                                 &b"application/octet-stream"[..],
                             )
                             .unwrap();
+                            let _ = storage.record_download(name, version);
                             let _ = req.respond(with_rate_headers(
                                 Response::from_data(bytes)
                                     .with_header(header)
@@ -2958,6 +2973,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                                     .call()
                                 {
                                     if let Ok(bytes) = dl_resp.into_body().read_to_vec() {
+                                        let _ = storage.record_download(name, version);
                                         let header = Header::from_bytes(
                                             &b"Content-Type"[..],
                                             &b"application/octet-stream"[..],
@@ -3009,30 +3025,6 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                         respond(req, json_ok(&entry));
                     }
                     Err(StorageError::NotFound(m)) => {
-                        if let Ok(Some(listing)) =
-                            storage.get_latest_github_listing_for_package(name)
-                        {
-                            if !listing.download_url.is_empty() {
-                                if let Ok(dl_resp) = ureq::get(&listing.download_url)
-                                    .header("User-Agent", "veyl-loom-registry")
-                                    .call()
-                                {
-                                    if let Ok(bytes) = dl_resp.into_body().read_to_vec() {
-                                        let header = Header::from_bytes(
-                                            &b"Content-Type"[..],
-                                            &b"application/octet-stream"[..],
-                                        )
-                                        .unwrap();
-                                        let _ = req.respond(with_rate_headers(
-                                            Response::from_data(bytes).with_header(header),
-                                            limit,
-                                            remaining,
-                                        ));
-                                        return;
-                                    }
-                                }
-                            }
-                        }
                         respond(req, json_error(404, &m));
                     }
                     Err(e) => respond(req, json_error(500, &e.to_string())),
@@ -3221,6 +3213,239 @@ fn with_cors_headers(
         }
     }
     resp
+}
+
+fn maybe_sync_github_oidc_jwks(storage: &ServerStorage, jwt: &str) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let parts: Vec<&str> = jwt.split('.').collect();
+    if parts.len() != 3 {
+        return;
+    }
+    let Ok(hdr_bytes) = URL_SAFE_NO_PAD.decode(parts[0]) else {
+        return;
+    };
+    let Ok(hdr) = serde_json::from_slice::<serde_json::Value>(&hdr_bytes) else {
+        return;
+    };
+    if hdr["alg"].as_str() != Some("RS256") {
+        return;
+    }
+    let kid_opt = hdr["kid"].as_str();
+    if let Ok(existing) = storage.list_oidc_jwks() {
+        if let Some(kid) = kid_opt {
+            if existing.iter().any(|k| k.kid == kid && k.alg == "RS256") {
+                return;
+            }
+        }
+    }
+
+    let Ok(claims_bytes) = URL_SAFE_NO_PAD.decode(parts[1]) else {
+        return;
+    };
+    let Ok(claims) = serde_json::from_slice::<serde_json::Value>(&claims_bytes) else {
+        return;
+    };
+    let env_jwks = std::env::var("LOOM_GITHUB_OIDC_JWKS_URL").ok();
+    if claims["iss"].as_str() != Some("https://token.actions.githubusercontent.com")
+        && env_jwks.is_none()
+    {
+        return;
+    }
+
+    let jwks_url = env_jwks
+        .unwrap_or_else(|| "https://token.actions.githubusercontent.com/.well-known/jwks".into());
+    let Ok(resp) = ureq::get(&jwks_url)
+        .header("User-Agent", "veyl-loom-registry")
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+    else {
+        return;
+    };
+    if !(200..300).contains(&resp.status().as_u16()) {
+        return;
+    }
+    let Ok(jwks_json) = resp.into_body().read_json::<serde_json::Value>() else {
+        return;
+    };
+    if let Some(keys) = jwks_json["keys"].as_array() {
+        for key in keys {
+            if key["kty"].as_str() == Some("RSA") {
+                if let (Some(kid), Some(n), Some(e)) =
+                    (key["kid"].as_str(), key["n"].as_str(), key["e"].as_str())
+                {
+                    let pub_json = serde_json::json!({ "n": n, "e": e }).to_string();
+                    let _ = storage.register_oidc_jwk(kid, "RS256", &pub_json);
+                }
+            }
+        }
+    }
+}
+
+fn try_build_veyl_doc_html(
+    data_dir: &std::path::Path,
+    cksum: &str,
+    pkg_name: &str,
+    version: &str,
+    files: &BTreeMap<String, String>,
+) -> Option<String> {
+    let cache_dir = data_dir.join("docs_cache");
+    let safe_key = cksum
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>();
+    let cache_file = cache_dir.join(format!("{}.html", safe_key));
+    if let Ok(cached) = std::fs::read_to_string(&cache_file) {
+        if !cached.trim().is_empty() {
+            return Some(cached);
+        }
+    }
+    if !files.keys().any(|k| k.ends_with(".vyl")) {
+        return None;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "loom-doc-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    for (rel, content) in files {
+        let clean = rel.trim_start_matches("./").trim_start_matches('/');
+        if clean.is_empty() || clean.contains("..") {
+            continue;
+        }
+        let dest = tmp_dir.join(clean);
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&dest, content);
+    }
+    if !tmp_dir.join("veyl.toml").exists() {
+        let fallback_toml = format!(
+            "[package]\nname = \"{}\"\nversion = \"{}\"\nedition = \"2026\"\n",
+            pkg_name, version
+        );
+        let _ = std::fs::write(tmp_dir.join("veyl.toml"), fallback_toml);
+    }
+    let out_html = tmp_dir.join("_veyl_doc_out.html");
+    let status = std::process::Command::new("veyl")
+        .args(["doc", "--format", "html", "-o"])
+        .arg(&out_html)
+        .arg(&tmp_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let html_opt = match status {
+        Ok(st) if st.success() => std::fs::read_to_string(&out_html).ok().filter(|s| !s.trim().is_empty()),
+        _ => None,
+    };
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if let Some(ref html) = html_opt {
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let _ = std::fs::write(&cache_file, html);
+    }
+    html_opt
+}
+
+fn build_package_docs_with_veyl_doc(
+    ctx: &RequestContext<'_>,
+    storage: &ServerStorage,
+    name: &str,
+    version: &str,
+) -> Result<loom_storage::PackageDocsResponse, StorageError> {
+    let detail = storage.get_package_detail(name)?;
+    let entry = detail
+        .versions
+        .iter()
+        .find(|v| v.vers == version)
+        .or_else(|| detail.versions.last())
+        .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, version)))?;
+
+    let mut files: BTreeMap<String, String> = match storage.get_archive_bytes(name, &entry.vers) {
+        Ok(bytes) => extract_archive_text_files(&bytes).unwrap_or_default(),
+        Err(StorageError::NotFound(_)) => BTreeMap::new(),
+        Err(e) => return Err(e),
+    };
+
+    if files.is_empty() {
+        if let Ok(Some(listing)) = storage.get_latest_github_listing_for_package(name) {
+            if !listing.download_url.is_empty() {
+                if let Ok(dl_resp) = ureq::get(&listing.download_url)
+                    .header("User-Agent", "veyl-loom-registry")
+                    .call()
+                {
+                    if let Ok(bytes) = dl_resp.into_body().read_to_vec() {
+                        if let Ok(extracted) = extract_archive_text_files(&bytes) {
+                            files = extracted;
+                        }
+                    }
+                }
+            }
+            if files.is_empty() {
+                if let Some(owner_repo) = listing
+                    .repo_url
+                    .trim_end_matches('/')
+                    .strip_prefix("https://github.com/")
+                {
+                    let raw_base = ctx
+                        .github_raw_base
+                        .unwrap_or("https://raw.githubusercontent.com")
+                        .trim_end_matches('/');
+                    let sub_prefix = listing
+                        .download_url
+                        .strip_prefix(&format!(
+                            "{}/{}/{}/",
+                            raw_base, owner_repo, listing.release_tag
+                        ))
+                        .and_then(|rest| rest.rsplit_once('/'))
+                        .map(|(dir, _)| dir.to_string());
+                    for candidate in [
+                        "veyl.toml",
+                        "README.md",
+                        "CHANGELOG.md",
+                        "LICENSE",
+                        "LICENSE-MIT",
+                        "LICENSE-APACHE",
+                        "src/lib.vyl",
+                    ] {
+                        let rel = match &sub_prefix {
+                            Some(s) if !s.is_empty() => format!("{}/{}", s, candidate),
+                            _ => candidate.to_string(),
+                        };
+                        let raw_url = format!(
+                            "{}/{}/{}/{}",
+                            raw_base, owner_repo, listing.release_tag, rel
+                        );
+                        if let Ok(r) = ureq::get(&raw_url)
+                            .header("User-Agent", "veyl-loom-registry")
+                            .call()
+                        {
+                            if (200..300).contains(&r.status().as_u16()) {
+                                if let Ok(txt) = r.into_body().read_to_string() {
+                                    files.insert(candidate.to_string(), txt);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut docs =
+        ServerStorage::build_package_docs_from_files(name, &entry.vers, &detail, entry, files.clone());
+    if docs.html.is_none() {
+        docs.html = try_build_veyl_doc_html(storage.data_dir(), &entry.cksum, name, &entry.vers, &files);
+    }
+    Ok(docs)
 }
 
 pub(crate) fn json_error(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {

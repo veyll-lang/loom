@@ -61,6 +61,7 @@ struct VerifiedGitHubRelease {
     commit_sha: String,
     download_url: String,
     blake3_hash: String,
+    proof_receipt_hash: Option<String>,
     package_name: String,
     version: String,
     pkg_class: PackageClass,
@@ -68,6 +69,7 @@ struct VerifiedGitHubRelease {
     license: Option<String>,
     constraint_defs: BTreeMap<String, String>,
     exported_constraints: Vec<String>,
+    deps: Vec<loom_core::IndexDep>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -482,6 +484,43 @@ fn resolve_commit_and_release(
     (commit_sha, download_url)
 }
 
+fn extract_proof_receipt_hash(
+    raw_base: &str,
+    owner: &str,
+    repo: &str,
+    tag: &str,
+    subdir: Option<&str>,
+    archive_bytes: &[u8],
+) -> Option<String> {
+    if !archive_bytes.is_empty() {
+        if let Ok(files) = loom_core::extract_archive_text_files(archive_bytes) {
+            if let Some((_, content)) = files
+                .iter()
+                .find(|(path, _)| path.trim_start_matches("./") == "META/proofs.json")
+            {
+                if serde_json::from_str::<serde_json::Value>(content).is_ok() {
+                    return Some(format!(
+                        "blake3:{}",
+                        hex::encode(blake3::hash(content.as_bytes()).as_bytes())
+                    ));
+                }
+            }
+        }
+    }
+
+    let proofs_rel = join_subdir_path(subdir, "META/proofs.json");
+    if let Some(raw_bytes) = fetch_raw_bytes(raw_base, owner, repo, tag, &proofs_rel) {
+        if serde_json::from_slice::<serde_json::Value>(&raw_bytes).is_ok() {
+            return Some(format!(
+                "blake3:{}",
+                hex::encode(blake3::hash(&raw_bytes).as_bytes())
+            ));
+        }
+    }
+
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn verify_single_manifest_at(
     ctx: &RequestContext<'_>,
@@ -547,7 +586,34 @@ fn verify_single_manifest_at(
         "blake3:{}",
         hex::encode(blake3::hash(hash_source).as_bytes())
     );
+    let proof_receipt_hash = extract_proof_receipt_hash(
+        raw_base,
+        owner,
+        repo,
+        tag,
+        subdir.as_deref(),
+        &archive_bytes,
+    );
     let exported_constraints: Vec<String> = manifest.constraints.keys().cloned().collect();
+    let deps: Vec<loom_core::IndexDep> = manifest
+        .dependencies
+        .iter()
+        .map(|(dep_name, spec)| {
+            let (required_constraints, required_constraint_sigs) = match spec {
+                loom_core::DependencySpec::Version(_) => (Vec::new(), BTreeMap::new()),
+                loom_core::DependencySpec::Detailed(d) => (
+                    d.required_constraints.clone(),
+                    d.required_constraint_sigs.clone(),
+                ),
+            };
+            loom_core::IndexDep {
+                name: dep_name.clone(),
+                req: spec.version_req().to_string(),
+                required_constraints,
+                required_constraint_sigs,
+            }
+        })
+        .collect();
 
     Ok(VerifiedGitHubRelease {
         owner: owner.to_string(),
@@ -557,6 +623,7 @@ fn verify_single_manifest_at(
         commit_sha,
         download_url,
         blake3_hash,
+        proof_receipt_hash,
         package_name: manifest.package.name,
         version: manifest.package.version,
         pkg_class: manifest.package.class,
@@ -564,6 +631,7 @@ fn verify_single_manifest_at(
         license: manifest.package.license,
         constraint_defs: manifest.constraints,
         exported_constraints,
+        deps,
     })
 }
 
@@ -896,85 +964,6 @@ pub fn handle_github_publish_route(
             }
         }
 
-        let repo_url = format!("https://github.com/{}/{}", repo_info.owner, repo_info.repo);
-        let toml_rel = join_subdir_path(subdir.as_deref(), "veyl.toml");
-
-        let toml_str = match fetch_raw_text(
-            raw_base,
-            &repo_info.owner,
-            &repo_info.repo,
-            &tag,
-            &toml_rel,
-        ) {
-            Ok(s) => s,
-            Err(_) => {
-                // If root /veyl.toml is missing and no subdir was specified, discover top-level dirs.
-                if subdir.is_none() {
-                    let dirs = list_repo_dirs_at(
-                        ctx,
-                        api_base,
-                        &repo_info.owner,
-                        &repo_info.repo,
-                        &tag,
-                        "",
-                    );
-                    if !dirs.is_empty() {
-                        let ownership_verified = actor_handle.as_deref().is_some_and(|h| {
-                            check_github_ownership(ctx, h, &repo_info.owner, &repo_info.owner)
-                        });
-                        return Some(json_ok(&serde_json::json!({
-                            "kind": "monorepo_dirs",
-                            "repo_url": repo_url,
-                            "release_tag": tag,
-                            "ownership_verified": ownership_verified,
-                            "dirs": dirs,
-                            "message": format!("No root veyl.toml found. Select a package subdirectory in {}/{}.", repo_info.owner, repo_info.repo),
-                        })));
-                    }
-                }
-                return Some(json_error(
-                    400,
-                    &format!(
-                        "Could not find {} at tag '{}' in {}/{}.",
-                        toml_rel, tag, repo_info.owner, repo_info.repo
-                    ),
-                ));
-            }
-        };
-
-        // Check for root [workspace] (no [package]) when subdir is empty.
-        if subdir.is_none() {
-            if let Ok(raw_root) = toml::from_str::<RawRootToml>(&toml_str) {
-                if raw_root.package.is_none() {
-                    if let Some(ws_cfg) = raw_root.workspace {
-                        let members = match discover_workspace_members(
-                            ctx,
-                            api_base,
-                            raw_base,
-                            &repo_info.owner,
-                            &repo_info.repo,
-                            &tag,
-                            &ws_cfg,
-                        ) {
-                            Ok(m) => m,
-                            Err((code, msg)) => return Some(json_error(code, &msg)),
-                        };
-                        let ownership_verified = actor_handle.as_deref().is_some_and(|h| {
-                            check_github_ownership(ctx, h, &repo_info.owner, &repo_info.owner)
-                        });
-                        return Some(json_ok(&serde_json::json!({
-                            "kind": "workspace",
-                            "repo_url": repo_url,
-                            "release_tag": tag,
-                            "ownership_verified": ownership_verified,
-                            "member_count": members.len(),
-                            "members": members,
-                        })));
-                    }
-                }
-            }
-        }
-
         let verified = match verify_single_manifest_at(
             ctx,
             api_base,
@@ -1020,6 +1009,8 @@ pub fn handle_github_publish_route(
             "commit_sha": verified.commit_sha,
             "download_url": verified.download_url,
             "blake3_hash": verified.blake3_hash,
+            "proof_verified": verified.proof_receipt_hash.is_some(),
+            "proof_receipt_hash": verified.proof_receipt_hash,
             "ownership_verified": ownership_verified,
             "available": avail,
             "status": if ownership_verified && avail { "ready" } else { "warning" },
@@ -1028,10 +1019,11 @@ pub fn handle_github_publish_route(
 
     // POST /api/v1/packages/github/submit
     if *method == Method::Post && path == "/api/v1/packages/github/submit" {
-        let (_, acct, meta, _) = match authenticate_cookie_or_bearer(req, ctx.storage, true) {
-            Ok(v) => v,
-            Err(r) => return Some(r),
-        };
+        let (tok, acct, meta, is_cookie) =
+            match authenticate_cookie_or_bearer(req, ctx.storage, true) {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
         if let Err(r) = require_sudo(&acct, &meta) {
             return Some(r);
         }
@@ -1048,170 +1040,23 @@ pub fn handle_github_publish_route(
             Err((code, msg)) => return Some(json_error(code, &msg)),
         };
 
-        let api_base = ctx
-            .github_api_base
-            .unwrap_or("https://api.github.com")
-            .trim_end_matches('/');
-        let raw_base = ctx
-            .github_raw_base
-            .unwrap_or("https://raw.githubusercontent.com")
-            .trim_end_matches('/');
-
-        if let Err((code, msg)) =
-            check_repo_public_and_accessible(ctx, api_base, &repo_info.owner, &repo_info.repo)
-        {
-            return Some(json_error(code, &msg));
-        }
-
-        // Batch workspace import when `import_all`, `members`, or root `[workspace]` is detected.
-        let batch_requested = parsed.import_all == Some(true)
-            || parsed.members.as_ref().is_some_and(|m| !m.is_empty());
-        if subdir.is_none() || batch_requested {
-            let root_toml = fetch_raw_text(
-                raw_base,
-                &repo_info.owner,
-                &repo_info.repo,
-                &tag,
-                "veyl.toml",
-            );
-            if let Ok(toml_str) = root_toml {
-                if let Ok(raw_root) = toml::from_str::<RawRootToml>(&toml_str) {
-                    if raw_root.package.is_none() {
-                        if let Some(ws_cfg) = raw_root.workspace {
-                            let all_members = match discover_workspace_members(
-                                ctx,
-                                api_base,
-                                raw_base,
-                                &repo_info.owner,
-                                &repo_info.repo,
-                                &tag,
-                                &ws_cfg,
-                            ) {
-                                Ok(m) => m,
-                                Err((code, msg)) => return Some(json_error(code, &msg)),
-                            };
-                            let selected: Vec<WorkspaceMemberPreview> =
-                                if let Some(filter) = &parsed.members {
-                                    let filter_set: BTreeSet<String> = filter
-                                        .iter()
-                                        .filter_map(|s| normalize_subdir(Some(s)).ok().flatten())
-                                        .collect();
-                                    all_members
-                                        .into_iter()
-                                        .filter(|m| {
-                                            filter_set.contains(&m.subdir)
-                                                || filter.contains(&m.package_name)
-                                        })
-                                        .collect()
-                                } else {
-                                    all_members
-                                };
-
-                            if selected.is_empty() {
+        // Enforce OIDC repository binding when authenticated with an OIDC-exchanged token.
+        if !is_cookie {
+            if let Ok(tok_info) = ctx.storage.authenticate_token(&tok) {
+                if let Some(rest) = tok_info.name.strip_prefix("oidc:") {
+                    if let Some((_, oidc_sub)) = rest.split_once(':') {
+                        if let Some(after_repo) = oidc_sub.strip_prefix("repo:") {
+                            let claim_repo = after_repo.split(':').next().unwrap_or("");
+                            let target_repo = format!("{}/{}", repo_info.owner, repo_info.repo);
+                            if !claim_repo.eq_ignore_ascii_case(&target_repo) {
                                 return Some(json_error(
-                                    400,
-                                    "No matching workspace members found to import.",
+                                    403,
+                                    &format!(
+                                        "OIDC token for '{}' is not authorized to publish '{}'.",
+                                        claim_repo, target_repo
+                                    ),
                                 ));
                             }
-
-                            let mut listed = Vec::new();
-                            let mut failed = Vec::new();
-                            for m in selected {
-                                if !check_github_ownership(
-                                    ctx,
-                                    &acct.handle,
-                                    &repo_info.owner,
-                                    &m.package_name,
-                                ) {
-                                    failed.push(serde_json::json!({
-                                        "subdir": m.subdir,
-                                        "package_name": m.package_name,
-                                        "error": "Ownership check failed."
-                                    }));
-                                    continue;
-                                }
-                                let m_toml_rel = format!("{}/veyl.toml", m.subdir);
-                                let m_toml = match fetch_raw_text(
-                                    raw_base,
-                                    &repo_info.owner,
-                                    &repo_info.repo,
-                                    &tag,
-                                    &m_toml_rel,
-                                ) {
-                                    Ok(s) => s,
-                                    Err(_) => {
-                                        failed.push(serde_json::json!({
-                                            "subdir": m.subdir,
-                                            "package_name": m.package_name,
-                                            "error": format!("Could not read {}", m_toml_rel)
-                                        }));
-                                        continue;
-                                    }
-                                };
-                                let verified = match verify_single_manifest_at(
-                                    ctx,
-                                    api_base,
-                                    raw_base,
-                                    &repo_info.owner,
-                                    &repo_info.repo,
-                                    &tag,
-                                    Some(m.subdir.clone()),
-                                    &m_toml,
-                                ) {
-                                    Ok(v) => v,
-                                    Err((_, e)) => {
-                                        failed.push(serde_json::json!({
-                                            "subdir": m.subdir,
-                                            "package_name": m.package_name,
-                                            "error": e
-                                        }));
-                                        continue;
-                                    }
-                                };
-                                let commit_url = commit_sparse_index_to_github_repo(ctx, &verified);
-                                match ctx.storage.create_github_package_listing(
-                                    &acct.handle,
-                                    &verified.package_name,
-                                    &verified.version,
-                                    verified.pkg_class,
-                                    &verified.description,
-                                    verified.license.as_deref(),
-                                    &verified.repo_url,
-                                    &verified.release_tag,
-                                    &verified.commit_sha,
-                                    &verified.download_url,
-                                    &verified.blake3_hash,
-                                    "listed",
-                                    commit_url.as_deref(),
-                                    verified.exported_constraints,
-                                    verified.constraint_defs,
-                                ) {
-                                    Ok(listing) => {
-                                        let _ = ctx.storage.append_user_audit_event(
-                                            &acct.handle,
-                                            "package.github_listed",
-                                            &format!(
-                                                "Added package {}@{} from GitHub ({})",
-                                                listing.package_name, listing.version, m.subdir
-                                            ),
-                                        );
-                                        listed.push(listing);
-                                    }
-                                    Err(e) => {
-                                        failed.push(serde_json::json!({
-                                            "subdir": m.subdir,
-                                            "package_name": m.package_name,
-                                            "error": e.to_string()
-                                        }));
-                                    }
-                                }
-                            }
-                            return Some(json_ok(&serde_json::json!({
-                                "kind": "workspace",
-                                "count": listed.len(),
-                                "listed": listed,
-                                "failed": failed,
-                            })));
                         }
                     }
                 }
@@ -1355,6 +1200,8 @@ pub fn handle_github_publish_route(
                                     commit_url.as_deref(),
                                     verified.exported_constraints,
                                     verified.constraint_defs,
+                                    verified.proof_receipt_hash,
+                                    verified.deps,
                                 ) {
                                     Ok(listing) => {
                                         let _ = ctx.storage.append_user_audit_event(
@@ -1444,6 +1291,8 @@ pub fn handle_github_publish_route(
                 commit_url.as_deref(),
                 verified.exported_constraints,
                 verified.constraint_defs,
+                verified.proof_receipt_hash,
+                verified.deps,
             ) {
                 Ok(listing) => {
                     let _ = ctx.storage.append_user_audit_event(

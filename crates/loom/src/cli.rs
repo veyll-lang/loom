@@ -529,11 +529,12 @@ pub struct CacheArgs {
 
 #[derive(Debug, Args)]
 pub struct LoginArgs {
+    /// Re-authenticate via browser even if already logged in
     #[arg(long)]
+    pub force: bool,
+    /// Optional session or token override for headless environments
+    #[arg(long, hide = true)]
     pub token: Option<String>,
-    /// Open the registry web portal to create and paste an access token
-    #[arg(long)]
-    pub browser: bool,
 }
 
 #[derive(Debug, Args)]
@@ -637,6 +638,11 @@ pub struct TokenArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum TokenCmd {
+    /// Save a scoped API access token for publishing
+    Save {
+        #[arg(long)]
+        token: Option<String>,
+    },
     /// Create a new scoped API token
     Create {
         name: String,
@@ -702,7 +708,7 @@ pub enum OidcTrustCmd {
         issuer: String,
         #[arg(long = "subject")]
         subject_pattern: String,
-        #[arg(long, default_value = "https://loom-ahzk.onrender.com")]
+        #[arg(long, default_value = "https://veyll-lang.github.io/loom")]
         audience: String,
         #[arg(long = "scope")]
         scopes: Vec<String>,

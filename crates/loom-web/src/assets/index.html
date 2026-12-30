@@ -121,7 +121,7 @@
           <span class="reveal-mask">Build faster with trusted Veyll packages.</span>
         </h1>
         <p class="hero-subtitle reveal-up">
-          Every package lives in the public Loom GitHub repository, is checked automatically, and installs with one simple command.
+          Publish directly from your GitHub repository or via keyless GitHub Actions OIDC—verified automatically and installed with one simple command.
         </p>
         <div class="hero-cta-row reveal-up">
           <button type="button" class="btn-mint" id="hero-browse-btn">Browse Packages ↓</button>
@@ -149,7 +149,8 @@
           <div class="loom-dropdown-menu glass-panel hidden" role="listbox" aria-label="Filter by verification status">
             <button type="button" class="loom-dropdown-item active" role="option" data-value="all">All Statuses</button>
             <button type="button" class="loom-dropdown-item" role="option" data-value="verified">● Verified</button>
-            <button type="button" class="loom-dropdown-item" role="option" data-value="diamond">▲ Pending Review / Diamond</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-value="unverified">▲ Unverified</button>
+            <button type="button" class="loom-dropdown-item" role="option" data-value="yanked">✕ Yanked</button>
           </div>
         </div>
 
@@ -197,7 +198,7 @@
           </div>
         </div>
 
-        <div class="kpi-card glass-inner reveal-up">
+        <div class="kpi-card glass-inner reveal-up" id="kpi-safety-log-card" role="button" tabindex="0" title="View public safety &amp; transparency log">
           <div class="kpi-label">Safety Log</div>
           <div class="kpi-value-row">
             <span class="kpi-value mono" id="kpi-tlog-head">#0</span>
@@ -264,7 +265,7 @@
       <div class="section-header">
         <div>
           <h2>How safe publishing works</h2>
-          <p class="muted" style="margin:4px 0 0">Every package is stored in the public Loom GitHub repository after automated checks.</p>
+          <p class="muted" style="margin:4px 0 0">Publish packages directly from your public GitHub repository, the Loom CLI, or keyless GitHub Actions OIDC.</p>
         </div>
       </div>
       <div class="timeline-wrap">
@@ -275,18 +276,18 @@
         <div class="timeline-grid">
           <div class="timeline-step glass-inner reveal-up">
             <span class="step-num mono">01</span>
-            <h3>Open a pull request to Loom</h3>
-            <p class="muted">Connect your GitHub repository and release tag—no manual file uploads needed.</p>
+            <h3>Connect your GitHub release</h3>
+            <p class="muted">Tag a release in your public GitHub repository (single package or monorepo) and submit via Web UI, CLI, or CI.</p>
           </div>
           <div class="timeline-step glass-inner reveal-up">
             <span class="step-num mono">02</span>
-            <h3>Loom checks it automatically</h3>
-            <p class="muted">We verify your package setup, version number, ownership, and safety rules.</p>
+            <h3>Loom verifies it automatically</h3>
+            <p class="muted">We check your veyl.toml manifest, repository ownership, BLAKE3 checksum, proof receipt, and safety log entry.</p>
           </div>
           <div class="timeline-step glass-inner reveal-up">
             <span class="step-num mono">03</span>
-            <h3>Merged &amp; ready to install</h3>
-            <p class="muted">Once merged, anyone can install it with one simple <code>loom add</code> command.</p>
+            <h3>Listed &amp; ready to install</h3>
+            <p class="muted">Once verified, your package is live immediately and installs with one simple <code>loom add</code> command.</p>
           </div>
         </div>
       </div>
@@ -301,15 +302,18 @@
           </div>
           <div id="package-list" class="pkg-list" role="listbox" aria-label="Package list"></div>
         </div>
-
-        <aside class="detail-col glass-panel" id="inspector-pane" aria-label="Package Inspector">
-          <div id="detail-content" class="inspector-empty">
-            <div class="empty-orb" aria-hidden="true">●</div>
-            <h3>Package Inspector</h3>
-            <p class="muted">Select a module to inspect exported constraints, dependency DAG, and BLAKE3/Merkle provenance.</p>
-          </div>
-        </aside>
       </div>
+    </section>
+
+    <section id="view-package" class="content-section hidden" aria-label="Package Page">
+      <div class="section-header glass-panel" style="padding:12px 16px;margin-bottom:14px">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <button id="pkg-back-btn" class="btn-ghost" type="button">← All Packages</button>
+          <span id="pkg-breadcrumb" class="mono muted">pkg/</span>
+        </div>
+        <button id="pkg-open-docs-top-btn" class="btn-ghost mono hidden" type="button">Offline Docs →</button>
+      </div>
+      <div id="detail-content" class="pkg-page-shell"></div>
     </section>
 
     <section id="view-constraints" class="content-section glass-panel hidden" aria-label="Constraint Index">
@@ -332,6 +336,18 @@
         <button id="adv-back-btn" class="btn-ghost" type="button">← Registry</button>
       </div>
       <div id="advisories-list" class="adv-list"></div>
+    </section>
+
+    <section id="view-safety-log" class="content-section glass-panel hidden" aria-label="Public Safety Log">
+      <div class="section-header">
+        <div>
+          <h2>Public Safety &amp; Transparency Log</h2>
+          <p class="muted" style="margin:4px 0 0">Append-only Merkle log of package publications, verifications, and yanks.</p>
+        </div>
+        <button id="safety-log-back-btn" class="btn-ghost" type="button">← Registry</button>
+      </div>
+      <div id="safety-log-checkpoint" class="receipt-box mono" style="margin-bottom:12px">Loading checkpoint...</div>
+      <div id="safety-log-list" class="con-list"></div>
     </section>
 
     <section id="view-login" class="content-section hidden" aria-label="Sign In">
@@ -713,7 +729,8 @@
                 <button type="button" class="btn-mint" id="save-settings-btn">Save Rules</button>
               </div>
               <div class="search-row" style="margin-top:12px">
-                <input type="text" id="oidc-repo-input" class="search-input mono" placeholder="owner/repo (e.g. veyll-lang/non-neg)">
+                <input type="text" id="oidc-repo-input" class="search-input mono" placeholder="owner/repo (e.g. veyll-lang/packages)">
+                <input type="text" id="oidc-ref-input" class="search-input mono" placeholder="refs/tags/v* or * (optional)">
                 <button type="button" class="btn-ghost" id="add-oidc-btn">Add GitHub Repo</button>
               </div>
               <div id="oidc-policies-list" class="con-list" style="margin-top:8px"></div>
@@ -914,7 +931,7 @@
     <div class="drawer-head">
       <div>
         <h2 id="publish-drawer-title">Submit a Package</h2>
-        <p class="muted mono">GitHub-backed · Automated Safety Check · Zero direct uploads</p>
+        <p class="muted mono">GitHub-backed · Automated Verification · CLI &amp; Keyless OIDC</p>
       </div>
       <button type="button" class="btn-ghost" id="close-publish-btn" aria-label="Close publish workbench">✕ Close</button>
     </div>
@@ -923,7 +940,6 @@
       <div class="segmented-bar" id="pub-mode-bar" role="group" aria-label="Publishing Mode">
         <button type="button" class="seg-btn active" data-pub-mode="github" id="pub-tab-github">Add from GitHub</button>
         <button type="button" class="seg-btn" data-pub-mode="oidc">GitHub OIDC</button>
-        <button type="button" class="seg-btn" data-pub-mode="pr">GitHub PR</button>
         <button type="button" class="seg-btn" data-pub-mode="direct" id="pub-tab-direct">Direct Upload</button>
       </div>
 
@@ -957,21 +973,11 @@
 
       <section id="pub-panel-oidc" class="workbench-step glass-inner hidden">
         <div class="step-head"><span class="step-num mono">GH</span><h3>GitHub Actions Keyless OIDC</h3></div>
-        <p class="muted">Generate <code>.github/workflows/loom-publish.yml</code> via <code>loom publish --init-workflow</code>:</p>
+        <p class="muted">1. Add your <code>owner/repo</code> under <strong>Settings → Signing Keys → Publishing Rules &amp; CI</strong>.<br>2. Publish from GitHub Actions without storing any <code>LOOM_TOKEN</code> secret:</p>
         <pre class="doc-source mono" id="pub-oidc-yaml"></pre>
         <div class="drawer-actions">
           <button type="button" class="btn-mint" id="copy-oidc-yaml-btn">Copy Workflow YAML</button>
         </div>
-      </section>
-
-      <section id="pub-panel-pr" class="workbench-step glass-inner hidden">
-        <div class="step-head"><span class="step-num mono">PR</span><h3>Public Registry PR Submission</h3></div>
-        <ul class="preflight-list mono">
-          <li><span class="badge-ok">●</span> 1. Run <code>loom check --strict-classes</code></li>
-          <li><span class="badge-ok">●</span> 2. Pack canonical archive: <code>loom pack --with-proofs</code></li>
-          <li><span class="badge-ok">●</span> 3. Submit PR to <code>registry/submissions/&lt;pkg&gt;/</code></li>
-          <li><span class="badge-ok">●</span> 4. Gatekeeper auto-classifies &amp; updates index on merge</li>
-        </ul>
       </section>
 
       <div id="pub-panel-direct" class="hidden" style="display:flex;flex-direction:column;gap:12px">
@@ -1063,7 +1069,7 @@
       </div>
       <div class="footer-meta">
         <span>Veyll package registry · Keys: / Search, ↑/↓ Navigate, Esc Close</span>
-        <span class="mono">● Verified &nbsp; ▲ Pending Review &nbsp; ✕ Needs Attention</span>
+        <span class="mono">● Verified &nbsp; ▲ Unverified &nbsp; ✕ Yanked</span>
       </div>
     </div>
     <svg class="footer-weave" viewBox="0 0 1200 28" preserveAspectRatio="none" aria-hidden="true">

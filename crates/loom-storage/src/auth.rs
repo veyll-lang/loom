@@ -43,9 +43,11 @@ pub struct OidcTrustPolicy {
     pub audience: String,
     pub scopes: Vec<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub owner_handle: String,
 }
 
-/// Ed25519 JWK (`kty=OKP`, `crv=Ed25519`) registered for OIDC JWT verification.
+/// Ed25519 or RSA JWK registered for OIDC JWT verification.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OidcJwk {
     pub kid: String,
@@ -61,6 +63,10 @@ pub struct OidcClaims {
     pub sub: String,
     pub aud: String,
     pub exp: u64,
+    #[serde(default)]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub repository_owner: Option<String>,
 }
 
 /// Response returned from `POST /api/v1/oidc/exchange`.
@@ -284,6 +290,28 @@ pub fn sign_eddsa_jwt(signing_key: &SigningKey, kid: &str, claims: &serde_json::
     format!("{}.{}", signing_input, s_b64)
 }
 
+/// Sign an RS256 (RSA PKCS#1 v1.5 SHA-256) JWT for OIDC trusted-publisher testing.
+pub fn sign_rs256_jwt(
+    signing_key: &rsa::RsaPrivateKey,
+    kid: &str,
+    claims: &serde_json::Value,
+) -> String {
+    use rsa::pkcs1v15::SigningKey as RsaSigningKey;
+    use rsa::signature::{SignatureEncoding, Signer as RsaSigner};
+    let header = serde_json::json!({
+        "alg": "RS256",
+        "typ": "JWT",
+        "kid": kid,
+    });
+    let h_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap_or_default());
+    let c_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap_or_default());
+    let signing_input = format!("{}.{}", h_b64, c_b64);
+    let sk = RsaSigningKey::<Sha256>::new(signing_key.clone());
+    let sig = sk.sign(signing_input.as_bytes());
+    let s_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+    format!("{}.{}", signing_input, s_b64)
+}
+
 #[derive(Deserialize)]
 struct JwtHeader {
     alg: String,
@@ -291,8 +319,8 @@ struct JwtHeader {
     kid: Option<String>,
 }
 
-/// Verify an EdDSA (Ed25519) JWT against registered `jwks` and check `exp > now_unix`.
-pub fn verify_eddsa_jwt(
+/// Verify an EdDSA (Ed25519) or RS256 (RSA PKCS#1 v1.5 SHA-256) OIDC JWT against registered `jwks` and check `exp > now_unix`.
+pub fn verify_oidc_jwt(
     jwt: &str,
     jwks: &[OidcJwk],
     now_unix: u64,
@@ -309,9 +337,9 @@ pub fn verify_eddsa_jwt(
         .map_err(|e| StorageError::Unauthorized(format!("invalid JWT header base64: {}", e)))?;
     let header: JwtHeader = serde_json::from_slice(&header_bytes)
         .map_err(|e| StorageError::Unauthorized(format!("invalid JWT header JSON: {}", e)))?;
-    if header.alg != "EdDSA" {
+    if header.alg != "EdDSA" && header.alg != "RS256" {
         return Err(StorageError::Unauthorized(format!(
-            "unsupported OIDC JWT alg '{}' (expected EdDSA)",
+            "unsupported OIDC JWT alg '{}' (expected EdDSA or RS256)",
             header.alg
         )));
     }
@@ -319,10 +347,6 @@ pub fn verify_eddsa_jwt(
     let sig_bytes = URL_SAFE_NO_PAD
         .decode(parts[2])
         .map_err(|e| StorageError::Unauthorized(format!("invalid JWT signature base64: {}", e)))?;
-    let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| {
-        StorageError::Unauthorized("EdDSA JWT signature must be 64 bytes".to_string())
-    })?;
-    let signature = Signature::from_bytes(&sig_arr);
 
     let candidates: Vec<&OidcJwk> = match &header.kid {
         Some(kid) => jwks.iter().filter(|k| &k.kid == kid).collect(),
@@ -336,21 +360,66 @@ pub fn verify_eddsa_jwt(
 
     let signing_input = format!("{}.{}", parts[0], parts[1]);
     let mut verified = false;
-    for jwk in candidates {
-        let Ok(pk_bytes) = URL_SAFE_NO_PAD.decode(&jwk.public_key_b64) else {
-            continue;
+    if header.alg == "EdDSA" {
+        let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| {
+            StorageError::Unauthorized("EdDSA JWT signature must be 64 bytes".to_string())
+        })?;
+        let signature = Signature::from_bytes(&sig_arr);
+        for jwk in candidates {
+            if jwk.alg != "EdDSA" {
+                continue;
+            }
+            let Ok(pk_bytes) = URL_SAFE_NO_PAD.decode(&jwk.public_key_b64) else {
+                continue;
+            };
+            let Ok(pk_arr) = <[u8; 32]>::try_from(pk_bytes) else {
+                continue;
+            };
+            let Ok(vk) = VerifyingKey::from_bytes(&pk_arr) else {
+                continue;
+            };
+            if vk.verify(signing_input.as_bytes(), &signature).is_ok() {
+                verified = true;
+                break;
+            }
+        }
+    } else {
+        use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
+        use rsa::signature::Verifier as RsaVerifier;
+        use rsa::{BigUint, RsaPublicKey};
+        let Ok(rsa_sig) = RsaSignature::try_from(sig_bytes.as_slice()) else {
+            return Err(StorageError::Unauthorized(
+                "invalid RS256 JWT signature bytes".to_string(),
+            ));
         };
-        let Ok(pk_arr) = <[u8; 32]>::try_from(pk_bytes) else {
-            continue;
-        };
-        let Ok(vk) = VerifyingKey::from_bytes(&pk_arr) else {
-            continue;
-        };
-        if vk.verify(signing_input.as_bytes(), &signature).is_ok() {
-            verified = true;
-            break;
+        for jwk in candidates {
+            if jwk.alg != "RS256" {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&jwk.public_key_b64) else {
+                continue;
+            };
+            let (Some(n_b64), Some(e_b64)) = (val["n"].as_str(), val["e"].as_str()) else {
+                continue;
+            };
+            let (Ok(n_bytes), Ok(e_bytes)) =
+                (URL_SAFE_NO_PAD.decode(n_b64), URL_SAFE_NO_PAD.decode(e_b64))
+            else {
+                continue;
+            };
+            let n = BigUint::from_bytes_be(&n_bytes);
+            let e = BigUint::from_bytes_be(&e_bytes);
+            let Ok(pk) = RsaPublicKey::new(n, e) else {
+                continue;
+            };
+            let vk = RsaVerifyingKey::<Sha256>::new(pk);
+            if vk.verify(signing_input.as_bytes(), &rsa_sig).is_ok() {
+                verified = true;
+                break;
+            }
         }
     }
+
     if !verified {
         return Err(StorageError::Unauthorized(
             "OIDC JWT signature verification failed".to_string(),
@@ -369,6 +438,15 @@ pub fn verify_eddsa_jwt(
         ));
     }
     Ok(claims)
+}
+
+/// Verify an EdDSA (Ed25519) JWT against registered `jwks` and check `exp > now_unix`.
+pub fn verify_eddsa_jwt(
+    jwt: &str,
+    jwks: &[OidcJwk],
+    now_unix: u64,
+) -> Result<OidcClaims, StorageError> {
+    verify_oidc_jwt(jwt, jwks, now_unix)
 }
 
 /// Constant-time byte-slice equality comparison (safe XOR fold, no early exit on content).
@@ -819,4 +897,37 @@ pub fn generate_random_token(prefix: &str, random_bytes: usize) -> String {
     let mut raw = vec![0u8; random_bytes];
     OsRng.fill_bytes(&mut raw);
     format!("{}{}", prefix, hex::encode(raw))
+}
+
+#[cfg(test)]
+mod oidc_rs256_tests {
+    use super::*;
+    use rsa::traits::PublicKeyParts;
+
+    #[test]
+    fn test_rs256_oidc_jwt_sign_and_verify() {
+        let mut rng = OsRng;
+        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pub_key = priv_key.to_public_key();
+        let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.n().to_bytes_be());
+        let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be());
+        let jwk = OidcJwk {
+            kid: "gh-key-1".to_string(),
+            alg: "RS256".to_string(),
+            public_key_b64: serde_json::json!({ "n": n_b64, "e": e_b64 }).to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let claims = serde_json::json!({
+            "iss": "https://token.actions.githubusercontent.com",
+            "sub": "repo:xylium117/packages:ref:refs/tags/v1.0.0",
+            "aud": "https://veyll-lang.github.io/loom",
+            "repository": "xylium117/packages",
+            "exp": 4102444800u64,
+        });
+        let jwt = sign_rs256_jwt(&priv_key, "gh-key-1", &claims);
+        let parsed = verify_oidc_jwt(&jwt, &[jwk], 1700000000).unwrap();
+        assert_eq!(parsed.iss, "https://token.actions.githubusercontent.com");
+        assert_eq!(parsed.sub, "repo:xylium117/packages:ref:refs/tags/v1.0.0");
+        assert_eq!(parsed.repository.as_deref(), Some("xylium117/packages"));
+    }
 }

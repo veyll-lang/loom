@@ -4,7 +4,7 @@ use crate::auth::{
     build_totp_uri, constant_time_eq, decrypt_secret, encrypt_secret, format_totp_manual_key,
     generate_procedural_handle, generate_random_token, generate_salted_recovery_codes,
     generate_totp_secret, glob_match, hash_password, render_totp_qr_svg, scope_allows,
-    verify_eddsa_jwt, verify_password, verify_salted_recovery_code, verify_totp_code,
+    verify_oidc_jwt, verify_password, verify_salted_recovery_code, verify_totp_code,
     AuditLogEntry, CreatedToken, GitHubPackageListing, OAuthIdentity, OAuthStateRecord,
     OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount,
     UserAuditEvent, UserSessionInfo, UserSigningKey,
@@ -15,11 +15,12 @@ use crate::error::StorageError;
 use crate::migrations::{migrate_up, open_sqlite_wal};
 use loom_core::{
     build_consistency_proof, build_inclusion_proof, check_knot_purity, compute_leaf_hash,
-    extract_archive_text_files, inspect_archive_with_limit, merkle_root, split_package_scope,
-    utc_now_plus_secs_rfc3339, utc_now_rfc3339, utc_now_unix_secs, verify_advisory_signature,
-    verify_attestation, verify_multisig_attestation, Advisory, ConsistencyProof, InclusionProof,
-    IndexDep, IndexEntry, MaintainerKeyRecord, MultiSigAttestation, PackageAttestation,
-    PackageClass, TlogCheckpoint, TlogEntry, TlogEventKind, MAX_UNPACKED_ARCHIVE_BYTES,
+    extract_archive_text_files, format_unix_rfc3339, inspect_archive_with_limit, merkle_root,
+    split_package_scope, utc_now_plus_secs_rfc3339, utc_now_rfc3339, utc_now_unix_secs,
+    verify_advisory_signature, verify_attestation, verify_multisig_attestation, Advisory,
+    ConsistencyProof, InclusionProof, IndexDep, IndexEntry, MaintainerKeyRecord,
+    MultiSigAttestation, PackageAttestation, PackageClass, TlogCheckpoint, TlogEntry,
+    TlogEventKind, MAX_UNPACKED_ARCHIVE_BYTES,
 };
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -64,6 +65,18 @@ pub struct HealthStats {
     pub package_count: usize,
     pub version_count: usize,
     pub advisory_count: usize,
+    #[serde(default)]
+    pub monthly_downloads: u64,
+    #[serde(default)]
+    pub total_downloads: u64,
+    #[serde(default)]
+    pub verified_count: usize,
+    #[serde(default)]
+    pub knot_count: usize,
+    #[serde(default)]
+    pub strand_count: usize,
+    #[serde(default)]
+    pub weave_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -143,6 +156,18 @@ pub struct PackageDocsResponse {
     pub readme: Option<String>,
     pub constraint_defs: BTreeMap<String, String>,
     pub modules: Vec<DocModule>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub license_files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub changelog: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<IndexDep>,
+    #[serde(default)]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub html: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -514,6 +539,17 @@ impl ServerStorage {
         audience: &str,
         scopes: Vec<String>,
     ) -> Result<OidcTrustPolicy, StorageError> {
+        self.add_oidc_policy_for_owner("", issuer, subject_pattern, audience, scopes)
+    }
+
+    pub fn add_oidc_policy_for_owner(
+        &self,
+        owner_handle: &str,
+        issuer: &str,
+        subject_pattern: &str,
+        audience: &str,
+        scopes: Vec<String>,
+    ) -> Result<OidcTrustPolicy, StorageError> {
         let mut id_bytes = [0u8; 6];
         OsRng.fill_bytes(&mut id_bytes);
         let id = format!("oidc_{}", hex::encode(id_bytes));
@@ -521,9 +557,9 @@ impl ServerStorage {
         let scopes_json = serde_json::to_string(&scopes)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO oidc_policies (id, issuer, subject_pattern, audience, scopes_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, issuer, subject_pattern, audience, scopes_json, created_at],
+            "INSERT INTO oidc_policies (id, issuer, subject_pattern, audience, scopes_json, created_at, owner_handle)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, issuer, subject_pattern, audience, scopes_json, created_at, owner_handle],
         )?;
         Ok(OidcTrustPolicy {
             id,
@@ -532,13 +568,14 @@ impl ServerStorage {
             audience: audience.to_string(),
             scopes,
             created_at,
+            owner_handle: owner_handle.to_string(),
         })
     }
 
     pub fn list_oidc_policies(&self) -> Result<Vec<OidcTrustPolicy>, StorageError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, issuer, subject_pattern, audience, scopes_json, created_at
+            "SELECT id, issuer, subject_pattern, audience, scopes_json, created_at, owner_handle
              FROM oidc_policies ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -551,6 +588,36 @@ impl ServerStorage {
                 audience: row.get(3)?,
                 scopes,
                 created_at: row.get(5)?,
+                owner_handle: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_oidc_policies_for_user(
+        &self,
+        owner_handle: &str,
+    ) -> Result<Vec<OidcTrustPolicy>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, issuer, subject_pattern, audience, scopes_json, created_at, owner_handle
+             FROM oidc_policies WHERE owner_handle = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![owner_handle], |row| {
+            let scopes_json: String = row.get(4)?;
+            let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
+            Ok(OidcTrustPolicy {
+                id: row.get(0)?,
+                issuer: row.get(1)?,
+                subject_pattern: row.get(2)?,
+                audience: row.get(3)?,
+                scopes,
+                created_at: row.get(5)?,
+                owner_handle: row.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -563,6 +630,22 @@ impl ServerStorage {
     pub fn remove_oidc_policy(&self, id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().unwrap();
         let deleted = conn.execute("DELETE FROM oidc_policies WHERE id = ?1", params![id])?;
+        if deleted == 0 {
+            return Err(StorageError::NotFound(format!("oidc policy '{}'", id)));
+        }
+        Ok(())
+    }
+
+    pub fn remove_oidc_policy_for_user(
+        &self,
+        owner_handle: &str,
+        id: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = conn.execute(
+            "DELETE FROM oidc_policies WHERE id = ?1 AND owner_handle = ?2",
+            params![id, owner_handle],
+        )?;
         if deleted == 0 {
             return Err(StorageError::NotFound(format!("oidc policy '{}'", id)));
         }
@@ -618,9 +701,11 @@ impl ServerStorage {
         ttl_secs: Option<u64>,
     ) -> Result<OidcExchangeResponse, StorageError> {
         let jwks = self.list_oidc_jwks()?;
-        let claims = verify_eddsa_jwt(jwt, &jwks, utc_now_unix_secs())?;
+        let claims = verify_oidc_jwt(jwt, &jwks, utc_now_unix_secs())?;
+        let claim_aud = claims.aud.trim_end_matches('/');
         if let Some(aud) = expected_audience {
-            if claims.aud != aud {
+            let exp_aud = aud.trim_end_matches('/');
+            if claim_aud != exp_aud {
                 return Err(StorageError::Unauthorized(format!(
                     "OIDC audience '{}' does not match '{}'",
                     claims.aud, aud
@@ -629,9 +714,12 @@ impl ServerStorage {
         }
         let policies = self.list_oidc_policies()?;
         let matched = policies.into_iter().find(|p| {
-            p.issuer == claims.iss
-                && p.audience == claims.aud
-                && glob_match(&p.subject_pattern, &claims.sub)
+            let pol_aud = p.audience.trim_end_matches('/');
+            let aud_ok = pol_aud == "*"
+                || pol_aud == claim_aud
+                || (expected_audience.is_none()
+                    && claim_aud == "https://veyll-lang.github.io/loom");
+            p.issuer == claims.iss && aud_ok && glob_match(&p.subject_pattern, &claims.sub)
         });
         let Some(policy) = matched else {
             return Err(StorageError::Forbidden(format!(
@@ -641,12 +729,16 @@ impl ServerStorage {
         };
 
         let ttl = ttl_secs.unwrap_or(900).clamp(60, 3600);
-        let created = self.create_token(
-            &format!("oidc:{}", policy.id),
-            policy.scopes.clone(),
-            Some(&claims.sub),
-            Some(ttl),
-        )?;
+        let (tok_name, tok_subject) = if policy.owner_handle.is_empty() {
+            (format!("oidc:{}", policy.id), claims.sub.clone())
+        } else {
+            (
+                format!("oidc:{}:{}", policy.id, claims.sub),
+                policy.owner_handle.clone(),
+            )
+        };
+        let created =
+            self.create_token(&tok_name, policy.scopes.clone(), Some(&tok_subject), Some(ttl))?;
         Ok(OidcExchangeResponse {
             token: created.token,
             token_id: created.info.id,
@@ -1062,6 +1154,20 @@ impl ServerStorage {
         Ok(Some(buf))
     }
 
+    pub fn record_download(&self, name: &str, version: &str) -> Result<(), StorageError> {
+        let now = utc_now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE packages SET downloads = downloads + 1 WHERE name = ?1",
+            params![name],
+        )?;
+        conn.execute(
+            "INSERT INTO download_events (package_name, version, downloaded_at) VALUES (?1, ?2, ?3)",
+            params![name, version, now],
+        )?;
+        Ok(())
+    }
+
     pub fn get_archive_bytes(&self, name: &str, version: &str) -> Result<Vec<u8>, StorageError> {
         let cksum = {
             let conn = self.conn.lock().unwrap();
@@ -1075,10 +1181,6 @@ impl ServerStorage {
             let Some(c) = cksum else {
                 return Err(StorageError::NotFound(format!("{}@{}", name, version)));
             };
-            conn.execute(
-                "UPDATE packages SET downloads = downloads + 1 WHERE name = ?1",
-                params![name],
-            )?;
             c
         };
         self.blobs.get(&cksum)
@@ -1511,11 +1613,60 @@ impl ServerStorage {
             conn.query_row("SELECT COUNT(*) FROM versions", [], |r| r.get(0))?;
         let advisory_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM advisories", [], |r| r.get(0))?;
+        let total_downloads: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(downloads), 0) FROM packages",
+            [],
+            |r| r.get(0),
+        )?;
+        let cutoff = format_unix_rfc3339(utc_now_unix_secs().saturating_sub(30 * 86_400));
+        let monthly_events: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM download_events WHERE downloaded_at >= ?1",
+            params![cutoff],
+            |r| r.get(0),
+        )?;
+        let monthly_downloads = if monthly_events > 0 || total_downloads <= 0 {
+            monthly_events as u64
+        } else {
+            total_downloads as u64
+        };
+
+        let mut verified_count = 0usize;
+        let mut knot_count = 0usize;
+        let mut strand_count = 0usize;
+        let mut weave_count = 0usize;
+        let mut stmt = conn.prepare(
+            "SELECT (SELECT v.index_json FROM versions v
+                     WHERE v.package_name = p.name ORDER BY v.seq DESC LIMIT 1) AS latest_json
+             FROM packages p",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0))?;
+        for row in rows {
+            let Some(raw) = row? else {
+                continue;
+            };
+            if let Ok(entry) = serde_json::from_str::<IndexEntry>(&raw) {
+                if !entry.yanked && entry.proof_receipt_hash.is_some() {
+                    verified_count += 1;
+                }
+                match entry.class {
+                    PackageClass::Knot => knot_count += 1,
+                    PackageClass::Strand => strand_count += 1,
+                    PackageClass::Weave => weave_count += 1,
+                }
+            }
+        }
+
         Ok(HealthStats {
             status: "ok".to_string(),
             package_count: package_count as usize,
             version_count: version_count as usize,
             advisory_count: advisory_count as usize,
+            monthly_downloads,
+            total_downloads: total_downloads.max(0) as u64,
+            verified_count,
+            knot_count,
+            strand_count,
+            weave_count,
         })
     }
 
@@ -1798,6 +1949,107 @@ impl ServerStorage {
         })
     }
 
+    pub fn build_package_docs_from_files(
+        name: &str,
+        version: &str,
+        detail: &PackageDetailResponse,
+        entry: &IndexEntry,
+        files: BTreeMap<String, String>,
+    ) -> PackageDocsResponse {
+        let is_license_name = |path: &str| {
+            let base = path
+                .trim_start_matches("./")
+                .rsplit('/')
+                .next()
+                .unwrap_or(path)
+                .to_ascii_uppercase();
+            matches!(
+                base.as_str(),
+                "LICENSE"
+                    | "LICENSE.MD"
+                    | "LICENSE.TXT"
+                    | "LICENSE-MIT"
+                    | "LICENSE-APACHE"
+                    | "COPYING"
+            )
+        };
+
+        let readme = files
+            .iter()
+            .find(|(k, _)| {
+                let b = k.trim_start_matches("./").rsplit('/').next().unwrap_or(k);
+                b.eq_ignore_ascii_case("README.md") || b.eq_ignore_ascii_case("README")
+            })
+            .map(|(_, v)| v.clone());
+
+        let changelog = files
+            .iter()
+            .find(|(k, _)| {
+                let b = k.trim_start_matches("./").rsplit('/').next().unwrap_or(k);
+                b.eq_ignore_ascii_case("CHANGELOG.md")
+                    || b.eq_ignore_ascii_case("CHANGELOG")
+                    || b.eq_ignore_ascii_case("CHANGES.md")
+            })
+            .map(|(_, v)| v.clone());
+
+        let html = files
+            .iter()
+            .find(|(k, _)| {
+                let c = k.trim_start_matches("./");
+                c.eq_ignore_ascii_case("META/docs.html")
+                    || c.eq_ignore_ascii_case("docs/index.html")
+                    || c.eq_ignore_ascii_case("doc/index.html")
+                    || c.eq_ignore_ascii_case("index.html")
+            })
+            .map(|(_, v)| v.clone());
+
+        let mut license_files = BTreeMap::new();
+        let mut modules = Vec::new();
+        for (path, src) in files {
+            let clean = path.trim_start_matches("./").to_string();
+            if is_license_name(&clean) {
+                license_files.insert(clean.clone(), src.clone());
+            }
+            if !clean.ends_with(".vyl") && !clean.ends_with(".vylspec") {
+                continue;
+            }
+            let declarations: Vec<String> = src
+                .lines()
+                .map(str::trim)
+                .filter(|l| {
+                    l.starts_with("state ")
+                        || l.starts_with("constraint ")
+                        || l.starts_with("invariant ")
+                        || l.starts_with("fn ")
+                        || l.starts_with("pub fn ")
+                        || l.starts_with("type ")
+                        || l.starts_with("struct ")
+                        || l.starts_with("enum ")
+                })
+                .map(str::to_string)
+                .collect();
+            modules.push(DocModule {
+                path: clean,
+                declarations,
+                source: src,
+            });
+        }
+
+        PackageDocsResponse {
+            package: name.to_string(),
+            version: version.to_string(),
+            readme,
+            constraint_defs: entry.constraint_defs.clone(),
+            modules,
+            license: detail.license.clone(),
+            license_files,
+            changelog,
+            dependencies: entry.deps.clone(),
+            repository: detail.repository.clone(),
+            html,
+        }
+    }
+
     pub fn package_docs(
         &self,
         name: &str,
@@ -1811,43 +2063,9 @@ impl ServerStorage {
             .ok_or_else(|| StorageError::NotFound(format!("{}@{}", name, version)))?;
         let bytes = self.blobs.get(&entry.cksum)?;
         let files = loom_core::extract_archive_text_files(&bytes)?;
-
-        let readme = files
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("README.md"))
-            .map(|(_, v)| v.clone());
-
-        let mut modules = Vec::new();
-        for (path, src) in files {
-            if !path.ends_with(".vyl") && !path.ends_with(".vylspec") {
-                continue;
-            }
-            let declarations: Vec<String> = src
-                .lines()
-                .map(str::trim)
-                .filter(|l| {
-                    l.starts_with("state ")
-                        || l.starts_with("constraint ")
-                        || l.starts_with("invariant ")
-                        || l.starts_with("fn ")
-                        || l.starts_with("pub fn ")
-                })
-                .map(str::to_string)
-                .collect();
-            modules.push(DocModule {
-                path,
-                declarations,
-                source: src,
-            });
-        }
-
-        Ok(PackageDocsResponse {
-            package: name.to_string(),
-            version: version.to_string(),
-            readme,
-            constraint_defs: entry.constraint_defs.clone(),
-            modules,
-        })
+        Ok(Self::build_package_docs_from_files(
+            name, version, &detail, entry, files,
+        ))
     }
 
     pub fn register_user(
@@ -3252,6 +3470,8 @@ impl ServerStorage {
         pr_url: Option<&str>,
         exported_constraints: Vec<String>,
         constraint_defs: BTreeMap<String, String>,
+        proof_receipt_hash: Option<String>,
+        deps: Vec<IndexDep>,
     ) -> Result<GitHubPackageListing, StorageError> {
         self.check_github_package_available(user_handle, package_name, version)?;
 
@@ -3263,12 +3483,12 @@ impl ServerStorage {
             name: package_name.to_string(),
             vers: version.to_string(),
             class: pkg_class,
-            deps: Vec::new(),
+            deps,
             cksum: blake3_hash.to_string(),
             exported_constraints,
             constraint_defs,
             contract_hashes: BTreeMap::new(),
-            proof_receipt_hash: None,
+            proof_receipt_hash,
             yanked: false,
             yanked_reason: None,
             published_at: now.clone(),
@@ -3550,7 +3770,7 @@ fn create_oauth_user_unlocked(
     };
     let clean_bio: String = bio.trim().chars().take(280).collect();
     let effective_email = if email.is_empty() {
-        format!("{}+{}@users.noreply.loom.veyll.org", handle, provider)
+        format!("{}+{}@users.noreply.veyll.dev", handle, provider)
     } else {
         email.to_string()
     };
@@ -3908,4 +4128,187 @@ fn import_legacy_if_empty(conn: &Connection, data_dir: &Path) -> Result<(), Stor
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod oidc_and_stats_tests {
+    use super::*;
+    use crate::auth::sign_rs256_jwt;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use rsa::traits::PublicKeyParts;
+
+    #[test]
+    fn test_owner_oidc_exchange_downloads_and_verified_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ServerStorage::open(tmp.path()).unwrap();
+
+        let acct = store
+            .register_user(
+                "xylium117",
+                "xylium117@users.noreply.veyll.dev",
+                "Xylium",
+                "strongpass123",
+            )
+            .unwrap();
+        assert_eq!(acct.handle, "xylium117");
+
+        let mut rng = OsRng;
+        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pub_key = priv_key.to_public_key();
+        let pub_json = serde_json::json!({
+            "n": URL_SAFE_NO_PAD.encode(pub_key.n().to_bytes_be()),
+            "e": URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be()),
+        })
+        .to_string();
+        store
+            .register_oidc_jwk("k1", "RS256", &pub_json)
+            .unwrap();
+
+        let pol = store
+            .add_oidc_policy_for_owner(
+                "xylium117",
+                "https://token.actions.githubusercontent.com",
+                "repo:xylium117/packages:*",
+                "https://veyll-lang.github.io/loom",
+                vec!["publish".to_string(), "read".to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.list_oidc_policies_for_user("xylium117").unwrap().len(), 1);
+
+        let jwt = sign_rs256_jwt(
+            &priv_key,
+            "k1",
+            &serde_json::json!({
+                "iss": "https://token.actions.githubusercontent.com",
+                "sub": "repo:xylium117/packages:ref:refs/tags/v1.0.0",
+                "aud": "https://veyll-lang.github.io/loom",
+                "exp": utc_now_unix_secs() + 600,
+            }),
+        );
+        let exch = store
+            .exchange_oidc_jwt(&jwt, Some("https://veyll-lang.github.io/loom"), Some(300))
+            .unwrap();
+        assert_eq!(exch.policy_id, pol.id);
+
+        let (tok_acct, _, tok_info) = store.authenticate_api_token_user(&exch.token).unwrap();
+        assert_eq!(tok_acct.handle, "xylium117");
+        assert!(tok_info.name.starts_with("oidc:"));
+
+        // GitHub-backed verified vs unverified package + monthly downloads
+        store
+            .create_github_package_listing(
+                "xylium117",
+                "@veyll/double-entry",
+                "1.0.0",
+                PackageClass::Knot,
+                "Double-entry laws",
+                Some("MIT"),
+                "https://github.com/xylium117/packages",
+                "v1.0.0",
+                "abc1234",
+                "https://example.invalid/double-entry-1.0.0.vylpkg",
+                &format!("blake3:{}", "a".repeat(64)),
+                "listed",
+                None,
+                vec!["Balanced".to_string()],
+                BTreeMap::new(),
+                Some(format!("blake3:{}", "b".repeat(64))),
+                Vec::new(),
+            )
+            .unwrap();
+        store
+            .create_github_package_listing(
+                "xylium117",
+                "@veyll/unproven-mod",
+                "1.0.0",
+                PackageClass::Strand,
+                "No proof bundle",
+                Some("MIT"),
+                "https://github.com/xylium117/packages",
+                "v1.0.0",
+                "abc1234",
+                "https://example.invalid/unproven-mod-1.0.0.vylpkg",
+                &format!("blake3:{}", "c".repeat(64)),
+                "listed",
+                None,
+                vec![],
+                BTreeMap::new(),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        store.record_download("@veyll/double-entry", "1.0.0").unwrap();
+        store.record_download("@veyll/double-entry", "1.0.0").unwrap();
+
+        let stats = store.health_stats().unwrap();
+        assert_eq!(stats.package_count, 2);
+        assert_eq!(stats.verified_count, 1);
+        assert_eq!(stats.knot_count, 1);
+        assert_eq!(stats.strand_count, 1);
+        assert_eq!(stats.monthly_downloads, 2);
+        assert_eq!(stats.total_downloads, 2);
+    }
+
+    #[test]
+    fn test_build_package_docs_from_files() {
+        let mut files = BTreeMap::new();
+        files.insert("README.md".to_string(), "# Demo Pkg\nDocs here".to_string());
+        files.insert("CHANGELOG.md".to_string(), "## 1.0.0\nInitial".to_string());
+        files.insert("LICENSE-MIT".to_string(), "MIT License".to_string());
+        files.insert("LICENSE-APACHE".to_string(), "Apache 2.0".to_string());
+        files.insert(
+            "src/lib.vyl".to_string(),
+            "constraint Balanced { total == 0 }\npub fn check() -> bool { true }\n".to_string(),
+        );
+
+        let entry = IndexEntry {
+            name: "@veyll/demo".to_string(),
+            vers: "1.0.0".to_string(),
+            class: PackageClass::Knot,
+            deps: vec![IndexDep {
+                name: "@veyll/base".to_string(),
+                req: "^1.0.0".to_string(),
+                required_constraints: vec!["NonNeg".to_string()],
+                required_constraint_sigs: BTreeMap::new(),
+            }],
+            cksum: format!("blake3:{}", "a".repeat(64)),
+            exported_constraints: vec!["Balanced".to_string()],
+            constraint_defs: BTreeMap::new(),
+            contract_hashes: BTreeMap::new(),
+            proof_receipt_hash: None,
+            yanked: false,
+            yanked_reason: None,
+            published_at: "2026-01-01T00:00:00Z".to_string(),
+            attestation: None,
+            tlog_index: None,
+            multisig: None,
+        };
+        let detail = PackageDetailResponse {
+            name: "@veyll/demo".to_string(),
+            class: PackageClass::Knot,
+            description: "Demo".to_string(),
+            license: Some("MIT OR Apache-2.0".to_string()),
+            repository: Some("https://github.com/veyll-lang/packages".to_string()),
+            downloads: 5,
+            versions: vec![entry.clone()],
+        };
+
+        let docs = ServerStorage::build_package_docs_from_files(
+            "@veyll/demo",
+            "1.0.0",
+            &detail,
+            &entry,
+            files,
+        );
+        assert!(docs.readme.as_deref().unwrap().contains("Demo Pkg"));
+        assert!(docs.changelog.as_deref().unwrap().contains("Initial"));
+        assert_eq!(docs.license.as_deref(), Some("MIT OR Apache-2.0"));
+        assert_eq!(docs.license_files.len(), 2);
+        assert_eq!(docs.dependencies.len(), 1);
+        assert_eq!(docs.dependencies[0].name, "@veyll/base");
+        assert_eq!(docs.modules.len(), 1);
+        assert_eq!(docs.modules[0].declarations.len(), 2);
+    }
 }

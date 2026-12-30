@@ -24,11 +24,14 @@ use loom_resolver::{
 };
 use loom_server::{start_server, ServerConfig};
 use loom_storage::{
-    create_airgap_bundle, import_airgap_bundle, load_config, remove_token, resolve_token,
-    save_token, sync_mirror, vendor_packages, FederatedClient, LocalCache, LoomConfig, LoomHome,
-    MirrorOptions, RegistryClient, StorageError,
+    create_airgap_bundle, import_airgap_bundle, load_config, remove_token, resolve_access_token,
+    resolve_session_token, resolve_token, save_login_session, save_token, sync_mirror,
+    vendor_packages, FederatedClient, LocalCache, LoomConfig, LoomHome, MirrorOptions,
+    RegistryClient, StorageError,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
@@ -90,7 +93,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Tlog(args) => cmd_tlog(&reg_url, &home, cache, args),
         Command::Vendor(args) => cmd_vendor(dir, &reg_url, &home, cache, args),
         Command::Cache(args) => cmd_cache(cache, args),
-        Command::Login(args) => cmd_login(&reg_url, &home, args),
+        Command::Login(args) => cmd_login(&reg_url, &home, cache, args),
         Command::Logout(_) => cmd_logout(&reg_url, &home),
         Command::Owner(args) => cmd_owner(&reg_url, &home, cache, args),
         Command::Mirror(args) => cmd_mirror(&reg_url, cache, args),
@@ -1248,35 +1251,46 @@ fn cmd_publish(
             std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL"),
             std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
         ) {
-            let jwt = RegistryClient::fetch_github_oidc_jwt(
-                &req_url,
-                &req_tok,
-                reg_url.trim_end_matches('/'),
-            )?;
-            let exch =
-                client.exchange_oidc_jwt(&jwt, Some(reg_url.trim_end_matches('/')), Some(300))?;
+            let trimmed = reg_url.trim_end_matches('/');
+            let oidc_aud = if trimmed.contains("loom-ahzk.onrender.com")
+                || trimmed.contains("veyll-lang.github.io")
+            {
+                "https://veyll-lang.github.io/loom"
+            } else {
+                trimmed
+            };
+            let jwt = RegistryClient::fetch_github_oidc_jwt(&req_url, &req_tok, oidc_aud)?;
+            let exch = client.exchange_oidc_jwt(&jwt, Some(oidc_aud), Some(300))?;
             client = RegistryClient::new(reg_url, cache.clone(), false, Some(exch.token));
         } else {
             anyhow::bail!("--oidc requires GitHub Actions OIDC environment (ACTIONS_ID_TOKEN_REQUEST_URL / TOKEN)");
         }
     }
     if !args.dry_run && !args.oidc {
-        if let Err(err) = client.verify_authenticated_session() {
-            match err {
-                StorageError::Unauthorized(_) => {
-                    if !client.has_token() {
-                        anyhow::bail!(
-                            "Not logged in to {}. Run `loom login` (or set `LOOM_TOKEN`) before publishing.",
-                            reg_url
-                        );
-                    }
+        let reg_display = display_registry_name(reg_url);
+        let probe_tok =
+            resolve_session_token(home, reg_url).or_else(|| resolve_access_token(home, reg_url));
+        let probe_client = RegistryClient::new(reg_url, cache.clone(), false, probe_tok);
+        match probe_client.verify_authenticated_session() {
+            Ok(Some(_handle)) => {
+                let Some(access_tok) = resolve_access_token(home, reg_url) else {
                     anyhow::bail!(
-                        "Authentication required or session expired for {}. Run `loom login` before publishing.",
-                        reg_url
+                        "Missing publish access token for {}. You are logged in, but publishing requires a saved access token. Run `loom token save` and then re-run `loom publish`.",
+                        reg_display
                     );
-                }
-                other => return Err(other.into()),
+                };
+                client = RegistryClient::new(reg_url, cache.clone(), false, Some(access_tok));
             }
+            Ok(None) => {
+                // Local/unauthenticated registry without `/api/v1/me`.
+            }
+            Err(StorageError::Unauthorized(_)) => {
+                anyhow::bail!(
+                    "Not logged in to {}. Run `loom login` first.",
+                    reg_display
+                );
+            }
+            Err(other) => return Err(other.into()),
         }
     }
     let mut results = Vec::new();
@@ -1413,7 +1427,10 @@ fn cmd_publish(
                 } else {
                     println!(
                         "● Published {}@{} to {} ({})",
-                        entry.name, entry.vers, reg_url, entry.cksum
+                        entry.name,
+                        entry.vers,
+                        display_registry_name(reg_url),
+                        entry.cksum
                     );
                 }
             }
@@ -1424,8 +1441,20 @@ fn cmd_publish(
             {
                 let (repo_url, release_tag, subdir) =
                     resolve_github_publish_target(mdir, &manifest, &args)?;
-                let sub =
-                    client.submit_github_package(&repo_url, &release_tag, subdir.as_deref())?;
+                let sub = match client.submit_github_package(
+                    &repo_url,
+                    &release_tag,
+                    subdir.as_deref(),
+                ) {
+                    Ok(v) => v,
+                    Err(StorageError::Unauthorized(_)) => {
+                        anyhow::bail!(
+                            "Publish rejected for {}: access token is missing, invalid, or expired. Run `loom token save` and retry.",
+                            display_registry_name(reg_url)
+                        );
+                    }
+                    Err(e) => return Err(e.into()),
+                };
                 if args.json {
                     results.push(sub);
                 } else {
@@ -1435,7 +1464,10 @@ fn cmd_publish(
                     };
                     println!(
                         "● Published {}@{} from GitHub ({}) to {}",
-                        packed.manifest.package.name, packed.manifest.package.version, loc, reg_url
+                        packed.manifest.package.name,
+                        packed.manifest.package.version,
+                        loc,
+                        display_registry_name(reg_url)
                     );
                 }
             }
@@ -1490,6 +1522,12 @@ fn resolve_github_publish_target(
         normalize_git_remote_to_github_url(r)
     } else if let Some(origin) = git_stdout(mdir, &["remote", "get-url", "origin"]) {
         normalize_git_remote_to_github_url(&origin)
+    } else if let Ok(gh_repo) = std::env::var("GITHUB_REPOSITORY") {
+        let gh_repo = gh_repo.trim();
+        if gh_repo.is_empty() {
+            anyhow::bail!("Could not determine GitHub repository URL");
+        }
+        format!("https://github.com/{}", gh_repo)
     } else if let Some(repo) = &manifest.package.repository {
         normalize_git_remote_to_github_url(repo)
     } else {
@@ -1502,6 +1540,13 @@ fn resolve_github_publish_target(
         t.trim().to_string()
     } else if let Some(exact) = git_stdout(mdir, &["describe", "--tags", "--exact-match", "HEAD"]) {
         exact
+    } else if let Ok(ref_name) = std::env::var("GITHUB_REF_NAME") {
+        let ref_name = ref_name.trim();
+        if ref_name.is_empty() {
+            format!("v{}", manifest.package.version)
+        } else {
+            ref_name.to_string()
+        }
     } else {
         format!("v{}", manifest.package.version)
     };
@@ -1877,35 +1922,36 @@ fn cmd_cache(cache: LocalCache, args: CacheArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cmd_login(reg_url: &str, home: &LoomHome, args: LoginArgs) -> anyhow::Result<()> {
-    let token = if let Some(t) = args.token {
-        t
-    } else if !args.browser {
-        if let Ok(env_tok) = std::env::var("LOOM_TOKEN") {
-            env_tok
-        } else {
-            prompt_browser_token_login(reg_url)?
-        }
-    } else {
-        prompt_browser_token_login(reg_url)?
-    };
-    let clean = token.trim();
-    if clean.is_empty() {
-        anyhow::bail!("No access token provided.");
-    }
-    save_token(home, reg_url, clean)?;
-    println!("● Saved credentials for {}", reg_url);
-    Ok(())
+const PUBLIC_PORTAL_URL: &str = "https://veyll-lang.github.io/loom";
+
+fn is_public_registry_url(reg_url: &str) -> bool {
+    let trimmed = reg_url.trim().trim_end_matches('/');
+    trimmed == loom_core::DEFAULT_REGISTRY_URL
+        || trimmed == PUBLIC_PORTAL_URL
+        || trimmed.ends_with(".onrender.com")
+        || trimmed.ends_with("loom.veyll.org")
 }
 
-const PUBLIC_PORTAL_URL: &str = "https://veyll-lang.github.io/loom";
+fn display_registry_name(reg_url: &str) -> String {
+    if is_public_registry_url(reg_url) {
+        "Loom Public Registry".to_string()
+    } else {
+        reg_url.trim().trim_end_matches('/').to_string()
+    }
+}
+
+fn portal_origin_for_registry(reg_url: &str) -> String {
+    let trimmed = reg_url.trim().trim_end_matches('/');
+    if is_public_registry_url(trimmed) {
+        PUBLIC_PORTAL_URL.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 fn browser_token_portal_url(reg_url: &str) -> String {
     let trimmed = reg_url.trim().trim_end_matches('/');
-    if trimmed == loom_core::DEFAULT_REGISTRY_URL
-        || trimmed == "https://loom-ahzk.onrender.com"
-        || trimmed == PUBLIC_PORTAL_URL
-    {
+    if is_public_registry_url(trimmed) {
         format!("{}/#/settings/tokens/new", PUBLIC_PORTAL_URL)
     } else if trimmed.contains("github.io") {
         format!("{}/#/settings/tokens/new", trimmed)
@@ -1914,23 +1960,155 @@ fn browser_token_portal_url(reg_url: &str) -> String {
     }
 }
 
-fn prompt_browser_token_login(reg_url: &str) -> anyhow::Result<String> {
-    let token_url = browser_token_portal_url(reg_url);
-    println!("● Opening {} in your browser...", token_url);
-    let _ = open_browser(&token_url);
-    println!("  Sign in, create a new access token, and paste it below:");
-    print!("  Token: ");
-    std::io::Write::flush(&mut std::io::stdout())?;
-    let mut input = String::new();
-    std::io::stdin().read_line(&mut input)?;
-    Ok(input.trim().to_string())
+fn url_decode_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex_s = &raw[i + 1..i + 3];
+            if let Ok(b) = u8::from_str_radix(hex_s, 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn browser_oauth_login(reg_url: &str) -> anyhow::Result<(String, Option<String>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let nonce_seed = format!("{}:{}", now_ns, std::process::id());
+    let cli_state = hex::encode(&blake3::hash(nonce_seed.as_bytes()).as_bytes()[..16]);
+
+    let origin = portal_origin_for_registry(reg_url);
+    let callback_url = format!("http://127.0.0.1:{}/callback", port);
+    let login_url = format!(
+        "{}/?cli_callback={}&cli_state={}#/login",
+        origin, callback_url, cli_state
+    );
+
+    println!(
+        "● Opening {} in your browser to sign in (Google, GitHub, or Email)...",
+        origin
+    );
+    println!("  Waiting for sign-in to complete...");
+    let _ = open_browser(&login_url);
+
+    let (mut stream, _) = listener.accept()?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    loop {
+        let mut hdr = String::new();
+        reader.read_line(&mut hdr)?;
+        if hdr.trim().is_empty() {
+            break;
+        }
+    }
+
+    let req_path = request_line.split_whitespace().nth(1).unwrap_or("");
+    let query = req_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let mut session = String::new();
+    let mut handle: Option<String> = None;
+    let mut state = String::new();
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let val = url_decode_component(v);
+            match k {
+                "session" => session = val,
+                "handle" if !val.trim().is_empty() => handle = Some(val),
+                "state" => state = val,
+                _ => {}
+            }
+        }
+    }
+
+    if state != cli_state || session.trim().is_empty() {
+        let body = "<!doctype html><html><body style=\"font-family:system-ui;padding:2rem\"><h2>Sign-in verification failed</h2><p>State mismatch or missing session. Return to your terminal and retry <code>loom login</code>.</p></body></html>";
+        let resp = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        anyhow::bail!("Browser sign-in failed state verification or returned no session.");
+    }
+
+    let body = "<!doctype html><html><body style=\"font-family:system-ui;padding:2rem\"><h2>● Signed in to Loom CLI</h2><p>You can close this tab and return to your terminal.</p></body></html>";
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    Ok((session, handle))
+}
+
+fn cmd_login(
+    reg_url: &str,
+    home: &LoomHome,
+    cache: LocalCache,
+    args: LoginArgs,
+) -> anyhow::Result<()> {
+    let reg_display = display_registry_name(reg_url);
+    if let Some(t) = args.token {
+        let clean = t.trim();
+        if clean.is_empty() {
+            anyhow::bail!("No session token provided.");
+        }
+        save_login_session(home, reg_url, clean, None)?;
+        println!("● Logged in to {}", reg_display);
+        return Ok(());
+    }
+
+    if !args.force {
+        if let Some(sess) = resolve_session_token(home, reg_url) {
+            let probe = RegistryClient::new(reg_url, cache, false, Some(sess));
+            if let Ok(Some(handle)) = probe.verify_authenticated_session() {
+                println!("● Already logged in as @{} ({})", handle, reg_display);
+                if resolve_access_token(home, reg_url).is_some() {
+                    println!("  ● Access token configured");
+                } else {
+                    println!(
+                        "  ▲ No access token saved yet — run `loom token save` before publishing"
+                    );
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    let (session, handle) = browser_oauth_login(reg_url)?;
+    save_login_session(home, reg_url, &session, handle.as_deref())?;
+    match handle {
+        Some(h) => println!("● Logged in as @{} ({})", h, reg_display),
+        None => println!("● Logged in to {}", reg_display),
+    }
+    if resolve_access_token(home, reg_url).is_none() {
+        println!("  ▲ No access token saved yet — run `loom token save` before publishing");
+    }
+    Ok(())
 }
 
 fn cmd_logout(reg_url: &str, home: &LoomHome) -> anyhow::Result<()> {
+    let reg_display = display_registry_name(reg_url);
     if remove_token(home, reg_url)? {
-        println!("● Removed credentials for {}", reg_url);
+        println!("● Logged out and removed credentials for {}", reg_display);
     } else {
-        println!("▲ No stored credentials found for {}", reg_url);
+        println!("▲ No stored credentials found for {}", reg_display);
     }
     Ok(())
 }
@@ -2122,6 +2300,27 @@ fn cmd_token(
 ) -> anyhow::Result<()> {
     let client = make_client(reg_url, home, cache, false);
     match args.action {
+        TokenCmd::Save { token } => {
+            let reg_display = display_registry_name(reg_url);
+            let raw = match token {
+                Some(t) => t,
+                None => {
+                    let portal = browser_token_portal_url(reg_url);
+                    println!("● Create an access token at {}", portal);
+                    print!("  Access token: ");
+                    std::io::Write::flush(&mut std::io::stdout())?;
+                    let mut input = String::new();
+                    std::io::stdin().read_line(&mut input)?;
+                    input
+                }
+            };
+            let clean = raw.trim();
+            if clean.is_empty() {
+                anyhow::bail!("No access token provided.");
+            }
+            save_token(home, reg_url, clean)?;
+            println!("● Saved access token for {}", reg_display);
+        }
         TokenCmd::Create {
             name,
             scopes,
@@ -2352,7 +2551,10 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::browser_token_portal_url;
+    use super::{browser_token_portal_url, display_registry_name};
+    use loom_storage::{
+        resolve_access_token, resolve_session_token, save_login_session, save_token, LoomHome,
+    };
 
     #[test]
     fn test_browser_token_portal_url_resolves_public_and_local() {
@@ -2361,12 +2563,37 @@ mod tests {
             "https://veyll-lang.github.io/loom/#/settings/tokens/new"
         );
         assert_eq!(
-            browser_token_portal_url("https://loom-ahzk.onrender.com"),
+            browser_token_portal_url(loom_core::DEFAULT_REGISTRY_URL),
             "https://veyll-lang.github.io/loom/#/settings/tokens/new"
         );
         assert_eq!(
             browser_token_portal_url("http://127.0.0.1:7420"),
             "http://127.0.0.1:7420/settings/tokens/new"
+        );
+        assert_eq!(
+            display_registry_name(loom_core::DEFAULT_REGISTRY_URL),
+            "Loom Public Registry"
+        );
+        assert_eq!(
+            display_registry_name("http://127.0.0.1:7420"),
+            "http://127.0.0.1:7420"
+        );
+    }
+
+    #[test]
+    fn test_session_and_access_token_coexist_in_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = LoomHome::from_path(tmp.path().to_path_buf());
+        let reg = "http://127.0.0.1:7420";
+        save_login_session(&home, reg, "sess_abc", Some("alice")).unwrap();
+        assert_eq!(resolve_session_token(&home, reg).as_deref(), Some("sess_abc"));
+        assert_eq!(resolve_access_token(&home, reg), None);
+
+        save_token(&home, reg, "loom_tok_123").unwrap();
+        assert_eq!(resolve_session_token(&home, reg).as_deref(), Some("sess_abc"));
+        assert_eq!(
+            resolve_access_token(&home, reg).as_deref(),
+            Some("loom_tok_123")
         );
     }
 }

@@ -9,8 +9,10 @@
   const feedGrid = document.getElementById("feed-grid");
   const feedSlider = document.getElementById("feed-slider");
   const viewList = document.getElementById("view-list");
+  const viewPackage = document.getElementById("view-package");
   const viewConstraints = document.getElementById("view-constraints");
   const viewAdvisories = document.getElementById("view-advisories");
+  const viewSafetyLog = document.getElementById("view-safety-log");
   const viewProfile = document.getElementById("view-profile");
   const viewSettings = document.getElementById("view-settings");
   const viewLogin = document.getElementById("view-login");
@@ -33,8 +35,7 @@
     return API_BASE + (path.startsWith("/") ? path : "/" + path);
   }
   const isHostedPublic =
-    window.location.hostname.endsWith(".github.io") ||
-    window.location.hostname === "loom.veyll.org";
+    window.location.hostname.endsWith(".github.io");
   let isPublicRegistryMode = isHostedPublic || Boolean(API_BASE);
 
   // Auth & account elements
@@ -395,6 +396,9 @@
   document.getElementById("con-back-btn").addEventListener("click", function () { navigateHash("#/"); });
   document.getElementById("prof-back-btn").addEventListener("click", function () { navigateHash("#/"); });
   document.getElementById("set-back-btn").addEventListener("click", function () { navigateHash("#/"); });
+  if (document.getElementById("pkg-back-btn")) {
+    document.getElementById("pkg-back-btn").addEventListener("click", function () { navigateHash("#/"); });
+  }
   document.getElementById("packages-nav-btn").addEventListener("click", function () { navigateHash("#/"); });
   document.getElementById("constraints-btn").addEventListener("click", function () { navigateHash("#/constraints"); });
   document.getElementById("advisories-btn").addEventListener("click", function () { navigateHash("#/advisories"); });
@@ -480,9 +484,11 @@
     if (typesSection) typesSection.classList.add("hidden");
     if (howSection) howSection.classList.add("hidden");
     viewList.classList.add("hidden");
+    if (viewPackage) viewPackage.classList.add("hidden");
     discoverySection.classList.add("hidden");
     viewConstraints.classList.add("hidden");
     viewAdvisories.classList.add("hidden");
+    if (viewSafetyLog) viewSafetyLog.classList.add("hidden");
     viewProfile.classList.add("hidden");
     viewSettings.classList.add("hidden");
     if (viewLogin) viewLogin.classList.add("hidden");
@@ -560,9 +566,89 @@
   }
   consumeOAuthHash();
 
+  function captureCliCallbackParams() {
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      const cb = (params.get("cli_callback") || "").trim();
+      const st = (params.get("cli_state") || "").trim();
+      if (cb && (cb.startsWith("http://127.0.0.1:") || cb.startsWith("http://localhost:"))) {
+        sessionStorage.setItem("loom_cli_callback", cb);
+        sessionStorage.setItem("loom_cli_state", st);
+        const cleanHash = window.location.hash || "#/login";
+        window.history.replaceState({}, document.title, window.location.pathname + cleanHash);
+      }
+    } catch (_) {}
+  }
+
+  function maybeCompleteCliCallback() {
+    try {
+      const cb = sessionStorage.getItem("loom_cli_callback") || "";
+      const st = sessionStorage.getItem("loom_cli_state") || "";
+      if (!cb || !authToken || !currentUser) return false;
+      if (!cb.startsWith("http://127.0.0.1:") && !cb.startsWith("http://localhost:")) return false;
+      sessionStorage.removeItem("loom_cli_callback");
+      sessionStorage.removeItem("loom_cli_state");
+      const sep = cb.indexOf("?") >= 0 ? "&" : "?";
+      const target =
+        cb +
+        sep +
+        "session=" +
+        encodeURIComponent(authToken) +
+        "&handle=" +
+        encodeURIComponent(currentUser.handle || "") +
+        "&state=" +
+        encodeURIComponent(st);
+      window.location.assign(target);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  captureCliCallbackParams();
+
   async function restoreSession(retryCount) {
     const attempts = Number(retryCount || 0);
     consumeOAuthHash();
+
+  function captureCliCallbackParams() {
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      const cb = (params.get("cli_callback") || "").trim();
+      const st = (params.get("cli_state") || "").trim();
+      if (cb && (cb.startsWith("http://127.0.0.1:") || cb.startsWith("http://localhost:"))) {
+        sessionStorage.setItem("loom_cli_callback", cb);
+        sessionStorage.setItem("loom_cli_state", st);
+        const cleanHash = window.location.hash || "#/login";
+        window.history.replaceState({}, document.title, window.location.pathname + cleanHash);
+      }
+    } catch (_) {}
+  }
+
+  function maybeCompleteCliCallback() {
+    try {
+      const cb = sessionStorage.getItem("loom_cli_callback") || "";
+      const st = sessionStorage.getItem("loom_cli_state") || "";
+      if (!cb || !authToken || !currentUser) return false;
+      if (!cb.startsWith("http://127.0.0.1:") && !cb.startsWith("http://localhost:")) return false;
+      sessionStorage.removeItem("loom_cli_callback");
+      sessionStorage.removeItem("loom_cli_state");
+      const sep = cb.indexOf("?") >= 0 ? "&" : "?";
+      const target =
+        cb +
+        sep +
+        "session=" +
+        encodeURIComponent(authToken) +
+        "&handle=" +
+        encodeURIComponent(currentUser.handle || "") +
+        "&state=" +
+        encodeURIComponent(st);
+      window.location.assign(target);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  captureCliCallbackParams();
     const hasSessionHint = Boolean(authToken || getCookie("loom_csrf"));
     if (!hasSessionHint) {
       currentUser = null;
@@ -584,6 +670,7 @@
           justSignedInViaOAuth = false;
           showToast("● Signed in as @" + currentUser.handle);
         }
+        if (maybeCompleteCliCallback()) return;
         if (viewSettings && !viewSettings.classList.contains("hidden")) {
           loadSettingsPage(activeSettingsTab);
         }
@@ -645,6 +732,46 @@
 
   async function loadAuthConfigAndCallback() {
     consumeOAuthHash();
+
+  function captureCliCallbackParams() {
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      const cb = (params.get("cli_callback") || "").trim();
+      const st = (params.get("cli_state") || "").trim();
+      if (cb && (cb.startsWith("http://127.0.0.1:") || cb.startsWith("http://localhost:"))) {
+        sessionStorage.setItem("loom_cli_callback", cb);
+        sessionStorage.setItem("loom_cli_state", st);
+        const cleanHash = window.location.hash || "#/login";
+        window.history.replaceState({}, document.title, window.location.pathname + cleanHash);
+      }
+    } catch (_) {}
+  }
+
+  function maybeCompleteCliCallback() {
+    try {
+      const cb = sessionStorage.getItem("loom_cli_callback") || "";
+      const st = sessionStorage.getItem("loom_cli_state") || "";
+      if (!cb || !authToken || !currentUser) return false;
+      if (!cb.startsWith("http://127.0.0.1:") && !cb.startsWith("http://localhost:")) return false;
+      sessionStorage.removeItem("loom_cli_callback");
+      sessionStorage.removeItem("loom_cli_state");
+      const sep = cb.indexOf("?") >= 0 ? "&" : "?";
+      const target =
+        cb +
+        sep +
+        "session=" +
+        encodeURIComponent(authToken) +
+        "&handle=" +
+        encodeURIComponent(currentUser.handle || "") +
+        "&state=" +
+        encodeURIComponent(st);
+      window.location.assign(target);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  captureCliCallbackParams();
     try {
       const r = await fetch(apiUrl("/api/v1/auth/config"));
       if (r.ok && (r.headers.get("content-type") || "").includes("application/json")) {
@@ -791,6 +918,7 @@
         currentUser = body.user;
         localStorage.setItem("loom_auth_token", authToken);
         updateAuthUi();
+        if (maybeCompleteCliCallback()) return;
         showToast("● Signed in as @" + currentUser.handle);
         navigateRoute("/");
       } catch (_) {
@@ -843,6 +971,7 @@
     if (body.csrf_token) csrfTokenCache = body.csrf_token;
     currentUser = body.user;
     updateAuthUi();
+    if (maybeCompleteCliCallback()) return;
     showToast("● Signed in as @" + currentUser.handle);
     navigateRoute("/");
   }
@@ -925,6 +1054,7 @@
       localStorage.setItem("loom_auth_token", authToken);
       updateAuthUi();
       closeAuthModal();
+      if (maybeCompleteCliCallback()) return;
       showToast("● Signed in as @" + currentUser.handle);
     } catch (_) {
       authError.textContent = "✕ Unable to reach Loom registry server";
@@ -955,6 +1085,7 @@
         localStorage.setItem("loom_auth_token", authToken);
         updateAuthUi();
         closeAuthModal();
+        if (maybeCompleteCliCallback()) return;
         showToast("● Signed in as @" + currentUser.handle);
       } catch (_) {
         authError.textContent = "✕ Unable to reach Loom registry server";
@@ -1032,6 +1163,23 @@
         updateAuthUi();
         const data = await hRes.json();
         healthText.textContent = "● " + data.package_count + " modules · " + data.version_count + " versions";
+        if (typeof data.package_count === "number") {
+          animateCounter(document.getElementById("kpi-modules"), data.package_count);
+          const bd = document.getElementById("kpi-class-breakdown");
+          if (bd && (data.knot_count || data.strand_count || data.weave_count)) {
+            bd.textContent = (data.knot_count || 0) + " Knots · " + (data.strand_count || 0) + " Strands · " + (data.weave_count || 0) + " Weaves";
+          }
+          if (typeof data.monthly_downloads === "number") {
+            animateCounter(document.getElementById("kpi-downloads"), data.monthly_downloads);
+          }
+          if (typeof data.verified_count === "number") {
+            const rate = data.package_count ? Math.round((data.verified_count / data.package_count) * 1000) / 10 : 0;
+            const rateEl = document.getElementById("kpi-proof-rate");
+            const barEl = document.getElementById("kpi-proof-bar");
+            if (rateEl) rateEl.textContent = rate + "%";
+            if (barEl) barEl.style.width = rate + "%";
+          }
+        }
         if (cpRes && cpRes.ok) {
           const cp = await cpRes.json();
           const tHead = document.getElementById("kpi-tlog-head");
@@ -1098,7 +1246,7 @@
     }
     const url = "/api/v1/packages?q=" + encodeURIComponent(parsed.q) +
       (parsed.constraint ? "&constraint=" + encodeURIComponent(parsed.constraint) : "") +
-      "&limit=100";
+      "&limit=500";
     const data = await fetchJsonOrStatic(url, function (cat) {
       const ql = parsed.q.toLowerCase();
       const cl = (parsed.constraint || "").toLowerCase();
@@ -1182,8 +1330,10 @@
       card.style.animationDelay = (idx * 35) + "ms";
       card.tabIndex = 0;
       const statusBadge = pkg.yanked
-        ? '<span class="badge-warn mono">▲ Pending Review</span>'
-        : '<span class="badge-ok mono">● Verified</span>';
+        ? '<span class="badge-err mono">✕ Yanked</span>'
+        : pkg.proof_verified
+          ? '<span class="badge-ok mono">● Verified</span>'
+          : '<span class="badge-warn mono">▲ Unverified</span>';
       const summary = esc(pkg.description || "Deterministic Veyll package.");
       card.innerHTML =
         '<div class="pkg-head"><span class="pkg-name">' + esc(pkg.name) + '</span><span class="version-pill mono">v' + esc(pkg.latest_version) + "</span></div>" +
@@ -1198,8 +1348,9 @@
   function applyFiltersAndRender() {
     filteredPackages = allPackagesCache.filter(function (pkg) {
       if (activeClass !== "all" && pkg._class !== activeClass) return false;
-      if (activeStatus === "verified" && pkg.yanked) return false;
-      if (activeStatus === "diamond" && !pkg.yanked) return false;
+      if (activeStatus === "verified" && (pkg.yanked || !pkg.proof_verified)) return false;
+      if (activeStatus === "unverified" && (pkg.yanked || pkg.proof_verified)) return false;
+      if ((activeStatus === "yanked" || activeStatus === "diamond") && !pkg.yanked) return false;
       return true;
     });
 
@@ -1218,7 +1369,11 @@
       card.setAttribute("role", "option");
       card.setAttribute("aria-selected", selectedPkgName === pkg.name ? "true" : "false");
 
-      const marker = pkg.yanked ? '<span class="badge-warn mono">▲ YANKED</span>' : '<span class="badge-ok mono">● VERIFIED</span>';
+      const marker = pkg.yanked
+        ? '<span class="badge-err mono">✕ YANKED</span>'
+        : pkg.proof_verified
+          ? '<span class="badge-ok mono">● VERIFIED</span>'
+          : '<span class="badge-warn mono">▲ UNVERIFIED</span>';
       const proofBadge = pkg.proof_verified ? '<span class="badge-ok mono">● Proof</span>' : "";
       const chips = (pkg.exported_constraints || []).slice(0, 3).map(function (cName) {
         return '<span class="constraint-chip">' + esc(cName) + "</span>";
@@ -1235,10 +1390,6 @@
       });
       pkgList.appendChild(card);
     });
-
-    if (!selectedPkgName && filteredPackages.length > 0 && !window.location.hash.startsWith("#/pkg/")) {
-      openDetail(filteredPackages[0].name, "overview", true);
-    }
   }
 
   async function loadConstraintExplorer() {
@@ -1593,13 +1744,14 @@
     viewSettings.classList.remove("hidden");
     selectSettingsTab(tab || activeSettingsTab);
 
-    const [meRes, tokRes, sessRes, keysRes, auditRes, setRes] = await Promise.all([
+    const [meRes, tokRes, sessRes, keysRes, auditRes, setRes, oidcRes] = await Promise.all([
       apiFetch("/api/v1/me").catch(function () { return null; }),
       apiFetch("/api/v1/me/tokens").catch(function () { return null; }),
       apiFetch("/api/v1/me/sessions").catch(function () { return null; }),
       apiFetch("/api/v1/me/keys").catch(function () { return null; }),
       apiFetch("/api/v1/me/audit").catch(function () { return null; }),
-      apiFetch("/api/v1/users/me/settings").catch(function () { return null; })
+      apiFetch("/api/v1/users/me/settings").catch(function () { return null; }),
+      apiFetch("/api/v1/me/oidc/policies").catch(function () { return null; })
     ]);
 
     if ((!meRes || !meRes.ok) && !currentUser) {
@@ -1753,6 +1905,30 @@
         });
       } else {
         keysListEl.innerHTML = '<div class="con-row muted mono">Sign in to manage your signing keys.</div>';
+      }
+    }
+
+    const oidcListEl = document.getElementById("oidc-policies-list");
+    if (oidcListEl) {
+      if (oidcRes && oidcRes.ok) {
+        const policies = await oidcRes.json();
+        oidcListEl.innerHTML = (policies.map(function (pol) {
+          return '<div class="con-row"><div class="pkg-head"><strong class="mono">' + esc(pol.subject_pattern) + '</strong><button type="button" class="btn-ghost remove-oidc-btn" data-id="' + esc(pol.id) + '">Remove</button></div>' +
+            '<div class="mono muted" style="font-size:12px">Audience: ' + esc(pol.audience) + ' · Scopes: ' + esc((pol.scopes || []).join(", ")) + "</div></div>";
+        }).join("")) || '<div class="con-row muted mono">No GitHub Actions OIDC repositories trusted yet.</div>';
+        oidcListEl.querySelectorAll(".remove-oidc-btn").forEach(function (btn) {
+          btn.addEventListener("click", function runDelOidc() {
+            apiFetchWithSudo("/api/v1/me/oidc/policies/" + encodeURIComponent(btn.getAttribute("data-id")), { method: "DELETE" }, runDelOidc)
+              .then(function (r) {
+                if (r && r.ok) {
+                  showToast("● Trusted OIDC repository removed");
+                  loadSettingsPage("keys");
+                }
+              });
+          });
+        });
+      } else {
+        oidcListEl.innerHTML = '<div class="con-row muted mono">Sign in to manage GitHub Actions OIDC trusted repositories.</div>';
       }
     }
 
@@ -1934,6 +2110,29 @@
           loadSettingsPage("keys");
         } else {
           showToast("✕ " + (body.error || "Could not add signing key"));
+        }
+      });
+    });
+  }
+
+  if (document.getElementById("add-oidc-btn")) {
+    document.getElementById("add-oidc-btn").addEventListener("click", function runAddOidc() {
+      const repo = (document.getElementById("oidc-repo-input") && document.getElementById("oidc-repo-input").value || "").trim();
+      const ref_pattern = (document.getElementById("oidc-ref-input") && document.getElementById("oidc-ref-input").value || "").trim();
+      apiFetchWithSudo("/api/v1/me/oidc/policies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo: repo, ref_pattern: ref_pattern || "*" })
+      }, runAddOidc).then(async function (res) {
+        if (!res) return;
+        const body = await res.json().catch(function () { return {}; });
+        if (res.ok) {
+          if (document.getElementById("oidc-repo-input")) document.getElementById("oidc-repo-input").value = "";
+          if (document.getElementById("oidc-ref-input")) document.getElementById("oidc-ref-input").value = "";
+          showToast("● Trusted GitHub Actions OIDC repository added");
+          loadSettingsPage("keys");
+        } else {
+          showToast("✕ " + (body.error || "Could not add OIDC repository"));
         }
       });
     });
@@ -2123,8 +2322,51 @@
     });
   }
 
+  let activeDocs = null;
+
+  function buildOfflineDocsHtml(pkg, latest, docs) {
+    const title = esc(pkg.name) + " v" + esc(latest.vers) + " — Offline Docs";
+    const readmeSec = docs && docs.readme
+      ? "<section><h2>README</h2><pre>" + esc(docs.readme) + "</pre></section>"
+      : "";
+    const deps = (docs && docs.dependencies && docs.dependencies.length ? docs.dependencies : latest.deps) || [];
+    const depsSec = "<section><h2>Dependencies (" + deps.length + ")</h2><ul>" +
+      (deps.length ? deps.map(function (d) {
+        return "<li><code>" + esc(d.name) + "</code> " + esc(d.req || "*") + "</li>";
+      }).join("") : "<li>None (zero dependencies)</li>") +
+      "</ul></section>";
+    const consSec = "<section><h2>Exported Constraints</h2><ul>" +
+      (Object.entries(latest.constraint_defs || {}).map(function (kv) {
+        return "<li><code>constraint " + esc(kv[0]) + "</code>: <code>" + esc(kv[1]) + "</code></li>";
+      }).join("") || "<li>" + esc((latest.exported_constraints || []).join(", ") || "None") + "</li>") +
+      "</ul></section>";
+    const modsSec = "<section><h2>Modules</h2>" +
+      ((docs && docs.modules) || []).map(function (m) {
+        const decls = (m.declarations || []).map(function (d) { return "<li><code>" + esc(d) + "</code></li>"; }).join("");
+        return "<article><h3>" + esc(m.path) + "</h3><ul>" + decls + "</ul><pre>" + esc(m.source) + "</pre></article>";
+      }).join("") + "</section>";
+    const licFiles = (docs && docs.license_files) || {};
+    const licSec = "<section><h2>License (" + esc((docs && docs.license) || pkg.license || "Unspecified") + ")</h2>" +
+      Object.entries(licFiles).map(function (kv) {
+        return "<h3>" + esc(kv[0]) + "</h3><pre>" + esc(kv[1]) + "</pre>";
+      }).join("") + "</section>";
+    const chgSec = docs && docs.changelog
+      ? "<section><h2>Changelog</h2><pre>" + esc(docs.changelog) + "</pre></section>"
+      : "";
+    return "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>" + title + "</title>" +
+      "<style>body{font-family:system-ui,sans-serif;max-width:920px;margin:32px auto;padding:0 16px;background:#0a0c10;color:#e5e7eb;line-height:1.55}" +
+      "pre{background:#111622;padding:14px;border-radius:8px;overflow-x:auto;white-space:pre-wrap;border:1px solid #1f2937}" +
+      "code{font-family:ui-monospace,monospace;color:#34d399}h1,h2,h3{color:#f9fafb}section{margin-top:28px}</style></head><body>" +
+      "<h1>" + esc(pkg.name) + " <small>v" + esc(latest.vers) + "</small></h1>" +
+      "<p>" + esc(pkg.description || "") + "</p>" +
+      "<p><code>loom add " + esc(pkg.name) + "@" + esc(latest.vers) + "</code></p>" +
+      readmeSec + consSec + depsSec + modsSec + licSec + chgSec +
+      "</body></html>";
+  }
+
   async function openDetail(name, tab, keepList) {
-    showWorkspace();
+    hideAllViews();
+    if (viewPackage) viewPackage.classList.remove("hidden");
     const pkg = await fetchJsonOrStatic(pkgApiPath(name), function (cat) {
       const found = (cat.packages || []).find(function (p) { return p.name === name; }) || (cat.packages || [])[0];
       if (!found) return null;
@@ -2152,27 +2394,53 @@
     activePkg = pkg;
     selectedPkgName = pkg.name;
     activeTab = tab || "overview";
-    if (!keepList && pkgList.children.length) {
-      Array.from(pkgList.children).forEach(function (el, i) {
-        const match = filteredPackages[i] && filteredPackages[i].name === pkg.name;
-        el.classList.toggle("selected", Boolean(match));
-        el.setAttribute("aria-selected", match ? "true" : "false");
-      });
-    }
 
     const latest = pkg.versions[pkg.versions.length - 1];
+    activeDocs = await fetchJsonOrStatic(pkgApiPath(pkg.name, "/" + encodeURIComponent(latest.vers) + "/docs"), function () {
+      const decls = Object.entries(latest.constraint_defs || {}).map(function (kv) {
+        return "constraint " + kv[0] + " { " + kv[1] + " }";
+      });
+      return {
+        package: pkg.name,
+        version: latest.vers,
+        readme: "# " + pkg.name + " v" + latest.vers + "\n\n" + (pkg.description || ""),
+        constraint_defs: latest.constraint_defs || {},
+        modules: [{ path: "src/lib.vyl", declarations: decls, source: decls.join("\n") || "// Verified module" }],
+        license: pkg.license || null,
+        license_files: {},
+        changelog: null,
+        dependencies: latest.deps || [],
+        repository: pkg.repository || null
+      };
+    });
+
+    const bc = document.getElementById("pkg-breadcrumb");
+    if (bc) bc.textContent = "pkg/" + pkg.name + (activeTab === "docs" ? "/docs" : activeTab !== "overview" ? "/" + activeTab : "");
+    const topDocsBtn = document.getElementById("pkg-open-docs-top-btn");
+    if (topDocsBtn) {
+      topDocsBtn.classList.remove("hidden");
+      topDocsBtn.textContent = activeTab === "docs" ? "← Package Overview" : "pkg/" + pkg.name + "/docs →";
+      topDocsBtn.onclick = function () {
+        navigateHash("#/pkg/" + pkg.name + (activeTab === "docs" ? "" : "/docs"));
+      };
+    }
+
     const addCmd = "loom add " + pkg.name + "@" + latest.vers;
     const tomlSnippet = pkg.name.startsWith("@")
       ? '"' + pkg.name + '" = { version = "=' + latest.vers + '", registry = "enterprise" }'
       : pkg.name + ' = "=' + latest.vers + '"';
 
+    const depsList = (activeDocs && activeDocs.dependencies && activeDocs.dependencies.length ? activeDocs.dependencies : latest.deps) || [];
     const tabs = [
       ["overview", "Overview"],
+      ["docs", "Docs"],
+      ["dependencies", "Dependencies (" + depsList.length + ")"],
       ["dag", "Dependency Graph"],
       ["verify", "Safety Check"],
+      ["license", "License"],
+      ...(activeDocs && activeDocs.changelog ? [["changelog", "Changelog"]] : []),
       ["diff", "Version Diff"],
-      ["dependents", "Used By"],
-      ["docs", "Docs"]
+      ["dependents", "Used By"]
     ];
 
     const tabButtons = tabs.map(function (t) {
@@ -2180,34 +2448,56 @@
       return '<button type="button" role="tab" class="tab-btn" data-tab="' + t[0] + '" aria-selected="' + sel + '">' + t[1] + "</button>";
     }).join("");
 
-    const statusBadge = latest.yanked ? '<span class="badge-warn mono">▲ YANKED</span>' : '<span class="badge-ok mono">● VERIFIED</span>';
+    const statusBadge = latest.yanked
+      ? '<span class="badge-err mono">✕ YANKED</span>'
+      : latest.proof_receipt_hash
+        ? '<span class="badge-ok mono">● VERIFIED</span>'
+        : '<span class="badge-warn mono">▲ UNVERIFIED</span>';
     const gh = pkg.github_listing || null;
-    const ghRepoUrl = (gh && gh.repo_url) || pkg.repository || "";
-    const ghBar = ghRepoUrl
-      ? '<div class="pkg-meta" style="margin-bottom:8px">' +
-        '<a class="btn-ghost mono" style="text-decoration:none" href="' + esc(ghRepoUrl) + '" target="_blank" rel="noopener noreferrer">View on GitHub</a>' +
-        (gh && gh.release_tag ? '<span class="version-pill mono">' + esc(gh.release_tag) + (gh.commit_sha ? " · " + esc(gh.commit_sha.slice(0, 7)) : "") + "</span>" : "") +
-        (gh && gh.status ? '<span class="badge-ok mono">● ' + esc(gh.status === "listed" ? "Listed" : gh.status) + "</span>" : "") +
-        '<button type="button" class="btn-ghost" id="report-pkg-btn">Report</button>' +
-        "</div>"
-      : "";
+    const ghRepoUrl = (gh && gh.repo_url) || pkg.repository || (activeDocs && activeDocs.repository) || "";
+    const licenseText = (activeDocs && activeDocs.license) || pkg.license || "Unspecified";
 
-    detailContent.className = "detail-card";
+    detailContent.className = "pkg-page-layout";
     detailContent.innerHTML =
+      '<div class="pkg-page-main glass-panel">' +
       '<div class="pkg-head"><span class="pkg-name"><img src="assets/vylpkg-icon.svg" alt="" class="pkg-icon">' + esc(pkg.name) + "</span>" +
-      '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + statusBadge + '<span class="pkg-ver mono">v' + esc(latest.vers) + " · " + pkg.downloads + " installs</span></div></div>" +
+      '<div class="pkg-meta">' + classBadgeHtml(pkg._class) + statusBadge + '<span class="pkg-ver mono">v' + esc(latest.vers) + "</span></div></div>" +
       '<p class="pkg-desc">' + esc(pkg.description || "") + "</p>" +
-      ghBar +
       '<div id="pkg-owners-row" class="pill-bar" style="margin-bottom:10px"></div>' +
       '<div class="snippet-grid">' +
       '<div class="detail-cmd"><span>' + esc(addCmd) + '</span><button type="button" class="btn-ghost" id="copy-add-btn">Copy CLI</button></div>' +
       '<div class="detail-cmd"><span>' + esc(tomlSnippet) + '</span><button type="button" class="btn-ghost" id="copy-toml-btn">Copy veyl.toml</button></div>' +
       "</div>" +
       '<div class="tablist" role="tablist" aria-label="Package Sections">' + tabButtons + "</div>" +
-      '<div id="tab-panel" role="tabpanel"></div>';
+      '<div id="tab-panel" role="tabpanel"></div>' +
+      "</div>" +
+      '<aside class="pkg-page-sidebar">' +
+      '<div class="pkg-sidebar-card glass-panel">' +
+      '<h3 style="margin:0 0 10px">Package Metadata</h3>' +
+      '<div class="pkg-sidebar-row"><span class="muted">Version</span><span class="mono">v' + esc(latest.vers) + "</span></div>" +
+      '<div class="pkg-sidebar-row"><span class="muted">Class</span><span class="mono">' + esc((CLASS_META[pkg._class] || CLASS_META.weave).label) + "</span></div>" +
+      '<div class="pkg-sidebar-row"><span class="muted">Downloads</span><span class="mono">' + Number(pkg.downloads || 0).toLocaleString() + "</span></div>" +
+      '<div class="pkg-sidebar-row"><span class="muted">Verification</span><span>' + statusBadge + "</span></div>" +
+      '<div class="pkg-sidebar-row"><span class="muted">License</span><span class="mono">' + esc(licenseText) + "</span></div>" +
+      '<div class="pkg-sidebar-row"><span class="muted">Dependencies</span><span class="mono">' + depsList.length + "</span></div>" +
+      (gh && gh.release_tag ? '<div class="pkg-sidebar-row"><span class="muted">Release Tag</span><span class="mono">' + esc(gh.release_tag) + "</span></div>" : "") +
+      (gh && gh.commit_sha ? '<div class="pkg-sidebar-row"><span class="muted">Commit</span><span class="mono">' + esc(gh.commit_sha.slice(0, 10)) + "</span></div>" : "") +
+      '<div class="drawer-actions" style="margin-top:12px;justify-content:flex-start;flex-wrap:wrap">' +
+      '<button type="button" class="btn-mint" id="sidebar-docs-btn">Offline Docs</button>' +
+      (ghRepoUrl ? '<a class="btn-ghost mono" style="text-decoration:none" href="' + esc(ghRepoUrl) + '" target="_blank" rel="noopener noreferrer">GitHub Repo</a>' : "") +
+      '<button type="button" class="btn-ghost" id="report-pkg-btn">Report</button>' +
+      "</div>" +
+      "</div>" +
+      "</aside>";
 
     document.getElementById("copy-add-btn").addEventListener("click", function () { copyText(addCmd, this); });
     document.getElementById("copy-toml-btn").addEventListener("click", function () { copyText(tomlSnippet, this); });
+    const sidebarDocsBtn = document.getElementById("sidebar-docs-btn");
+    if (sidebarDocsBtn) {
+      sidebarDocsBtn.addEventListener("click", function () {
+        navigateHash("#/pkg/" + pkg.name + "/docs");
+      });
+    }
     const reportBtn = document.getElementById("report-pkg-btn");
     if (reportBtn) {
       reportBtn.addEventListener("click", function () {
@@ -2290,10 +2580,53 @@
         '<div class="meta-tile glass-inner"><div class="kpi-label">Class (Auto)</div><div class="mono">' + esc((CLASS_META[pkg._class] || CLASS_META.weave).label) + "</div></div>" +
         "</div>";
 
+      const readmePreview = activeDocs && activeDocs.readme
+        ? '<div class="doc-module"><h3>README</h3><pre class="doc-source">' + esc(activeDocs.readme) + "</pre></div>"
+        : "";
+
       panel.innerHTML =
+        readmePreview +
         "<h3>Exported Temporal Constraints</h3><ul>" + defs + "</ul>" +
         metaGrid +
         '<h3>Version History</h3><table class="version-table"><thead><tr><th>Version</th><th>Status</th><th>BLAKE3</th><th>Provenance</th><th>Published</th></tr></thead><tbody>' + rows + "</tbody></table>";
+      return;
+    }
+
+    if (tab === "dependencies") {
+      const deps = (activeDocs && activeDocs.dependencies && activeDocs.dependencies.length ? activeDocs.dependencies : latest.deps) || [];
+      if (!deps.length) {
+        panel.innerHTML = '<div class="glass-inner" style="padding:14px"><span class="muted mono">● Zero external dependencies.</span></div>';
+        return;
+      }
+      panel.innerHTML = '<div class="dep-list">' + deps.map(function (d) {
+        return '<div class="dep-row"><div class="pkg-head"><button type="button" class="btn-ghost dep-jump" data-pkg="' + esc(d.name) + '">● ' + esc(d.name) + '</button><span class="mono muted">' + esc(d.req || "*") + "</span></div>" +
+          (d.required_constraints && d.required_constraints.length ? '<div class="mono muted">required_constraints: [' + esc(d.required_constraints.join(", ")) + "]</div>" : "") +
+          "</div>";
+      }).join("") + "</div>";
+      panel.querySelectorAll(".dep-jump").forEach(function (btn) {
+        btn.addEventListener("click", function () { navigateHash("#/pkg/" + btn.getAttribute("data-pkg")); });
+      });
+      return;
+    }
+
+    if (tab === "license") {
+      const licFiles = (activeDocs && activeDocs.license_files) || {};
+      const licNames = Object.keys(licFiles);
+      const licHeader = '<div class="con-row"><strong>License Identifier</strong><div class="mono">' + esc((activeDocs && activeDocs.license) || pkg.license || "Unspecified") + "</div></div>";
+      const licBodies = licNames.length
+        ? licNames.map(function (fname) {
+            return '<div class="doc-module"><h4>' + esc(fname) + '</h4><pre class="license-box mono">' + esc(licFiles[fname]) + "</pre></div>";
+          }).join("")
+        : '<div class="con-row muted mono">No LICENSE file embedded in this release archive.</div>';
+      panel.innerHTML = '<div class="con-list">' + licHeader + licBodies + "</div>";
+      return;
+    }
+
+    if (tab === "changelog") {
+      const chg = activeDocs && activeDocs.changelog;
+      panel.innerHTML = chg
+        ? '<div class="doc-module"><h3>CHANGELOG</h3><pre class="doc-source">' + esc(chg) + "</pre></div>"
+        : '<div class="con-row muted mono">No CHANGELOG found for this release.</div>';
       return;
     }
 
@@ -2392,8 +2725,10 @@
         ? '<div class="badge-ok mono">● META/proofs.json SMT Receipt: ' + esc(latest.proof_receipt_hash.slice(0, 28)) + "…</div>"
         : '<div class="muted mono">▲ No embedded META/proofs.json receipt.</div>';
       const safetyBanner = latest.yanked
-        ? '<div class="badge-warn mono" style="font-size:14px">▲ Pending Review — this version is currently marked for review</div>'
-        : '<div class="badge-ok mono" style="font-size:14px">● Safety Check Passed</div>';
+        ? '<div class="badge-err mono" style="font-size:14px">✕ Yanked — this version has been withdrawn by its maintainer</div>'
+        : latest.proof_receipt_hash
+          ? '<div class="badge-ok mono" style="font-size:14px">● Verified — BLAKE3 checksum &amp; META/proofs.json SMT receipt present</div>'
+          : '<div class="badge-warn mono" style="font-size:14px">▲ Unverified — listed in registry, but missing META/proofs.json SMT proof receipt</div>';
 
       panel.innerHTML =
         '<div class="con-list">' +
@@ -2467,23 +2802,57 @@
     }
 
     if (tab === "docs") {
-      panel.innerHTML = '<div class="muted mono">Loading veyl doc modules...</div>';
-      const docs = await fetchJsonOrStatic(pkgApiPath(pkg.name, "/" + encodeURIComponent(latest.vers) + "/docs"), function () {
-        const decls = Object.entries(latest.constraint_defs || {}).map(function (kv) {
-          return "constraint " + kv[0] + " { " + kv[1] + " }";
-        });
-        return {
-          readme: "# " + pkg.name + " v" + latest.vers + "\n\n" + (pkg.description || ""),
-          modules: [{ path: "src/lib.vyl", declarations: decls, source: decls.join("\n") || "// Verified module" }]
-        };
-      });
+      const docs = activeDocs;
       if (!docs) { panel.innerHTML = '<div class="badge-err">✕ Failed to load docs</div>'; return; }
-      const readmeHtml = docs.readme ? '<div class="doc-module"><h3>README.md</h3><pre class="doc-source">' + esc(docs.readme) + "</pre></div>" : "";
-      const modsHtml = (docs.modules || []).map(function (m) {
+      const offlineHtml = docs.html ? docs.html : buildOfflineDocsHtml(pkg, latest, docs);
+      const sourceBadge = docs.html
+        ? '<span class="badge-ok mono">● Built with veyl doc</span>'
+        : '<span class="badge-indigo mono">● Offline Bundle</span>';
+      const readmeHtml = docs.readme ? '<div class="doc-module" id="doc-sec-readme"><h3>README.md</h3><pre class="doc-source">' + esc(docs.readme) + "</pre></div>" : "";
+      const modsHtml = (docs.modules || []).map(function (m, idx) {
         const decls = (m.declarations || []).map(function (d) { return "<li><code>" + esc(d) + "</code></li>"; }).join("") || '<li class="muted">No top-level declarations</li>';
-        return '<div class="doc-module"><h4>' + esc(m.path) + "</h4><ul>" + decls + '</ul><pre class="doc-source">' + esc(m.source) + "</pre></div>";
+        return '<div class="doc-module" id="doc-sec-mod-' + idx + '"><h4>' + esc(m.path) + "</h4><ul>" + decls + '</ul><pre class="doc-source">' + esc(m.source) + "</pre></div>";
       }).join("");
-      panel.innerHTML = '<div class="con-list">' + readmeHtml + modsHtml + "</div>";
+      const chgHtml = docs.changelog ? '<div class="doc-module" id="doc-sec-changelog"><h3>CHANGELOG</h3><pre class="doc-source">' + esc(docs.changelog) + "</pre></div>" : "";
+      const docBodyHtml = docs.html
+        ? '<iframe id="veyl-doc-iframe" class="veyl-doc-frame" sandbox="allow-scripts allow-same-origin" title="Offline Package Docs"></iframe>' +
+          '<details class="tech-details" style="margin-top:12px"><summary>Raw README, Modules &amp; Changelog</summary><div class="con-list">' + readmeHtml + modsHtml + chgHtml + "</div></details>"
+        : '<div class="con-list">' + readmeHtml + modsHtml + chgHtml + "</div>";
+
+      panel.innerHTML =
+        '<div class="section-header" style="margin-bottom:10px;flex-wrap:wrap"><div><strong class="mono">pkg/' + esc(pkg.name) + '/docs</strong> ' + sourceBadge + "</div>" +
+        '<div class="drawer-actions"><button type="button" class="btn-ghost" id="open-fullscreen-docs-btn">Open Fullscreen</button>' +
+        '<button type="button" class="btn-mint" id="download-offline-docs-btn">Download Offline Docs (.html)</button></div></div>' +
+        '<div class="doc-toc">' +
+        (docs.readme ? '<span class="constraint-chip">README</span>' : "") +
+        '<span class="constraint-chip">' + (docs.modules || []).length + " Modules</span>" +
+        '<span class="constraint-chip">' + Object.keys(docs.license_files || {}).length + " License Files</span>" +
+        (docs.changelog ? '<span class="constraint-chip">Changelog</span>' : "") +
+        "</div>" +
+        docBodyHtml;
+
+      const iframe = document.getElementById("veyl-doc-iframe");
+      if (iframe && docs.html) {
+        iframe.srcdoc = docs.html;
+      }
+      const fsBtn = document.getElementById("open-fullscreen-docs-btn");
+      if (fsBtn) {
+        fsBtn.addEventListener("click", function () {
+          const blob = new Blob([offlineHtml], { type: "text/html;charset=utf-8" });
+          window.open(URL.createObjectURL(blob), "_blank", "noopener,noreferrer");
+        });
+      }
+      const dlBtn = document.getElementById("download-offline-docs-btn");
+      if (dlBtn) {
+        dlBtn.addEventListener("click", function () {
+          const blob = new Blob([offlineHtml], { type: "text/html;charset=utf-8" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = pkg.name.replace(/[^a-zA-Z0-9._-]/g, "_") + "-" + latest.vers + "-docs.html";
+          a.click();
+          showToast("● Downloaded offline docs HTML");
+        });
+      }
     }
   }
 
@@ -2660,11 +3029,48 @@
     }).join("");
   }
 
+  async function showSafetyLog() {
+    hideAllViews();
+    if (viewSafetyLog) viewSafetyLog.classList.remove("hidden");
+    const cpBox = document.getElementById("safety-log-checkpoint");
+    const listBox = document.getElementById("safety-log-list");
+    if (cpBox) cpBox.textContent = "Loading transparency log checkpoint...";
+    if (listBox) listBox.innerHTML = "";
+    try {
+      const [cpRes, entRes] = await Promise.all([
+        fetch(apiUrl("/api/v1/tlog/checkpoint")),
+        fetch(apiUrl("/api/v1/tlog/entries?limit=100"))
+      ]);
+      if (cpBox && cpRes.ok) {
+        const cp = await cpRes.json();
+        cpBox.innerHTML = '<span class="badge-ok">● Tree Size #' + Number(cp.tree_size || 0) + '</span> · Root: <code>' + esc(cp.root_hash || "") + "</code>";
+      }
+      if (listBox && entRes.ok) {
+        const entries = await entRes.json();
+        listBox.innerHTML = entries.slice().reverse().map(function (e) {
+          return '<div class="con-row"><div class="pkg-head"><strong class="mono">#' + Number(e.index) + " · " + esc(e.kind) + " · " + esc(e.target) + '</strong><span class="mono muted" style="font-size:12px">' + esc(e.timestamp) + '</span></div><div class="mono muted" style="font-size:12px">cksum: ' + esc(e.checksum) + "</div></div>";
+        }).join("") || '<div class="con-row muted mono">No transparency log entries recorded yet.</div>';
+      }
+    } catch (_) {
+      if (cpBox) cpBox.textContent = "✕ Unable to load transparency log.";
+    }
+  }
+
+  const safetyLogCard = document.getElementById("kpi-safety-log-card");
+  if (safetyLogCard) {
+    safetyLogCard.addEventListener("click", showSafetyLog);
+    safetyLogCard.addEventListener("keydown", function (e) { if (e.key === "Enter") showSafetyLog(); });
+  }
+  const safetyLogBackBtn = document.getElementById("safety-log-back-btn");
+  if (safetyLogBackBtn) {
+    safetyLogBackBtn.addEventListener("click", function () { navigateRoute("/"); });
+  }
+
   // Publish Workbench Drawer
   const pubOidcYaml = document.getElementById("pub-oidc-yaml");
   if (pubOidcYaml) {
     pubOidcYaml.textContent =
-      "name: Publish to Loom\non:\n  push:\n    tags: [\"v*\"]\npermissions:\n  contents: read\n  id-token: write\njobs:\n  publish:\n    uses: veyll-lang/loom/.github/workflows/publish-package.yml@main";
+      "name: Publish to Loom\non:\n  push:\n    tags: [\"v*\"]\npermissions:\n  contents: read\n  id-token: write\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: loom publish --oidc --github";
   }
   const copyOidcYamlBtn = document.getElementById("copy-oidc-yaml-btn");
   if (copyOidcYamlBtn && pubOidcYaml) {
@@ -2681,7 +3087,6 @@
       const pGh = document.getElementById("pub-panel-github");
       if (pGh) pGh.classList.toggle("hidden", mode !== "github");
       document.getElementById("pub-panel-oidc").classList.toggle("hidden", mode !== "oidc");
-      document.getElementById("pub-panel-pr").classList.toggle("hidden", mode !== "pr");
       document.getElementById("pub-panel-direct").classList.toggle("hidden", mode !== "direct");
     });
   });
@@ -3009,10 +3414,10 @@
       showProfilePage();
     } else if (h.startsWith("#/u/")) {
       showProfilePage(decodeURIComponent(h.slice("#/u/".length)));
-    } else if (h.startsWith("#/pkg/")) {
-      const rest = h.slice("#/pkg/".length);
-      const validTabs = ["overview", "dag", "diff", "verify", "dependents", "docs"];
-      const segs = rest.split("/");
+    } else if (p.startsWith("/pkg/") || h.startsWith("#/pkg/")) {
+      const rest = p.startsWith("/pkg/") ? p.slice("/pkg/".length) : h.slice("#/pkg/".length);
+      const validTabs = ["overview", "docs", "dependencies", "dag", "diff", "verify", "dependents", "license", "changelog"];
+      const segs = rest.split("/").filter(Boolean);
       let tab = "overview";
       let pkg = rest;
       if (segs.length >= 2 && validTabs.includes(segs[segs.length - 1])) {

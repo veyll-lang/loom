@@ -20,25 +20,25 @@ fn test_sqlite_migrations_idempotency_down_backup_restore_and_postgres_sql() {
     let conn = open_sqlite_wal(&db_path).unwrap();
     let st0 = migration_status(&conn).unwrap();
     assert_eq!(st0.current_version, 0);
-    assert_eq!(st0.latest_version, 8);
+    assert_eq!(st0.latest_version, 9);
 
     let up1 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up1.current_version, 8);
-    assert_eq!(up1.applied_now, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(up1.current_version, 9);
+    assert_eq!(up1.applied_now, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
     // Idempotent second run
     let up2 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up2.current_version, 8);
+    assert_eq!(up2.current_version, 9);
     assert!(up2.applied_now.is_empty());
 
-    // Rollback 1 step (v8), then re-apply
+    // Rollback 1 step (v9), then re-apply
     let down1 = migrate_down(&conn, 1).unwrap();
-    assert_eq!(down1.current_version, 7);
-    assert_eq!(down1.rolled_back, vec![8]);
+    assert_eq!(down1.current_version, 8);
+    assert_eq!(down1.rolled_back, vec![9]);
 
     let up3 = migrate_up(&conn, None).unwrap();
-    assert_eq!(up3.current_version, 8);
-    assert_eq!(up3.applied_now, vec![8]);
+    assert_eq!(up3.current_version, 9);
+    assert_eq!(up3.applied_now, vec![9]);
     drop(conn);
 
     // Backup & Restore roundtrip

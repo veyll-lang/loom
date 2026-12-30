@@ -592,6 +592,38 @@ CREATE INDEX IF NOT EXISTS idx_gh_listings_user ON github_package_listings(user_
 CREATE INDEX IF NOT EXISTS idx_gh_listings_pkg ON github_package_listings(package_name);
 "#,
     },
+    MigrationDef {
+        version: 9,
+        name: "oidc_owner_and_download_events",
+        sqlite_up: r#"
+ALTER TABLE oidc_policies ADD COLUMN owner_handle TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS download_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    package_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    downloaded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_download_events_ts ON download_events(downloaded_at);
+CREATE INDEX IF NOT EXISTS idx_download_events_pkg ON download_events(package_name, downloaded_at);
+"#,
+        sqlite_down: r#"
+DROP INDEX IF EXISTS idx_download_events_pkg;
+DROP INDEX IF EXISTS idx_download_events_ts;
+DROP TABLE IF EXISTS download_events;
+ALTER TABLE oidc_policies DROP COLUMN owner_handle;
+"#,
+        postgres_up: r#"
+ALTER TABLE oidc_policies ADD COLUMN IF NOT EXISTS owner_handle TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS download_events (
+    id BIGSERIAL PRIMARY KEY,
+    package_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    downloaded_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_download_events_ts ON download_events(downloaded_at);
+CREATE INDEX IF NOT EXISTS idx_download_events_pkg ON download_events(package_name, downloaded_at);
+"#,
+    },
 ];
 
 pub fn latest_migration_version() -> i64 {

@@ -1501,6 +1501,129 @@ pub fn handle_public_route(
         }
     }
 
+    // User OIDC Trusted Publisher Policies: GET/POST /api/v1/me/oidc/policies, DELETE /api/v1/me/oidc/policies/:id
+    if path == "/api/v1/me/oidc/policies" {
+        if *method == Method::Get {
+            let (_, acct, _, _) = match authenticate_cookie_or_bearer(req, storage, false) {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            return Some(match storage.list_oidc_policies_for_user(&acct.handle) {
+                Ok(list) => json_ok(&list),
+                Err(e) => storage_err_response(e),
+            });
+        }
+        if *method == Method::Post {
+            let (_, acct, meta, _) = match authenticate_cookie_or_bearer(req, storage, true) {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            if let Err(r) = require_sudo(&acct, &meta) {
+                return Some(r);
+            }
+            let body = match read_body_string(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            #[derive(Deserialize)]
+            struct UserOidcPolicyBody {
+                repo: String,
+                #[serde(default)]
+                ref_pattern: Option<String>,
+                #[serde(default)]
+                audience: Option<String>,
+            }
+            let parsed: UserOidcPolicyBody = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => return Some(json_error(400, &e.to_string())),
+            };
+            let clean_repo = parsed
+                .repo
+                .trim()
+                .trim_start_matches("https://github.com/")
+                .trim_start_matches("http://github.com/")
+                .trim_start_matches("github.com/")
+                .trim_end_matches(".git")
+                .trim_matches('/');
+            let segs: Vec<&str> = clean_repo.split('/').filter(|s| !s.is_empty()).collect();
+            let valid_part = |s: &str| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            };
+            if segs.len() != 2 || !valid_part(segs[0]) || !valid_part(segs[1]) {
+                return Some(json_error(
+                    400,
+                    "Enter a GitHub repository in the form owner/repo (e.g. veyll-lang/packages).",
+                ));
+            }
+            let ref_pat = parsed
+                .ref_pattern
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("*");
+            let subject_pattern = if ref_pat == "*" {
+                format!("repo:{}/{}:*", segs[0], segs[1])
+            } else if ref_pat.starts_with("ref:") || ref_pat.starts_with("environment:") {
+                format!("repo:{}/{}:{}", segs[0], segs[1], ref_pat)
+            } else {
+                format!("repo:{}/{}:ref:{}", segs[0], segs[1], ref_pat)
+            };
+            let audience = parsed
+                .audience
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://veyll-lang.github.io/loom");
+            return Some(
+                match storage.add_oidc_policy_for_owner(
+                    &acct.handle,
+                    "https://token.actions.githubusercontent.com",
+                    &subject_pattern,
+                    audience,
+                    vec!["publish".to_string(), "read".to_string()],
+                ) {
+                    Ok(pol) => {
+                        let _ = storage.append_user_audit_event(
+                            &acct.handle,
+                            "oidc.policy.add",
+                            &format!("Trusted GitHub Actions OIDC for {}", pol.subject_pattern),
+                        );
+                        json_ok(&pol)
+                    }
+                    Err(e) => storage_err_response(e),
+                },
+            );
+        }
+    }
+    if *method == Method::Delete {
+        if let Some(pid) = path.strip_prefix("/api/v1/me/oidc/policies/") {
+            if !pid.is_empty() {
+                let (_, acct, meta, _) = match authenticate_cookie_or_bearer(req, storage, true) {
+                    Ok(v) => v,
+                    Err(r) => return Some(r),
+                };
+                if let Err(r) = require_sudo(&acct, &meta) {
+                    return Some(r);
+                }
+                return Some(
+                    match storage.remove_oidc_policy_for_user(&acct.handle, pid) {
+                        Ok(()) => {
+                            let _ = storage.append_user_audit_event(
+                                &acct.handle,
+                                "oidc.policy.remove",
+                                "Removed GitHub Actions OIDC trusted publisher policy",
+                            );
+                            json_ok(&serde_json::json!({ "removed": true, "id": pid }))
+                        }
+                        Err(e) => storage_err_response(e),
+                    },
+                );
+            }
+        }
+    }
+
     // Activity Log: GET /api/v1/me/audit
     if *method == Method::Get && path == "/api/v1/me/audit" {
         let (_, acct, _, _) = match authenticate_cookie_or_bearer(req, storage, false) {
