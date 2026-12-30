@@ -2948,7 +2948,33 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                             ));
                         }
                     }
-                    Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
+                    Err(StorageError::NotFound(m)) => {
+                        if let Ok(Some(listing)) =
+                            storage.get_latest_github_listing_for_package(name)
+                        {
+                            if !listing.download_url.is_empty() {
+                                if let Ok(dl_resp) = ureq::get(&listing.download_url)
+                                    .header("User-Agent", "veyl-loom-registry")
+                                    .call()
+                                {
+                                    if let Ok(bytes) = dl_resp.into_body().read_to_vec() {
+                                        let header = Header::from_bytes(
+                                            &b"Content-Type"[..],
+                                            &b"application/octet-stream"[..],
+                                        )
+                                        .unwrap();
+                                        let _ = req.respond(with_rate_headers(
+                                            Response::from_data(bytes).with_header(header),
+                                            limit,
+                                            remaining,
+                                        ));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        respond(req, json_error(404, &m));
+                    }
                     Err(e) => respond(req, json_error(500, &e.to_string())),
                 }
             }
@@ -2982,7 +3008,33 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                         );
                         respond(req, json_ok(&entry));
                     }
-                    Err(StorageError::NotFound(m)) => respond(req, json_error(404, &m)),
+                    Err(StorageError::NotFound(m)) => {
+                        if let Ok(Some(listing)) =
+                            storage.get_latest_github_listing_for_package(name)
+                        {
+                            if !listing.download_url.is_empty() {
+                                if let Ok(dl_resp) = ureq::get(&listing.download_url)
+                                    .header("User-Agent", "veyl-loom-registry")
+                                    .call()
+                                {
+                                    if let Ok(bytes) = dl_resp.into_body().read_to_vec() {
+                                        let header = Header::from_bytes(
+                                            &b"Content-Type"[..],
+                                            &b"application/octet-stream"[..],
+                                        )
+                                        .unwrap();
+                                        let _ = req.respond(with_rate_headers(
+                                            Response::from_data(bytes).with_header(header),
+                                            limit,
+                                            remaining,
+                                        ));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        respond(req, json_error(404, &m));
+                    }
                     Err(e) => respond(req, json_error(500, &e.to_string())),
                 }
             }
