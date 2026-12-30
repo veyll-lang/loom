@@ -490,6 +490,7 @@ fn extract_proof_receipt_hash(
     repo: &str,
     tag: &str,
     subdir: Option<&str>,
+    slug: &str,
     archive_bytes: &[u8],
 ) -> Option<String> {
     if !archive_bytes.is_empty() {
@@ -508,13 +509,15 @@ fn extract_proof_receipt_hash(
         }
     }
 
-    let proofs_rel = join_subdir_path(subdir, "META/proofs.json");
-    if let Some(raw_bytes) = fetch_raw_bytes(raw_base, owner, repo, tag, &proofs_rel) {
-        if serde_json::from_slice::<serde_json::Value>(&raw_bytes).is_ok() {
-            return Some(format!(
-                "blake3:{}",
-                hex::encode(blake3::hash(&raw_bytes).as_bytes())
-            ));
+    for candidate in ["META/proofs.json".to_string(), format!("{}.vylproof", slug)] {
+        let rel = join_subdir_path(subdir, &candidate);
+        if let Some(raw_bytes) = fetch_raw_bytes(raw_base, owner, repo, tag, &rel) {
+            if serde_json::from_slice::<serde_json::Value>(&raw_bytes).is_ok() {
+                return Some(format!(
+                    "blake3:{}",
+                    hex::encode(blake3::hash(&raw_bytes).as_bytes())
+                ));
+            }
         }
     }
 
@@ -592,6 +595,7 @@ fn verify_single_manifest_at(
         repo,
         tag,
         subdir.as_deref(),
+        slug,
         &archive_bytes,
     );
     let exported_constraints: Vec<String> = manifest.constraints.keys().cloned().collect();

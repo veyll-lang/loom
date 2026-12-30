@@ -1645,7 +1645,7 @@ pub fn handle_public_route(
     // Public Developer Profile: GET /api/v1/users/:handle
     if *method == Method::Get {
         if let Some(handle) = path.strip_prefix("/api/v1/users/") {
-            if !handle.is_empty() && handle != "me" {
+            if !handle.is_empty() && handle != "me" && !handle.contains('/') {
                 let Some(account) = storage.get_user_by_handle(handle).ok().flatten() else {
                     return Some(json_error(
                         404,

@@ -147,7 +147,9 @@
   }
 
   function pkgApiPath(name, suffix) {
-    const encoded = name.split("/").map(encodeURIComponent).join("/");
+    const encoded = name.split("/").map(function (seg) {
+      return seg.startsWith("@") ? "@" + encodeURIComponent(seg.slice(1)) : encodeURIComponent(seg);
+    }).join("/");
     return "/api/v1/packages/" + encoded + (suffix || "");
   }
 
@@ -2367,6 +2369,10 @@
   async function openDetail(name, tab, keepList) {
     hideAllViews();
     if (viewPackage) viewPackage.classList.remove("hidden");
+    const bcInit = document.getElementById("pkg-breadcrumb");
+    if (bcInit) bcInit.textContent = "pkg/" + name;
+    detailContent.className = "pkg-page-main glass-panel";
+    detailContent.innerHTML = '<div class="muted mono" style="padding:12px">Loading ' + esc(name) + "...</div>";
     const pkg = await fetchJsonOrStatic(pkgApiPath(name), function (cat) {
       const found = (cat.packages || []).find(function (p) { return p.name === name; }) || (cat.packages || [])[0];
       if (!found) return null;
@@ -2389,7 +2395,11 @@
         }]
       };
     });
-    if (!pkg) return;
+    if (!pkg) {
+      detailContent.className = "pkg-page-main glass-panel";
+      detailContent.innerHTML = '<div class="badge-err mono" style="padding:12px">✕ Package "' + esc(name) + '" could not be loaded.</div>';
+      return;
+    }
     pkg._class = classifyPackage(pkg);
     activePkg = pkg;
     selectedPkgName = pkg.name;
@@ -2533,7 +2543,9 @@
 
     renderTab(activeTab);
 
-    fetch(apiUrl("/api/v1/owners/" + pkg.name.split("/").map(encodeURIComponent).join("/")))
+    fetch(apiUrl("/api/v1/owners/" + pkg.name.split("/").map(function (seg) {
+      return seg.startsWith("@") ? "@" + encodeURIComponent(seg.slice(1)) : encodeURIComponent(seg);
+    }).join("/")))
       .then(function (r) { return r.ok ? r.json() : []; })
       .then(function (owners) {
         const row = document.getElementById("pkg-owners-row");

@@ -607,6 +607,15 @@ pub fn start_server(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     });
     let sync_thread_handle = state_sync_handle.clone();
 
+    let backfill_storage = Arc::clone(&storage);
+    std::thread::spawn(move || {
+        if let Ok(unverified) = backfill_storage.list_unverified_github_listings() {
+            for listing in unverified {
+                let _ = backfill_github_listing_proof(&backfill_storage, &listing);
+            }
+        }
+    });
+
     let thread = std::thread::spawn(move || {
         while !shutdown_clone.load(Ordering::SeqCst) {
             match server.recv_timeout(Duration::from_millis(100)) {
@@ -2759,7 +2768,8 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
 
     // Owners: GET/PUT/DELETE /api/v1/owners/<target> and POST /api/v1/owners/<target>/transfer
     if let Some(rest) = path.strip_prefix("/api/v1/owners/") {
-        let trimmed = rest.trim_matches('/');
+        let decoded_rest = rest.replace("%40", "@");
+        let trimmed = decoded_rest.trim_matches('/');
         if trimmed.is_empty() {
             respond(req, json_error(400, "missing owner target"));
             return;
@@ -2859,7 +2869,17 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
 
     // Package routes: /api/v1/packages/<name>[/<version>/<action>] (supports scoped @org/pkg)
     if let Some(rest) = path.strip_prefix("/api/v1/packages/") {
-        let parts: Vec<&str> = rest.split('/').collect();
+        let decoded_parts: Vec<String> = rest
+            .split('/')
+            .map(|s| {
+                if let Some(tail) = s.strip_prefix("%40") {
+                    format!("@{}", tail)
+                } else {
+                    s.replace("%40", "@")
+                }
+            })
+            .collect();
+        let parts: Vec<&str> = decoded_parts.iter().map(String::as_str).collect();
         let (pkg_name, action_parts): (String, &[&str]) =
             if parts.first().is_some_and(|s| s.starts_with('@')) && parts.len() >= 2 {
                 (format!("{}/{}", parts[0], parts[1]), &parts[2..])
@@ -2872,9 +2892,20 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
         let name = pkg_name.as_str();
         match action_parts {
             [] if method == Method::Get => match storage.get_package_detail(name) {
-                Ok(detail) => {
+                Ok(mut detail) => {
+                    let gh_opt = storage
+                        .get_latest_github_listing_for_package(name)
+                        .ok()
+                        .flatten();
+                    if let (Some(gh), Some(latest)) = (&gh_opt, detail.versions.last_mut()) {
+                        if latest.proof_receipt_hash.is_none() {
+                            if let Some(hash) = backfill_github_listing_proof(storage, gh) {
+                                latest.proof_receipt_hash = Some(hash);
+                            }
+                        }
+                    }
                     let mut val = serde_json::to_value(&detail).unwrap_or(serde_json::Value::Null);
-                    if let Ok(Some(gh)) = storage.get_latest_github_listing_for_package(name) {
+                    if let Some(gh) = gh_opt {
                         if let Some(obj) = val.as_object_mut() {
                             obj.insert(
                                 "github_listing".to_string(),
@@ -3446,6 +3477,81 @@ fn build_package_docs_with_veyl_doc(
         docs.html = try_build_veyl_doc_html(storage.data_dir(), &entry.cksum, name, &entry.vers, &files);
     }
     Ok(docs)
+}
+
+fn backfill_github_listing_proof(
+    storage: &ServerStorage,
+    listing: &loom_storage::GitHubPackageListing,
+) -> Option<String> {
+    let mut proof_hash: Option<String> = None;
+    if !listing.download_url.is_empty() {
+        if let Ok(resp) = ureq::get(&listing.download_url)
+            .header("User-Agent", "veyl-loom-registry")
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+        {
+            if (200..300).contains(&resp.status().as_u16()) {
+                if let Ok(bytes) = resp.into_body().read_to_vec() {
+                    if let Ok(files) = extract_archive_text_files(&bytes) {
+                        if let Some((_, content)) = files
+                            .iter()
+                            .find(|(p, _)| p.trim_start_matches("./") == "META/proofs.json")
+                        {
+                            if serde_json::from_str::<serde_json::Value>(content).is_ok() {
+                                proof_hash = Some(format!(
+                                    "blake3:{}",
+                                    hex::encode(blake3::hash(content.as_bytes()).as_bytes())
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if proof_hash.is_none() {
+        if let Some((base_dir, _)) = listing.download_url.rsplit_once('/') {
+            let slug = listing
+                .package_name
+                .rsplit('/')
+                .next()
+                .unwrap_or(&listing.package_name);
+            for candidate in ["META/proofs.json".to_string(), format!("{}.vylproof", slug)] {
+                let url = format!("{}/{}", base_dir, candidate);
+                if let Ok(resp) = ureq::get(&url)
+                    .header("User-Agent", "veyl-loom-registry")
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .call()
+                {
+                    if (200..300).contains(&resp.status().as_u16()) {
+                        if let Ok(raw) = resp.into_body().read_to_vec() {
+                            if serde_json::from_slice::<serde_json::Value>(&raw).is_ok() {
+                                proof_hash = Some(format!(
+                                    "blake3:{}",
+                                    hex::encode(blake3::hash(&raw).as_bytes())
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ref h) = proof_hash {
+        let _ = storage.update_version_proof_receipt_hash(
+            &listing.package_name,
+            &listing.version,
+            h,
+        );
+    }
+    proof_hash
 }
 
 pub(crate) fn json_error(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {

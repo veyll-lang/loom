@@ -3644,6 +3644,75 @@ impl ServerStorage {
         .optional()
         .map_err(Into::into)
     }
+
+    pub fn list_unverified_github_listings(&self) -> Result<Vec<GitHubPackageListing>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT g.id, g.user_handle, g.package_name, g.version, g.class, g.description, g.license, g.repo_url, g.release_tag, g.commit_sha, g.download_url, g.blake3_hash, g.status, g.pr_url, g.created_at, v.index_json
+             FROM github_package_listings g
+             JOIN versions v ON v.package_name = g.package_name AND v.version = g.version
+             ORDER BY g.created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                GitHubPackageListing {
+                    id: r.get(0)?,
+                    user_handle: r.get(1)?,
+                    package_name: r.get(2)?,
+                    version: r.get(3)?,
+                    class: r.get(4)?,
+                    description: r.get(5)?,
+                    license: r.get(6)?,
+                    repo_url: r.get(7)?,
+                    release_tag: r.get(8)?,
+                    commit_sha: r.get(9)?,
+                    download_url: r.get(10)?,
+                    blake3_hash: r.get(11)?,
+                    status: r.get(12)?,
+                    pr_url: r.get(13)?,
+                    created_at: r.get(14)?,
+                },
+                r.get::<_, String>(15)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (listing, idx_raw) = row?;
+            if let Ok(entry) = serde_json::from_str::<IndexEntry>(&idx_raw) {
+                if entry.proof_receipt_hash.is_none() {
+                    out.push(listing);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn update_version_proof_receipt_hash(
+        &self,
+        name: &str,
+        version: &str,
+        proof_receipt_hash: &str,
+    ) -> Result<bool, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let raw_opt: Option<String> = conn
+            .query_row(
+                "SELECT index_json FROM versions WHERE package_name = ?1 AND version = ?2",
+                params![name, version],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw_opt else {
+            return Ok(false);
+        };
+        let mut entry: IndexEntry = serde_json::from_str(&raw)?;
+        entry.proof_receipt_hash = Some(proof_receipt_hash.to_string());
+        let updated_json = serde_json::to_string(&entry)?;
+        conn.execute(
+            "UPDATE versions SET index_json = ?1 WHERE package_name = ?2 AND version = ?3",
+            params![updated_json, name, version],
+        )?;
+        Ok(true)
+    }
 }
 
 pub fn is_sudo_fresh(sudo_verified_at: Option<&str>, window_secs: u64) -> bool {
