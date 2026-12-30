@@ -293,11 +293,25 @@ fn cmd_add(
     cache: LocalCache,
     args: AddArgs,
 ) -> anyhow::Result<()> {
-    let raw_backup = std::fs::read_to_string(dir.join("veyl.toml"))?;
+    let toml_path = dir.join("veyl.toml");
+    if !toml_path.exists() {
+        anyhow::bail!(
+            "No veyl.toml found in {}. Run `loom init` first to create a Veyll project.",
+            dir.display()
+        );
+    }
+    let raw_backup = std::fs::read_to_string(&toml_path)?;
     let mut manifest = load_manifest(dir)?;
-    let (pkg_name, ver_req) = match args.spec.split_once('@') {
-        Some((n, v)) => (n.to_string(), v.to_string()),
-        None => (args.spec.clone(), "^0.1.0".to_string()),
+    let (pkg_name, ver_req) = if let Some(rest) = args.spec.strip_prefix('@') {
+        match rest.split_once('@') {
+            Some((n, v)) => (format!("@{}", n), v.to_string()),
+            None => (args.spec.clone(), "^0.1.0".to_string()),
+        }
+    } else {
+        match args.spec.split_once('@') {
+            Some((n, v)) => (n.to_string(), v.to_string()),
+            None => (args.spec.clone(), "^0.1.0".to_string()),
+        }
     };
     validate_package_name(&pkg_name)?;
 
@@ -1375,11 +1389,8 @@ fn cmd_publish(
             {
                 let (repo_url, release_tag, subdir) =
                     resolve_github_publish_target(mdir, &manifest, &args)?;
-                let sub = client.submit_github_package(
-                    &repo_url,
-                    &release_tag,
-                    subdir.as_deref(),
-                )?;
+                let sub =
+                    client.submit_github_package(&repo_url, &release_tag, subdir.as_deref())?;
                 if args.json {
                     results.push(sub);
                 } else {
@@ -1389,10 +1400,7 @@ fn cmd_publish(
                     };
                     println!(
                         "● Published {}@{} from GitHub ({}) to {}",
-                        packed.manifest.package.name,
-                        packed.manifest.package.version,
-                        loc,
-                        reg_url
+                        packed.manifest.package.name, packed.manifest.package.version, loc, reg_url
                     );
                 }
             }
