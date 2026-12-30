@@ -302,18 +302,35 @@ fn cmd_add(
     }
     let raw_backup = std::fs::read_to_string(&toml_path)?;
     let mut manifest = load_manifest(dir)?;
-    let (pkg_name, ver_req) = if let Some(rest) = args.spec.strip_prefix('@') {
+    let (pkg_name, explicit_ver) = if let Some(rest) = args.spec.strip_prefix('@') {
         match rest.split_once('@') {
-            Some((n, v)) => (format!("@{}", n), v.to_string()),
-            None => (args.spec.clone(), "^0.1.0".to_string()),
+            Some((n, v)) => (format!("@{}", n), Some(v.to_string())),
+            None => (args.spec.clone(), None),
         }
     } else {
         match args.spec.split_once('@') {
-            Some((n, v)) => (n.to_string(), v.to_string()),
-            None => (args.spec.clone(), "^0.1.0".to_string()),
+            Some((n, v)) => (n.to_string(), Some(v.to_string())),
+            None => (args.spec.clone(), None),
         }
     };
     validate_package_name(&pkg_name)?;
+
+    let client = make_client(reg_url, home, cache, false);
+    let ver_req = match explicit_ver {
+        Some(v) => v,
+        None => client
+            .fetch_index(&pkg_name)
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .filter(|e| !e.yanked)
+                    .filter_map(|e| semver::Version::parse(&e.vers).ok().map(|sv| (sv, e.vers)))
+                    .max_by(|a, b| a.0.cmp(&b.0))
+                    .map(|(_, v)| format!("^{}", v))
+            })
+            .unwrap_or_else(|| "^0.1.0".to_string()),
+    };
 
     let spec = if args.path.is_none() && args.required_constraints.is_empty() {
         DependencySpec::Version(ver_req)
@@ -330,7 +347,6 @@ fn cmd_add(
     manifest.dependencies.insert(pkg_name.clone(), spec);
     write_manifest(dir, &manifest)?;
 
-    let client = make_client(reg_url, home, cache, false);
     let existing = load_lockfile(dir).ok();
     let res = resolve_project(
         dir,
