@@ -2686,22 +2686,81 @@
     });
   });
 
+  const ghRepoInput = document.getElementById("gh-pub-repo");
+  const ghTagInput = document.getElementById("gh-pub-tag");
+  const ghSubdirInput = document.getElementById("gh-pub-subdir");
+  const ghWsPicker = document.getElementById("gh-pub-workspace-picker");
+
+  function autoParseGitHubTreeUrl() {
+    if (!ghRepoInput) return;
+    const raw = (ghRepoInput.value || "").trim();
+    const m = raw.match(/github\.com\/([^/\s]+)\/([^/\s]+)\/tree\/([^/\s?#]+)(?:\/([^?#]*))?/i);
+    if (m) {
+      if (ghTagInput && !ghTagInput.value.trim()) ghTagInput.value = m[3];
+      if (ghSubdirInput && !ghSubdirInput.value.trim() && m[4]) {
+        ghSubdirInput.value = m[4].replace(/^\/+|\/+$/g, "");
+      }
+    }
+  }
+  if (ghRepoInput) {
+    ghRepoInput.addEventListener("input", autoParseGitHubTreeUrl);
+    ghRepoInput.addEventListener("change", autoParseGitHubTreeUrl);
+  }
+
+  function submitGitHubPayload(payload) {
+    const rec = document.getElementById("gh-pub-receipt");
+    apiFetchWithSudo("/api/v1/packages/github/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }, function () { submitGitHubPayload(payload); }).then(async function (res) {
+      if (!res) return;
+      const body = await res.json().catch(function () { return {}; });
+      if (!rec) return;
+      rec.classList.remove("hidden");
+      if (!res.ok) {
+        rec.innerHTML = '<div class="badge-err mono">✕ ' + esc(body.error || "Could not list package from GitHub") + "</div>";
+        return;
+      }
+      if (body.kind === "workspace") {
+        const failCount = (body.failed || []).length;
+        const failNote = failCount ? " · " + failCount + " failed" : "";
+        rec.innerHTML = '<div class="badge-ok mono">● Listed ' + Number(body.count || 0) + " workspace package(s)" + failNote + "</div>";
+        showToast("● Listed " + Number(body.count || 0) + " package(s) from workspace");
+        loadHealth();
+        loadPackages();
+        return;
+      }
+      const prHtml = body.pr_url ? ' · <a class="btn-link" href="' + esc(body.pr_url) + '" target="_blank" rel="noopener noreferrer">View commit</a>' : "";
+      const subNote = body.subdir ? " [" + esc(body.subdir) + "]" : "";
+      rec.innerHTML = '<div class="badge-ok mono">● Listed ' + esc(body.package_name) + "@" + esc(body.version) + " (" + esc(body.release_tag) + ")" + subNote + prHtml + "</div>";
+      showToast("● Package listed from GitHub");
+      loadHealth();
+      loadPackages();
+    });
+  }
+
   const ghPreviewBtn = document.getElementById("gh-pub-preview-btn");
   if (ghPreviewBtn) {
     ghPreviewBtn.addEventListener("click", async function () {
-      const repo_url = (document.getElementById("gh-pub-repo").value || "").trim();
-      const release_tag = (document.getElementById("gh-pub-tag").value || "").trim();
+      autoParseGitHubTreeUrl();
+      const repo_url = (ghRepoInput && ghRepoInput.value || "").trim();
+      const release_tag = (ghTagInput && ghTagInput.value || "").trim();
+      const subdir = (ghSubdirInput && ghSubdirInput.value || "").trim();
       const box = document.getElementById("gh-pub-preview-box");
       const rec = document.getElementById("gh-pub-receipt");
       if (rec) rec.classList.add("hidden");
+      if (ghWsPicker) { ghWsPicker.classList.add("hidden"); ghWsPicker.innerHTML = ""; }
       if (box) {
         box.classList.remove("hidden");
         box.innerHTML = '<span class="muted mono">Checking GitHub repository &amp; veyl.toml...</span>';
       }
+      const payload = { repo_url: repo_url, release_tag: release_tag };
+      if (subdir) payload.subdir = subdir;
       const res = await apiFetch("/api/v1/packages/github/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_url: repo_url, release_tag: release_tag })
+        body: JSON.stringify(payload)
       });
       const body = await res.json().catch(function () { return {}; });
       if (!box) return;
@@ -2712,8 +2771,57 @@
       const ownBadge = body.ownership_verified
         ? '<span class="badge-ok mono">● GitHub owner verified</span>'
         : '<span class="badge-warn mono">▲ Sign in with GitHub to verify ownership</span>';
+      if (body.kind === "workspace") {
+        const members = body.members || [];
+        box.innerHTML = '<div class="pkg-head"><strong>Workspace (' + members.length + ' packages)</strong>' + ownBadge + '</div>' +
+          '<div class="muted" style="margin:4px 0">Ordered knot → strand → weave for dependency-safe import.</div>';
+        if (ghWsPicker) {
+          ghWsPicker.classList.remove("hidden");
+          const rows = members.map(function (m) {
+            return '<label style="display:flex;align-items:center;gap:8px;font-size:12px;padding:3px 0">' +
+              '<input type="checkbox" class="gh-ws-member-cb" value="' + esc(m.subdir) + '" checked>' +
+              '<span class="mono"><strong>' + esc(m.package_name) + '</strong> v' + esc(m.version) + '</span> ' +
+              classBadgeHtml(String(m.class || "weave").toLowerCase()) +
+              '<span class="muted mono">(' + esc(m.subdir) + ')</span></label>';
+          }).join("");
+          ghWsPicker.innerHTML =
+            '<div style="max-height:180px;overflow-y:auto;margin-bottom:8px">' + rows + '</div>' +
+            '<div class="drawer-actions">' +
+            '<button type="button" class="btn-ghost" id="gh-ws-import-selected-btn">Import Selected</button>' +
+            '<button type="button" class="btn-mint" id="gh-ws-import-all-btn">Import All</button></div>';
+          document.getElementById("gh-ws-import-selected-btn").addEventListener("click", function () {
+            const sel = Array.from(ghWsPicker.querySelectorAll(".gh-ws-member-cb:checked")).map(function (c) { return c.value; });
+            if (!sel.length) { showToast("▲ Select at least one workspace member."); return; }
+            submitGitHubPayload({ repo_url: repo_url, release_tag: release_tag, members: sel });
+          });
+          document.getElementById("gh-ws-import-all-btn").addEventListener("click", function () {
+            submitGitHubPayload({ repo_url: repo_url, release_tag: release_tag, import_all: true });
+          });
+        }
+        return;
+      }
+      if (body.kind === "monorepo_dirs") {
+        const dirs = body.dirs || [];
+        box.innerHTML = '<div class="pkg-head"><strong>Monorepo detected (' + dirs.length + ' folders)</strong>' + ownBadge + '</div>' +
+          '<div class="muted" style="margin:4px 0">' + esc(body.message || "Pick a package subdirectory below.") + '</div>';
+        if (ghWsPicker) {
+          ghWsPicker.classList.remove("hidden");
+          const chips = dirs.slice(0, 60).map(function (d) {
+            return '<button type="button" class="pill-btn gh-dir-chip mono" data-subdir="' + esc(d) + '">' + esc(d) + '</button>';
+          }).join("");
+          ghWsPicker.innerHTML = '<div class="pill-bar" style="max-height:180px;overflow-y:auto">' + chips + '</div>';
+          ghWsPicker.querySelectorAll(".gh-dir-chip").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              if (ghSubdirInput) ghSubdirInput.value = btn.getAttribute("data-subdir") || "";
+              ghPreviewBtn.click();
+            });
+          });
+        }
+        return;
+      }
+      const subBadge = body.subdir ? ' <span class="version-pill mono">' + esc(body.subdir) + '</span>' : "";
       box.innerHTML =
-        '<div class="pkg-head"><strong>' + esc(body.package_name) + " v" + esc(body.version) + "</strong>" + classBadgeHtml(String(body.class || "weave").toLowerCase()) + "</div>" +
+        '<div class="pkg-head"><strong>' + esc(body.package_name) + " v" + esc(body.version) + "</strong>" + subBadge + classBadgeHtml(String(body.class || "weave").toLowerCase()) + "</div>" +
         '<div class="muted" style="margin:4px 0">' + esc(body.description || "") + "</div>" +
         '<div class="mono" style="font-size:11px">' + ownBadge + " · " + esc(body.blake3_hash || "") + "</div>";
     });
@@ -2721,29 +2829,14 @@
 
   const ghSubmitBtn = document.getElementById("gh-pub-submit-btn");
   if (ghSubmitBtn) {
-    ghSubmitBtn.addEventListener("click", function runGhSubmit() {
-      const repo_url = (document.getElementById("gh-pub-repo").value || "").trim();
-      const release_tag = (document.getElementById("gh-pub-tag").value || "").trim();
-      const rec = document.getElementById("gh-pub-receipt");
-      apiFetchWithSudo("/api/v1/packages/github/submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_url: repo_url, release_tag: release_tag })
-      }, runGhSubmit).then(async function (res) {
-        if (!res) return;
-        const body = await res.json().catch(function () { return {}; });
-        if (!rec) return;
-        rec.classList.remove("hidden");
-        if (res.ok) {
-          const prHtml = body.pr_url ? ' · <a class="btn-link" href="' + esc(body.pr_url) + '" target="_blank" rel="noopener noreferrer">View commit</a>' : "";
-          rec.innerHTML = '<div class="badge-ok mono">● Listed ' + esc(body.package_name) + "@" + esc(body.version) + " (" + esc(body.release_tag) + ")" + prHtml + "</div>";
-          showToast("● Package listed from GitHub");
-          loadHealth();
-          loadPackages();
-        } else {
-          rec.innerHTML = '<div class="badge-err mono">✕ ' + esc(body.error || "Could not list package from GitHub") + "</div>";
-        }
-      });
+    ghSubmitBtn.addEventListener("click", function () {
+      autoParseGitHubTreeUrl();
+      const repo_url = (ghRepoInput && ghRepoInput.value || "").trim();
+      const release_tag = (ghTagInput && ghTagInput.value || "").trim();
+      const subdir = (ghSubdirInput && ghSubdirInput.value || "").trim();
+      const payload = { repo_url: repo_url, release_tag: release_tag };
+      if (subdir) payload.subdir = subdir;
+      submitGitHubPayload(payload);
     });
   }
 

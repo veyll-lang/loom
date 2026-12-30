@@ -933,18 +933,25 @@
         <div class="auth-form-grid">
           <label class="auth-field">
             <span class="auth-label">GitHub Repository</span>
-            <input type="text" id="gh-pub-repo" class="search-input mono" placeholder="github.com/owner/my-package">
+            <input type="text" id="gh-pub-repo" class="search-input mono" placeholder="owner/repo or github.com/owner/repo/tree/v1.0.0/subdir">
           </label>
-          <label class="auth-field">
-            <span class="auth-label">Release Tag</span>
-            <input type="text" id="gh-pub-tag" class="search-input mono" placeholder="v1.0.0">
-          </label>
+          <div class="auth-two-col">
+            <label class="auth-field">
+              <span class="auth-label">Release Tag</span>
+              <input type="text" id="gh-pub-tag" class="search-input mono" placeholder="v1.0.0">
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">Subdirectory (optional)</span>
+              <input type="text" id="gh-pub-subdir" class="search-input mono" placeholder="e.g. double-entry">
+            </label>
+          </div>
         </div>
         <div class="drawer-actions">
           <button type="button" class="btn-ghost" id="gh-pub-preview-btn">Preview Package</button>
           <button type="button" class="btn-mint" id="gh-pub-submit-btn">Submit to Loom</button>
         </div>
         <div id="gh-pub-preview-box" class="receipt-box hidden"></div>
+        <div id="gh-pub-workspace-picker" class="receipt-box hidden"></div>
         <div id="gh-pub-receipt" class="receipt-box hidden"></div>
       </section>
 
