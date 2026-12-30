@@ -1285,10 +1285,7 @@ fn cmd_publish(
                 // Local/unauthenticated registry without `/api/v1/me`.
             }
             Err(StorageError::Unauthorized(_)) => {
-                anyhow::bail!(
-                    "Not logged in to {}. Run `loom login` first.",
-                    reg_display
-                );
+                anyhow::bail!("Not logged in to {}. Run `loom login` first.", reg_display);
             }
             Err(other) => return Err(other.into()),
         }
@@ -2586,11 +2583,17 @@ mod tests {
         let home = LoomHome::from_path(tmp.path().to_path_buf());
         let reg = "http://127.0.0.1:7420";
         save_login_session(&home, reg, "sess_abc", Some("alice")).unwrap();
-        assert_eq!(resolve_session_token(&home, reg).as_deref(), Some("sess_abc"));
+        assert_eq!(
+            resolve_session_token(&home, reg).as_deref(),
+            Some("sess_abc")
+        );
         assert_eq!(resolve_access_token(&home, reg), None);
 
         save_token(&home, reg, "loom_tok_123").unwrap();
-        assert_eq!(resolve_session_token(&home, reg).as_deref(), Some("sess_abc"));
+        assert_eq!(
+            resolve_session_token(&home, reg).as_deref(),
+            Some("sess_abc")
+        );
         assert_eq!(
             resolve_access_token(&home, reg).as_deref(),
             Some("loom_tok_123")

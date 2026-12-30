@@ -4,10 +4,10 @@ use crate::auth::{
     build_totp_uri, constant_time_eq, decrypt_secret, encrypt_secret, format_totp_manual_key,
     generate_procedural_handle, generate_random_token, generate_salted_recovery_codes,
     generate_totp_secret, glob_match, hash_password, render_totp_qr_svg, scope_allows,
-    verify_oidc_jwt, verify_password, verify_salted_recovery_code, verify_totp_code,
-    AuditLogEntry, CreatedToken, GitHubPackageListing, OAuthIdentity, OAuthStateRecord,
-    OidcExchangeResponse, OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount,
-    UserAuditEvent, UserSessionInfo, UserSigningKey,
+    verify_oidc_jwt, verify_password, verify_salted_recovery_code, verify_totp_code, AuditLogEntry,
+    CreatedToken, GitHubPackageListing, OAuthIdentity, OAuthStateRecord, OidcExchangeResponse,
+    OidcJwk, OidcTrustPolicy, SessionMeta, TokenInfo, UserAccount, UserAuditEvent, UserSessionInfo,
+    UserSigningKey,
 };
 use crate::blob_store::{BlobStore, BlobStoreConfig};
 use crate::client::{PackageDetailResponse, PackageSummary, SearchResponse};
@@ -737,8 +737,12 @@ impl ServerStorage {
                 policy.owner_handle.clone(),
             )
         };
-        let created =
-            self.create_token(&tok_name, policy.scopes.clone(), Some(&tok_subject), Some(ttl))?;
+        let created = self.create_token(
+            &tok_name,
+            policy.scopes.clone(),
+            Some(&tok_subject),
+            Some(ttl),
+        )?;
         Ok(OidcExchangeResponse {
             token: created.token,
             token_id: created.info.id,
@@ -3645,7 +3649,9 @@ impl ServerStorage {
         .map_err(Into::into)
     }
 
-    pub fn list_unverified_github_listings(&self) -> Result<Vec<GitHubPackageListing>, StorageError> {
+    pub fn list_unverified_github_listings(
+        &self,
+    ) -> Result<Vec<GitHubPackageListing>, StorageError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT g.id, g.user_handle, g.package_name, g.version, g.class, g.description, g.license, g.repo_url, g.release_tag, g.commit_sha, g.download_url, g.blake3_hash, g.status, g.pr_url, g.created_at, v.index_json
@@ -4230,9 +4236,7 @@ mod oidc_and_stats_tests {
             "e": URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be()),
         })
         .to_string();
-        store
-            .register_oidc_jwk("k1", "RS256", &pub_json)
-            .unwrap();
+        store.register_oidc_jwk("k1", "RS256", &pub_json).unwrap();
 
         let pol = store
             .add_oidc_policy_for_owner(
@@ -4243,7 +4247,13 @@ mod oidc_and_stats_tests {
                 vec!["publish".to_string(), "read".to_string()],
             )
             .unwrap();
-        assert_eq!(store.list_oidc_policies_for_user("xylium117").unwrap().len(), 1);
+        assert_eq!(
+            store
+                .list_oidc_policies_for_user("xylium117")
+                .unwrap()
+                .len(),
+            1
+        );
 
         let jwt = sign_rs256_jwt(
             &priv_key,
@@ -4308,8 +4318,12 @@ mod oidc_and_stats_tests {
             )
             .unwrap();
 
-        store.record_download("@veyll/double-entry", "1.0.0").unwrap();
-        store.record_download("@veyll/double-entry", "1.0.0").unwrap();
+        store
+            .record_download("@veyll/double-entry", "1.0.0")
+            .unwrap();
+        store
+            .record_download("@veyll/double-entry", "1.0.0")
+            .unwrap();
 
         let stats = store.health_stats().unwrap();
         assert_eq!(stats.package_count, 2);

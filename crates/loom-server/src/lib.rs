@@ -1533,7 +1533,7 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                 return;
             }
         };
-        maybe_sync_github_oidc_jwks(&storage, &parsed.jwt);
+        maybe_sync_github_oidc_jwks(storage, &parsed.jwt);
         match storage.exchange_oidc_jwt(&parsed.jwt, parsed.audience.as_deref(), parsed.ttl_secs) {
             Ok(res) => {
                 ctx.metrics
@@ -2951,7 +2951,10 @@ fn handle_request(mut req: Request, ctx: &RequestContext<'_>, limit: u32, remain
                         if let Some(html) = docs.html {
                             respond(req, html_response(&html));
                         } else {
-                            respond(req, json_error(404, "offline HTML docs not available for this version"));
+                            respond(
+                                req,
+                                json_error(404, "offline HTML docs not available for this version"),
+                            );
                         }
                     }
                     Err(e) => respond(req, storage_err_response(e)),
@@ -3341,11 +3344,7 @@ fn try_build_veyl_doc_html(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "loom-doc-{}-{}",
-        std::process::id(),
-        nanos
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("loom-doc-{}-{}", std::process::id(), nanos));
     let _ = std::fs::create_dir_all(&tmp_dir);
     for (rel, content) in files {
         let clean = rel.trim_start_matches("./").trim_start_matches('/');
@@ -3375,7 +3374,9 @@ fn try_build_veyl_doc_html(
         .stderr(std::process::Stdio::null())
         .status();
     let html_opt = match status {
-        Ok(st) if st.success() => std::fs::read_to_string(&out_html).ok().filter(|s| !s.trim().is_empty()),
+        Ok(st) if st.success() => std::fs::read_to_string(&out_html)
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
         _ => None,
     };
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -3471,10 +3472,16 @@ fn build_package_docs_with_veyl_doc(
         }
     }
 
-    let mut docs =
-        ServerStorage::build_package_docs_from_files(name, &entry.vers, &detail, entry, files.clone());
+    let mut docs = ServerStorage::build_package_docs_from_files(
+        name,
+        &entry.vers,
+        &detail,
+        entry,
+        files.clone(),
+    );
     if docs.html.is_none() {
-        docs.html = try_build_veyl_doc_html(storage.data_dir(), &entry.cksum, name, &entry.vers, &files);
+        docs.html =
+            try_build_veyl_doc_html(storage.data_dir(), &entry.cksum, name, &entry.vers, &files);
     }
     Ok(docs)
 }
@@ -3545,11 +3552,8 @@ fn backfill_github_listing_proof(
     }
 
     if let Some(ref h) = proof_hash {
-        let _ = storage.update_version_proof_receipt_hash(
-            &listing.package_name,
-            &listing.version,
-            h,
-        );
+        let _ =
+            storage.update_version_proof_receipt_hash(&listing.package_name, &listing.version, h);
     }
     proof_hash
 }

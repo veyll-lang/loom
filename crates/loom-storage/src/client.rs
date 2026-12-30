@@ -81,15 +81,18 @@ impl RegistryClient {
     }
 
     pub fn has_token(&self) -> bool {
-        self.token
-            .as_deref()
-            .is_some_and(|t| !t.trim().is_empty())
+        self.token.as_deref().is_some_and(|t| !t.trim().is_empty())
     }
 
     pub fn verify_authenticated_session(&self) -> Result<Option<String>, StorageError> {
         let url = format!("{}/api/v1/me", self.registry_url);
         let mut req = http_agent().get(&url);
-        if let Some(tok) = self.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(tok) = self
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
             req = req.header("Authorization", &format!("Bearer {}", tok));
         }
         let resp = req.call().map_err(|e| map_ureq_err(&url, e))?;

@@ -53,10 +53,7 @@ pub fn load_credentials(home: &LoomHome) -> Result<CredentialsFile, StorageError
     Ok(toml::from_str(&raw)?)
 }
 
-pub fn load_registry_credential(
-    home: &LoomHome,
-    registry_url: &str,
-) -> Option<RegistryCredential> {
+pub fn load_registry_credential(home: &LoomHome, registry_url: &str) -> Option<RegistryCredential> {
     let creds = load_credentials(home).ok()?;
     creds
         .registries
